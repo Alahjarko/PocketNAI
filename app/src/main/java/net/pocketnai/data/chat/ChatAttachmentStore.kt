@@ -105,15 +105,41 @@ class ChatAttachmentStore(
         }
     }
 
-    /** 只在发送后读取/编码附件。缓存仅属于本次对话任务，进程历史里没有 data URL。 */
+    /**
+     * 只在发送后读取/编码附件。缓存仅属于本次对话任务，进程历史里没有 data URL。
+     * 按最新消息优先分配 20 MiB 原始 JPEG 识图预算；更早轮次超出预算或旧文件缺失时自动降级为仅保留文本与生成参数，避免长对话锁死。
+     */
     suspend fun messages(entries: List<ChatEntry>, cache: MutableMap<String, String>, secret: String = ""): List<JsonObject> = withContext(Dispatchers.IO) {
+        val lastUserIndex = entries.indexOfLast { it.role == "user" }
+        val activeAttachmentIds = mutableSetOf<String>()
         var totalBytes = 0L
-        entries.map { entry ->
-            val urls = entry.attachments.map { attachment ->
+        for (index in entries.indices.reversed()) {
+            val entry = entries[index]
+            val isLatestUser = index == lastUserIndex
+            for (attachment in entry.attachments.asReversed()) {
                 val file = resolve(attachment)
-                if (!file.isFile) throw ChatFailure("历史图片附件已丢失，请新建对话")
-                totalBytes += file.length()
-                if (file.length() > MAX_IMAGE_BYTES || totalBytes > 8L * 1024 * 1024) throw ChatFailure("对话图片上下文过大，请新建对话")
+                if (!file.isFile) {
+                    if (isLatestUser) throw ChatFailure("所选图片附件已丢失，请重新添加图片")
+                    continue
+                }
+                val size = file.length()
+                if (size > MAX_IMAGE_BYTES) {
+                    if (isLatestUser) throw ChatFailure("图片附件过大，请重新选择图片")
+                    continue
+                }
+                if (totalBytes + size <= MAX_TOTAL_IMAGE_BYTES) {
+                    totalBytes += size
+                    activeAttachmentIds += attachment.id
+                } else if (isLatestUser) {
+                    throw ChatFailure("单条消息图片过大，请减少附图数量")
+                }
+            }
+        }
+        entries.map { entry ->
+            val urls = entry.attachments.mapNotNull { attachment ->
+                if (attachment.id !in activeAttachmentIds) return@mapNotNull null
+                val file = resolve(attachment)
+                if (!file.isFile) return@mapNotNull null
                 cache.getOrPut(attachment.id) { "data:image/jpeg;base64," + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }
             }
             ChatProtocol.withImages(ChatProtocol.withImageContext(entry.wire, entry.attachments.map { it.promptContext }, secret), urls)
@@ -125,5 +151,8 @@ class ChatAttachmentStore(
         return File(context.filesDir, attachment.relativePath)
     }
     suspend fun discard(attachment: ChatAttachment) = withContext(Dispatchers.IO) { resolve(attachment).delete(); Unit }
-    companion object { const val MAX_IMAGE_BYTES = 512 * 1024 }
+    companion object {
+        const val MAX_IMAGE_BYTES = 512 * 1024
+        const val MAX_TOTAL_IMAGE_BYTES = 20L * 1024 * 1024
+    }
 }

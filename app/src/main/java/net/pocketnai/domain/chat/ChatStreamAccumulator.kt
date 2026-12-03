@@ -18,18 +18,16 @@ class ChatStreamAccumulator {
     private val calls = sortedMapOf<Int, CallParts>()
     var finishReason: String? = null
         private set
-    private var totalChars = 0
 
     fun append(chunk: JsonObject) {
-        totalChars += chunk.toString().length
-        if (totalChars > 4 * 1024 * 1024) throw ChatFailure("回复过长，已停止读取")
         val choice = (chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return
         choice.string("finish_reason")?.let { finishReason = it }
         val delta = choice["delta"] as? JsonObject ?: return
         delta.string("content")?.let(content::append)
         if (delta.containsKey("reasoning_content") || delta.containsKey("reasoning")) reasoningSeen = true
         (delta.string("reasoning_content") ?: delta.string("reasoning"))?.let(reasoning::append)
-        (delta["reasoning_details"] as? JsonArray)?.let { details.addAll(it) }
+        if (content.length + reasoning.length > MAX_ACCUMULATED_CHARS) throw ChatFailure("回复过长，已停止读取")
+        (delta["reasoning_details"] as? JsonArray)?.let { if (details.size < 4096) details.addAll(it.take(4096 - details.size)) }
         delta["extra_content"]?.let { if (it !is JsonNull) messageExtraContent = it }
         (delta["tool_calls"] as? JsonArray)?.forEachIndexed { pos, it ->
             val call = it as? JsonObject ?: return@forEachIndexed
@@ -46,7 +44,7 @@ class ChatStreamAccumulator {
                 if (parts.name.toString() != name) parts.name.append(name)
             }
             fn.string("arguments")?.let(parts.args::append)
-            if (parts.args.length > 64 * 1024) throw ChatFailure("图片参数过长")
+            if (parts.args.length > 256 * 1024) throw ChatFailure("图片参数过长")
         }
     }
 
@@ -69,9 +67,13 @@ class ChatStreamAccumulator {
     }
 
     fun complete(): JsonObject {
-        if (finishReason == "length") throw ChatFailure("模型达到输出上限，回复未完成；请增加最大输出 Tokens")
+        if (finishReason == "length") throw ChatFailure("模型达到输出上限，回复未完成；可在模型配置中清空或调高最大输出 Tokens")
         if (finishReason !in setOf("stop", "tool_calls")) throw ChatFailure("回复中断，未执行图片工具；可以重新发送消息")
         if (calls.values.any { it.name.isEmpty() }) throw ChatFailure("工具响应不完整")
         return message()
+    }
+
+    private companion object {
+        const val MAX_ACCUMULATED_CHARS = 4 * 1024 * 1024
     }
 }

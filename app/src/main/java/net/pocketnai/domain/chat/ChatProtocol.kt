@@ -45,6 +45,7 @@ object ChatProtocol {
     }
 
     fun isGoogle(config: LlmConfig): Boolean {
+        if (config.dialect == LlmDialect.GEMINI) return true
         val value = (config.baseUrl + " " + config.model).lowercase()
         return "googleapis.com" in value || "gemini" in config.model.lowercase()
     }
@@ -62,28 +63,67 @@ object ChatProtocol {
     }
 
     /**
-     * 针对 Google OpenAI 兼容端点清理不兼容的扩展思考字段，同时完整保留
-     * `extra_content`（含 `thought_signature`）与 `tool_calls`，并为 `tool` 回传补齐函数名。
+     * 构造真正发往服务端的消息序列：
+     * - 已完成的历史轮次（最后一条 `user` 之前）剥离冗余思考长文与过期加密签名，避免数万字旧思考反复重传挤占上下文；
+     *   Kimi 开启思考时对带 `tool_calls` 的旧助手消息保留空串 `reasoning_content: ""` 以满足其字段校验。
+     * - 当前进行中的轮次（最后一条 `user` 之后的多步工具循环）完整保留思考字段或 Google `thought_signature`。
      */
-    private fun outboundMessages(config: LlmConfig, messages: List<JsonObject>): JsonArray {
-        if (!isGoogle(config)) return JsonArray(messages)
-        val toolNames = mutableMapOf<String, String>()
-        messages.forEach { msg ->
-            (msg["tool_calls"] as? JsonArray)?.forEach { call ->
-                val obj = call as? JsonObject ?: return@forEach
-                val id = obj.string("id") ?: return@forEach
-                val name = (obj["function"] as? JsonObject)?.string("name") ?: return@forEach
-                if (id.isNotEmpty() && name.isNotEmpty()) toolNames[id] = name
+    fun outboundMessages(config: LlmConfig, messages: List<JsonObject>): JsonArray {
+        val google = isGoogle(config)
+        val activeDialect = dialect(config)
+        val lastUserIndex = messages.indexOfLast { it.string("role") == "user" }
+        val toolNames = if (google) {
+            mutableMapOf<String, String>().also { map ->
+                messages.forEach { msg ->
+                    (msg["tool_calls"] as? JsonArray)?.forEach { call ->
+                        val obj = call as? JsonObject ?: return@forEach
+                        val id = obj.string("id") ?: return@forEach
+                        val name = (obj["function"] as? JsonObject)?.string("name") ?: return@forEach
+                        if (id.isNotEmpty() && name.isNotEmpty()) map[id] = name
+                    }
+                }
             }
+        } else emptyMap()
+
+        fun stripCallExtraContent(msg: JsonObject): JsonObject {
+            val calls = msg["tool_calls"] as? JsonArray ?: return msg
+            val cleanedCalls = JsonArray(calls.map { item ->
+                val obj = item as? JsonObject ?: return@map item
+                if ("extra_content" in obj) JsonObject(obj.filterKeys { it != "extra_content" }) else obj
+            })
+            return JsonObject(msg + ("tool_calls" to cleanedCalls))
         }
-        return JsonArray(messages.map { msg ->
+
+        return JsonArray(messages.mapIndexed { index, msg ->
+            val isHistoricalTurn = lastUserIndex >= 0 && index < lastUserIndex
             when (msg.string("role")) {
-                "assistant" -> JsonObject(msg.filterKeys { it !in setOf("reasoning_content", "reasoning", "reasoning_details") })
-                "tool" -> {
+                "assistant" -> when {
+                    google -> {
+                        val base = JsonObject(
+                            msg.filterKeys {
+                                it !in setOf("reasoning_content", "reasoning", "reasoning_details") &&
+                                    (!isHistoricalTurn || it != "extra_content")
+                            }
+                        )
+                        if (isHistoricalTurn) stripCallExtraContent(base) else base
+                    }
+                    isHistoricalTurn -> {
+                        val keepEmptyKimiReasoning = activeDialect == LlmDialect.KIMI &&
+                            msg.containsKey("tool_calls") && msg.containsKey("reasoning_content")
+                        val stripped = JsonObject(
+                            msg.filterKeys {
+                                it !in setOf("reasoning_content", "reasoning", "reasoning_details", "extra_content")
+                            } + if (keepEmptyKimiReasoning) mapOf("reasoning_content" to JsonPrimitive("")) else emptyMap()
+                        )
+                        stripCallExtraContent(stripped)
+                    }
+                    else -> msg
+                }
+                "tool" -> if (google) {
                     val callId = msg.string("tool_call_id")
                     val name = callId?.let(toolNames::get)
                     if (name != null && !msg.containsKey("name")) JsonObject(msg + ("name" to JsonPrimitive(name))) else msg
-                }
+                } else msg
                 else -> msg
             }
         })
@@ -93,7 +133,9 @@ object ChatProtocol {
         if (config.model.isBlank()) throw ChatFailure("请先选择或填写模型")
         return buildJsonObject {
             put("model", config.model); put("stream", true)
-            put("max_tokens", config.maxTokens.coerceIn(1024, 65536))
+            if (config.maxTokens > 0) {
+                put("max_tokens", config.maxTokens.coerceIn(LlmConfig.MIN_CUSTOM_MAX_TOKENS, LlmConfig.MAX_CUSTOM_MAX_TOKENS))
+            }
             put("messages", outboundMessages(config, messages))
             if (tools.isNotEmpty()) { put("tools", tools); put("tool_choice", "auto") }
             when (dialect(config)) {

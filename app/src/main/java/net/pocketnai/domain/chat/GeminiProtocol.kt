@@ -76,11 +76,12 @@ object GeminiProtocol {
             else turns += ContentTurn(role, newParts.toMutableList())
         }
 
-        messages.forEach { msg ->
+        val lastUserIndex = messages.indexOfLast { it.string("role") == "user" }
+        messages.forEachIndexed { index, msg ->
             when (msg.string("role")) {
                 "system" -> msg.string("content")?.takeIf(String::isNotBlank)?.let(systemParts::add)
                 "user" -> appendParts("user", userParts(msg["content"]))
-                "assistant" -> appendParts("model", assistantParts(msg))
+                "assistant" -> appendParts("model", assistantParts(msg, includeSignatures = lastUserIndex < 0 || index >= lastUserIndex))
                 "tool" -> {
                     val callId = msg.string("tool_call_id").orEmpty()
                     val name = msg.string("name")?.takeIf(String::isNotBlank) ?: toolNamesById[callId] ?: "tool"
@@ -115,7 +116,9 @@ object GeminiProtocol {
                 }
             })
             put("generationConfig", buildJsonObject {
-                put("maxOutputTokens", config.maxTokens.coerceIn(1024, 65536))
+                if (config.maxTokens > 0) {
+                    put("maxOutputTokens", config.maxTokens.coerceIn(LlmConfig.MIN_CUSTOM_MAX_TOKENS, LlmConfig.MAX_CUSTOM_MAX_TOKENS))
+                }
                 put("thinkingConfig", buildJsonObject {
                     put("includeThoughts", config.thinking)
                 })
@@ -154,9 +157,9 @@ object GeminiProtocol {
         else -> emptyList()
     }
 
-    private fun assistantParts(msg: JsonObject): List<JsonObject> {
+    private fun assistantParts(msg: JsonObject, includeSignatures: Boolean = true): List<JsonObject> {
         val parts = mutableListOf<JsonObject>()
-        val msgSig = thoughtSignatureOf(msg["extra_content"])
+        val msgSig = if (includeSignatures) thoughtSignatureOf(msg["extra_content"]) else null
         val text = msg.string("content").orEmpty()
         val calls = (msg["tool_calls"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         if (text.isNotEmpty()) {
@@ -172,7 +175,7 @@ object GeminiProtocol {
             val argsRaw = fn.string("arguments").orEmpty()
             val argsObj = runCatching { Json.parseToJsonElement(argsRaw) as? JsonObject }.getOrNull() ?: buildJsonObject {}
             val callId = call.string("id").orEmpty()
-            val sig = thoughtSignatureOf(call["extra_content"]) ?: if (index == 0) msgSig else null
+            val sig = if (includeSignatures) thoughtSignatureOf(call["extra_content"]) ?: if (index == 0) msgSig else null else null
             parts += buildJsonObject {
                 put("functionCall", buildJsonObject {
                     if (callId.isNotEmpty()) put("id", callId)
@@ -247,11 +250,8 @@ class GeminiStreamAccumulator {
     private val calls = mutableListOf<NativeCall>()
     var finishReason: String? = null
         private set
-    private var totalChars = 0
 
     fun append(chunk: JsonObject) {
-        totalChars += chunk.toString().length
-        if (totalChars > 4 * 1024 * 1024) throw ChatFailure("回复过长，已停止读取")
         val candidate = (chunk["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return
         candidate.string("finishReason")?.let { finishReason = it }
         val parts = (candidate["content"] as? JsonObject)?.get("parts") as? JsonArray ?: return
@@ -264,7 +264,7 @@ class GeminiStreamAccumulator {
                 val name = fnCall.string("name").orEmpty()
                 if (name.isEmpty()) throw ChatFailure("工具响应不完整")
                 val argsJson = (fnCall["args"] as? JsonObject)?.toString() ?: "{}"
-                if (argsJson.length > 64 * 1024) throw ChatFailure("图片参数过长")
+                if (argsJson.length > 256 * 1024) throw ChatFailure("图片参数过长")
                 val id = fnCall.string("id")?.takeIf(String::isNotBlank) ?: "gemini_call_${calls.size}"
                 calls += NativeCall(id, name, argsJson, sig)
                 return@forEach
@@ -278,6 +278,7 @@ class GeminiStreamAccumulator {
                 } else {
                     content.append(text)
                 }
+                if (content.length + reasoning.length > MAX_ACCUMULATED_CHARS) throw ChatFailure("回复过长，已停止读取")
             }
             if (sig != null) messageSignature = sig
         }
@@ -304,7 +305,7 @@ class GeminiStreamAccumulator {
 
     fun complete(): JsonObject {
         when (finishReason) {
-            "MAX_TOKENS" -> throw ChatFailure("模型达到输出上限，回复未完成；请增加最大输出 Tokens")
+            "MAX_TOKENS" -> throw ChatFailure("模型达到输出上限，回复未完成；可在模型配置中清空或调高最大输出 Tokens")
             "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY" ->
                 throw ChatFailure("Gemini 安全策略拦截了本次回复")
             "MALFORMED_FUNCTION_CALL" ->
@@ -314,5 +315,9 @@ class GeminiStreamAccumulator {
             else -> if (calls.isEmpty()) throw ChatFailure("回复中断（$finishReason），未执行图片工具；可以重新发送消息")
         }
         return message()
+    }
+
+    private companion object {
+        const val MAX_ACCUMULATED_CHARS = 4 * 1024 * 1024
     }
 }

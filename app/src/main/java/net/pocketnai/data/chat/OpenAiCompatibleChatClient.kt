@@ -12,8 +12,8 @@ import java.util.concurrent.TimeUnit
 
 class OpenAiCompatibleChatClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.MINUTES).retryOnConnectionFailure(false)
+        .connectTimeout(30, TimeUnit.SECONDS).readTimeout(300, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.MINUTES).retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).build(),
     private val endpoint: (String, String) -> String = ChatProtocol::endpoint,
     private val geminiModelsEndpoint: (String) -> String = GeminiProtocol::modelsEndpoint,
@@ -92,9 +92,9 @@ class OpenAiCompatibleChatClient(
                     var totalBytes = 0L
                     while (!source.exhausted() && !done) {
                         currentCoroutineContext().ensureActive()
-                        val line = source.readUtf8LineStrict(256 * 1024)
+                        val line = source.readUtf8LineStrict(MAX_SSE_LINE_BYTES)
                         totalBytes += line.toByteArray(Charsets.UTF_8).size
-                        if (totalBytes > MAX_RESPONSE_BYTES) throw ChatFailure("模型回复过长")
+                        if (totalBytes > MAX_STREAM_BYTES) throw ChatFailure("模型回复过长")
                         if (line.isEmpty()) consume()
                         else if (line.startsWith("data:")) {
                             if (event.isNotEmpty()) event.append('\n')
@@ -169,9 +169,9 @@ class OpenAiCompatibleChatClient(
                     var totalBytes = 0L
                     while (!source.exhausted()) {
                         currentCoroutineContext().ensureActive()
-                        val line = source.readUtf8LineStrict(256 * 1024)
+                        val line = source.readUtf8LineStrict(MAX_SSE_LINE_BYTES)
                         totalBytes += line.toByteArray(Charsets.UTF_8).size
-                        if (totalBytes > MAX_RESPONSE_BYTES) throw ChatFailure("模型回复过长")
+                        if (totalBytes > MAX_STREAM_BYTES) throw ChatFailure("模型回复过长")
                         if (line.isEmpty()) consume()
                         else if (line.startsWith("data:")) {
                             if (event.isNotEmpty()) event.append('\n')
@@ -203,13 +203,26 @@ class OpenAiCompatibleChatClient(
         }
         try {
             call.execute().use { response ->
-                if (!response.isSuccessful) throw ChatFailure(when (response.code) {
-                    401, 403 -> "API Key 无效或没有模型访问权限"
-                    429 -> "供应商额度不足或请求限流，请稍后再试"
-                    400 -> if (hasImages) "供应商拒绝图片或参数，请核对模型是否支持识图及思考协议" else "供应商拒绝参数，请核对模型和思考协议"
-                    in 300..399 -> "API 地址发生重定向，请填写供应商最终 Base URL"
-                    else -> "LLM 服务请求失败（HTTP ${response.code}）"
-                })
+                if (!response.isSuccessful) {
+                    val errorHint = if (response.code == 400 || response.code == 413) {
+                        runCatching {
+                            val snippet = okio.Buffer()
+                            response.body?.source()?.read(snippet, 16 * 1024)
+                            snippet.readUtf8().lowercase()
+                        }.getOrDefault("")
+                    } else ""
+                    val contextExceeded = response.code == 413 || CONTEXT_LIMIT_MARKERS.any { it in errorHint }
+                    val maxTokensRejected = response.code == 400 && MAX_TOKENS_MARKERS.any { it in errorHint }
+                    throw ChatFailure(when {
+                        response.code in setOf(401, 403) -> "API Key 无效或没有模型访问权限"
+                        response.code == 429 -> "供应商额度不足或请求限流，请稍后再试"
+                        contextExceeded -> "已超出该模型的服务端上下文上限，可从近期消息创建分支或新建对话"
+                        maxTokensRejected -> "供应商拒绝当前最大输出 Tokens 设置，建议在模型配置中留空跟随默认上限"
+                        response.code == 400 -> if (hasImages) "供应商拒绝图片或参数，请核对模型是否支持识图及思考协议" else "供应商拒绝参数，请核对模型和思考协议"
+                        response.code in 300..399 -> "API 地址发生重定向，请填写供应商最终 Base URL"
+                        else -> "LLM 服务请求失败（HTTP ${response.code}）"
+                    })
+                }
                 read(response)
             }
         } catch (e: CancellationException) { throw e }
@@ -219,5 +232,24 @@ class OpenAiCompatibleChatClient(
         finally { cancellation.cancel() }
     }
 
-    private companion object { const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024 }
+    private companion object {
+        const val MAX_SSE_LINE_BYTES = 2L * 1024 * 1024
+        const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
+        const val MAX_STREAM_BYTES = 64L * 1024 * 1024
+        val CONTEXT_LIMIT_MARKERS = listOf(
+            "context_length_exceeded",
+            "maximum context length",
+            "context window",
+            "prompt is too long",
+            "token count exceeds",
+            "input token count",
+            "exceeds the maximum number of tokens",
+            "too many tokens",
+        )
+        val MAX_TOKENS_MARKERS = listOf(
+            "max_tokens",
+            "max_completion_tokens",
+            "maxoutputtokens",
+        )
+    }
 }

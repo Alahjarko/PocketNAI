@@ -16,7 +16,7 @@ data class LlmConfig(
     val model: String = "",
     val dialect: LlmDialect = LlmDialect.AUTO,
     val thinking: Boolean = true,
-    val maxTokens: Int = 16384,
+    val maxTokens: Int = AUTO_MAX_TOKENS,
     val autoGenerate: Boolean = false,
     val assistantName: String = "绘伴",
     val toolPermission: ChatToolPermission? = null,
@@ -24,6 +24,17 @@ data class LlmConfig(
     // Existing installations retain their old behavior; FULL is never inferred during migration.
     val effectiveToolPermission: ChatToolPermission get() = toolPermission
         ?: if (autoGenerate) ChatToolPermission.SINGLE_IMAGE else ChatToolPermission.ASK
+
+    companion object {
+        /** 不主动传 max_tokens / maxOutputTokens，交由服务端按模型原生最大输出额度处理。 */
+        const val AUTO_MAX_TOKENS = -1
+        const val MIN_CUSTOM_MAX_TOKENS = 1024
+        const val MAX_CUSTOM_MAX_TOKENS = 262_144
+        const val LEGACY_DEFAULT_MAX_TOKENS = 16_384
+
+        fun isValidMaxTokens(value: Int): Boolean =
+            value == AUTO_MAX_TOKENS || value in MIN_CUSTOM_MAX_TOKENS..MAX_CUSTOM_MAX_TOKENS
+    }
 }
 
 @Serializable

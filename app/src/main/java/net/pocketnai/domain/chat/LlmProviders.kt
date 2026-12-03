@@ -8,7 +8,7 @@ data class LlmModel(
     val id: String,
     val dialect: LlmDialect = LlmDialect.AUTO,
     val thinking: Boolean = true,
-    val maxTokens: Int = 16384,
+    val maxTokens: Int = LlmConfig.AUTO_MAX_TOKENS,
 )
 
 @Serializable
@@ -24,4 +24,9 @@ data class LlmProviderCatalog(
     val providers: List<LlmProvider> = emptyList(),
     val activeProviderId: String? = null,
     val activeModelId: String? = null,
-)
+    val schemaVersion: Int = 1,
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 2
+    }
+}

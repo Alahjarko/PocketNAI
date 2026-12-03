@@ -69,8 +69,9 @@ fun LlmProviderEditor(viewModel: ChatViewModel, initial: LlmProvider, onDismiss:
             }
             items(provider.models, key = { "model:${it.id}" }) { model ->
                 SettingsCard(Modifier.animateItem()) {
+                    val tokenSummary = if (model.maxTokens <= 0) "输出不限" else "上限 ${model.maxTokens}"
                     SettingsNavigationRow(model.id.ifBlank { "未填写模型（点击补全）" },
-                        "${dialectLabel(model.dialect)} · ${if (model.thinking) "思考已开启" else "思考已关闭"}", Icons.Default.Memory,
+                        "${dialectLabel(model.dialect)} · ${if (model.thinking) "思考已开启" else "思考已关闭"} · $tokenSummary", Icons.Default.Memory,
                         { originalModelId = model.id; editingModel = model }, enabled = !loading,
                         trailing = {
                             IconButton(onClick = { provider = provider.copy(models = provider.models.filterNot { it.id == model.id }) }, enabled = !loading) {
@@ -144,12 +145,14 @@ private fun dialectLabel(dialect: LlmDialect): String = when (dialect) {
 @Composable
 private fun LlmModelEditor(initial: LlmModel, onDismiss: () -> Unit, onSave: (LlmModel) -> Boolean) {
     var model by remember { mutableStateOf(initial) }
-    var tokens by remember { mutableStateOf(initial.maxTokens.toString()) }
+    var tokens by remember { mutableStateOf(if (initial.maxTokens > 0) initial.maxTokens.toString() else "") }
     var error by remember { mutableStateOf(false) }
+    val parsedTokens = if (tokens.isBlank()) LlmConfig.AUTO_MAX_TOKENS else tokens.toIntOrNull()
+    val tokensValid = parsedTokens != null && LlmConfig.isValidMaxTokens(parsedTokens)
     SettingsEditorSheet("模型配置", Icons.Default.Memory, onDismiss, saveLabel = "确定",
-        saveEnabled = model.id.isNotBlank() && tokens.toIntOrNull() in 1024..65536,
+        saveEnabled = model.id.isNotBlank() && tokensValid,
         onSave = {
-            val saved = onSave(model.copy(id = model.id.trim(), maxTokens = tokens.toInt()))
+            val saved = onSave(model.copy(id = model.id.trim(), maxTokens = parsedTokens ?: LlmConfig.AUTO_MAX_TOKENS))
             error = !saved
             saved
         }) {
@@ -165,8 +168,17 @@ private fun LlmModelEditor(initial: LlmModel, onDismiss: () -> Unit, onSave: (Ll
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("开启思考", Modifier.weight(1f)); Switch(model.thinking, { model = model.copy(thinking = it) })
                 }
-                OutlinedTextField(tokens, { tokens = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(), label = { Text("最大输出 Tokens（含思考）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                OutlinedTextField(
+                    value = tokens,
+                    onValueChange = { tokens = it.filter(Char::isDigit).take(6) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("最大输出 Tokens（留空不限制）") },
+                    placeholder = { Text("默认跟随模型原生上限") },
+                    supportingText = { Text("留空则不限制思考与输出长度；手动填写范围为 ${LlmConfig.MIN_CUSTOM_MAX_TOKENS}–${LlmConfig.MAX_CUSTOM_MAX_TOKENS}") },
+                    isError = !tokensValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                )
             }
         }
         if (error) Text("该模型 ID 已存在", color = MaterialTheme.colorScheme.error)

@@ -219,6 +219,10 @@ class GalleryMotionTest {
                             }
                             composable("detail") {
                                 ImageMotionRoute(this, "home") {
+                                    DisposableEffect(motion) {
+                                        motion.enterDetail()
+                                        onDispose { motion.exitDetail() }
+                                    }
                                     val initial = remember { motion.currentImageId!! }
                                     val order = remember { images.map { it.imageId } }
                                     var loadedOrder by remember { mutableStateOf(emptyList<String>()) }
@@ -321,8 +325,10 @@ class GalleryMotionTest {
             compose.mainClock.advanceTimeBy(1000)
             assertThat(motion.currentImageId).isEqualTo("deep-3")
             compose.onNodeWithText("返回").performClick()
-            compose.mainClock.advanceTimeBy(500)
+            compose.mainClock.advanceTimeBy(160)
             assertThat(motion.currentImageId).isEqualTo("deep-3")
+            compose.mainClock.advanceTimeBy(340)
+            assertThat(motion.currentImageId).isNull()
             compose.onNodeWithTag("slot-deep-3-1").assertIsDisplayed()
             compose.onNodeWithTag("gallery-grid").performScrollToIndex(35)
             compose.mainClock.advanceTimeBy(400)

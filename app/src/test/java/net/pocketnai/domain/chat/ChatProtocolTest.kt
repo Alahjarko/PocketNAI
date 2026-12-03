@@ -140,7 +140,40 @@ class ChatProtocolTest {
             listOf(wireMessage("user", "hi"), streamedAssistant),
             ImageChatTools.schema,
         )
+        assertThat(deepseekReq.containsKey("max_tokens")).isFalse()
         assertThat((deepseekReq["messages"] as JsonArray)[1].jsonObject.string("reasoning_content")).isEqualTo("think")
+        val customMaxReq = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.deepseek.com/v1", model = "deepseek-reasoner", maxTokens = 131_072),
+            listOf(wireMessage("user", "hi")),
+            ImageChatTools.schema,
+        )
+        assertThat(customMaxReq["max_tokens"]!!.jsonPrimitive.int).isEqualTo(131_072)
+
+        // 跨轮次裁剪：已完成旧轮次（最后一条 user 之前）剥离冗余思考与旧签名，当前轮次完整保留。
+        val multiTurnHistory = listOf(
+            wireMessage("user", "第一轮问题"),
+            streamedAssistant,
+            wireMessage("tool", """{"ok":true}""", "call_a"),
+            wireMessage("tool", """{"ok":true}""", "call_b"),
+            Json.parseToJsonElement("""{"role":"assistant","content":"第一轮结论","reasoning_content":"old long reasoning","extra_content":{"google":{"thought_signature":"old-msg-sig"}}}""") as JsonObject,
+            wireMessage("user", "第二轮问题"),
+            streamedAssistant,
+        )
+        val dsMulti = ChatProtocol.request(LlmConfig(baseUrl = "https://api.deepseek.com/v1", model = "deepseek-reasoner"), multiTurnHistory, ImageChatTools.schema)["messages"]!!.jsonArray
+        assertThat(dsMulti[1].jsonObject.containsKey("reasoning_content")).isFalse()
+        assertThat(dsMulti[1].jsonObject["tool_calls"].toString()).doesNotContain("sig-a")
+        assertThat(dsMulti[4].jsonObject.containsKey("reasoning_content")).isFalse()
+        assertThat(dsMulti[6].jsonObject.string("reasoning_content")).isEqualTo("think")
+
+        val kimiMulti = ChatProtocol.request(LlmConfig(baseUrl = "https://api.moonshot.cn/v1", model = "kimi-k2.5"), multiTurnHistory, ImageChatTools.schema)["messages"]!!.jsonArray
+        assertThat(kimiMulti[1].jsonObject.string("reasoning_content")).isEmpty()
+        assertThat(kimiMulti[4].jsonObject.containsKey("reasoning_content")).isFalse()
+        assertThat(kimiMulti[6].jsonObject.string("reasoning_content")).isEqualTo("think")
+
+        val googleMulti = ChatProtocol.request(googleCfg, multiTurnHistory, ImageChatTools.schema)["messages"]!!.jsonArray
+        assertThat(googleMulti[1].jsonObject["tool_calls"].toString()).doesNotContain("sig-a")
+        assertThat(googleMulti[4].jsonObject.containsKey("extra_content")).isFalse()
+        assertThat(googleMulti[6].jsonObject["tool_calls"].toString()).contains("sig-a")
 
         // Gemini 原生协议：自动识别 /v1beta、URL 归一化、多模态 inlineData、无参工具省 parameters、并行 functionResponse 合并及 thoughtSignature 往返。
         assertThat(ChatProtocol.dialect(LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-4-pro"))).isEqualTo(LlmDialect.GEMINI)
@@ -174,6 +207,7 @@ class ChatProtocolTest {
             buildJsonArray { ImageChatTools.schema.forEach(::add); add(ChatSearchTool.schema) },
         )
         assertThat(nativeReq["systemInstruction"].toString()).contains("你是绘伴")
+        assertThat(nativeReq["generationConfig"]!!.jsonObject.containsKey("maxOutputTokens")).isFalse()
         assertThat(nativeReq["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["includeThoughts"]!!.jsonPrimitive.boolean).isTrue()
         val decls = nativeReq["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray
         val getSettingsDecl = decls.first { it.jsonObject.string("name") == "get_generation_settings" }.jsonObject
@@ -186,6 +220,24 @@ class ChatProtocolTest {
         assertThat(toolTurnParts).hasSize(2)
         assertThat(toolTurnParts[0].jsonObject["functionResponse"]!!.jsonObject.string("name")).isEqualTo("get_generation_settings")
         assertThat(toolTurnParts[1].jsonObject["functionResponse"]!!.jsonObject.string("name")).isEqualTo("web_search")
+
+        // Gemini 原生协议跨轮次：旧轮次剥离 thoughtSignature，新轮次保留。
+        val nativeMulti = GeminiProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-4-pro", dialect = LlmDialect.GEMINI, thinking = true, maxTokens = 65_536),
+            listOf(
+                wireMessage("user", "旧问题"),
+                geminiAssistant,
+                wireMessage("tool", """{"ok":true}""", "g1"),
+                wireMessage("tool", """{"ok":true}""", "g2"),
+                wireMessage("user", "新问题"),
+                geminiAssistant,
+            ),
+            ImageChatTools.schema,
+        )
+        assertThat(nativeMulti["generationConfig"]!!.jsonObject["maxOutputTokens"]!!.jsonPrimitive.int).isEqualTo(65_536)
+        val multiContents = nativeMulti["contents"]!!.jsonArray
+        assertThat(multiContents[1].jsonObject["parts"].toString()).doesNotContain("gsig-1")
+        assertThat(multiContents.last().jsonObject["parts"].toString()).contains("gsig-1")
 
         val safetyAcc = GeminiStreamAccumulator()
         safetyAcc.append(Json.parseToJsonElement("""{"candidates":[{"finishReason":"SAFETY"}]}""") as JsonObject)

@@ -55,10 +55,56 @@ data class V5UsageLimit(
     /** 为真时当前不可用（官方定义）。 */
     val isNegative: Boolean,
     val timeUntilNextPercentSeconds: Long?,
+    /** 额外购买的 Usage Boost 额度百分比（官方 `purchasedPercent`，缺失时为 0）。 */
+    val purchasedPercent: Int = 0,
 ) {
-    val available: Boolean get() = !isNegative && rawPercent > 0
+    /** 官方前端模块 `185764` `k(usage, false)`：有效基础剩余百分比。 */
+    val basePercent: Int
+        get() = if (isNegative) 0 else rawPercent.coerceAtLeast(0)
+
+    /** 官方前端模块 `185764` `y(usage)`：额外加成百分比。 */
+    val extraPercent: Int
+        get() = purchasedPercent.coerceAtLeast(0)
+
+    /** 总可用额度百分比（基础额度 + Extra Usage）。 */
+    val totalEffectivePercent: Int
+        get() = basePercent + extraPercent
+
+    val available: Boolean get() = (!isNegative && rawPercent > 0) || extraPercent > 0
 
     /** 只供进度条渲染使用，不改变 [rawPercent]。 */
     val progressFraction: Float
-        get() = rawPercent.coerceIn(0, 100) / 100f
+        get() = totalEffectivePercent.coerceIn(0, 100) / 100f
+
+    /**
+     * 官方前端模块 `185764` `z(percent)`：`Math.round(17.3 * percent)`。
+     * 对非负数等价于 `floor(17.3 * percent + 0.5)`（如 `19% -> 329`，`100% -> 1730`）。
+     */
+    val estimatedRemainingImages: Int
+        get() = estimateImages(totalEffectivePercent.toDouble())
+
+    /**
+     * 官方前端模块 `185764` `Q(usage)`：
+     * `timeUntilNextPercent <= 0 ? 0 : Math.round((86400 / timeUntilNextPercent) * 10) / 10`。
+     */
+    val dailyRefillPercent: Double
+        get() {
+            val seconds = timeUntilNextPercentSeconds ?: return 0.0
+            if (seconds <= 0L) return 0.0
+            return kotlin.math.floor((86_400.0 / seconds) * 10.0 + 0.5) / 10.0
+        }
+
+    /** 每日预计恢复张数：官方前端对 `dailyRefillPercent` 调用同一个 `z(J)`（如 `11% -> 190`）。 */
+    val estimatedDailyRefillImages: Int
+        get() = estimateImages(dailyRefillPercent)
+
+    companion object {
+        /** 官方前端每 1% V5 Opus 额度折算的基准张数系数。 */
+        const val IMAGES_PER_PERCENT: Double = 17.3
+
+        fun estimateImages(percent: Double): Int {
+            if (!percent.isFinite() || percent <= 0.0) return 0
+            return kotlin.math.floor(IMAGES_PER_PERCENT * percent + 0.5).toInt()
+        }
+    }
 }

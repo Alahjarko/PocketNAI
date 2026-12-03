@@ -179,6 +179,16 @@ internal fun verifyLlmProviderPersistence(base: Context) {
         rejected { corrupted.clearKey() }
         assertThat(backing.all).isEqualTo(corruptSnapshot)
 
+        // Legacy v1 provider_catalog with old 16384 default upgrades automatically to AUTO_MAX_TOKENS (-1), keeping custom values.
+        val v1CatalogJson = """{"providers":[{"id":"v1-prov","name":"旧版服务","baseUrl":"https://v1.example/api","models":[{"id":"default-16k","dialect":"AUTO","thinking":true,"maxTokens":16384},{"id":"custom-32k","dialect":"GEMINI","thinking":true,"maxTokens":32768}]}],"activeProviderId":"v1-prov","activeModelId":"default-16k"}"""
+        val v1ConfigJson = """{"baseUrl":"https://v1.example/api","model":"default-16k","dialect":"AUTO","thinking":true,"maxTokens":16384,"autoGenerate":false,"assistantName":"绘伴"}"""
+        assertThat(backing.edit().clear().putString("provider_catalog", v1CatalogJson).putString("config", v1ConfigJson).commit()).isTrue()
+        val upgradedV1 = LlmSettingsStore(context)
+        val upgradedModels = upgradedV1.catalog.value.providers.single().models
+        assertThat(upgradedModels.first { it.id == "default-16k" }.maxTokens).isEqualTo(LlmConfig.AUTO_MAX_TOKENS)
+        assertThat(upgradedModels.first { it.id == "custom-32k" }.maxTokens).isEqualTo(32768)
+        assertThat(upgradedV1.config.value.maxTokens).isEqualTo(LlmConfig.AUTO_MAX_TOKENS)
+
         // Fresh installs auto-select the first model without inventing a default legacy provider.
         assertThat(backing.edit().clear().commit()).isTrue()
         val fresh = LlmSettingsStore(context)

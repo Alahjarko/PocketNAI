@@ -64,6 +64,7 @@ object SubscriptionBalanceParser {
             rawPercent = percent,
             isNegative = usage.booleanOrNull("isNegative") ?: false,
             timeUntilNextPercentSeconds = usage.longOrNull("timeUntilNextPercent"),
+            purchasedPercent = (usage.intOrNull("purchasedPercent") ?: 0).coerceAtLeast(0),
         )
     }
 

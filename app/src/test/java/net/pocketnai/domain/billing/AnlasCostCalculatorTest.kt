@@ -149,5 +149,27 @@ class AnlasCostCalculatorTest {
         assertThat(unknownExpiry.pending).isFalse()
         assertThat(unknownExpiry.summary).isEqualTo("到期时间未知")
         assertThat(unknownExpiry.expiresAt).isNull()
+
+        // 官方前端模块 185764 实测对照：19% -> ~329 张，timeUntilNextPercent=7854s -> 每日恢复 11% (~190 张)。
+        val sample19 = V5UsageLimit(rawPercent = 19, isNegative = false, timeUntilNextPercentSeconds = 7854L)
+        assertThat(sample19.estimatedRemainingImages).isEqualTo(329)
+        assertThat(sample19.dailyRefillPercent).isWithin(1e-9).of(11.0)
+        assertThat(sample19.estimatedDailyRefillImages).isEqualTo(190)
+
+        val boosted = V5UsageLimit(rawPercent = 0, isNegative = true, timeUntilNextPercentSeconds = 6048L, purchasedPercent = 100)
+        assertThat(boosted.available).isTrue()
+        assertThat(boosted.estimatedRemainingImages).isEqualTo(1730)
+        assertThat(boosted.dailyRefillPercent).isWithin(1e-9).of(14.3)
+        assertThat(calculator.estimate(context(profile = v5, usage = boosted))).isInstanceOf(GenerationCostEstimate.UsesV5Allowance::class.java)
+
+        val parsed = net.pocketnai.data.network.SubscriptionBalanceParser.parse(
+            body = """{"tier":3,"active":true,"accountType":0,"expiresAt":1900000000,"trainingStepsLeft":{"fixedTrainingStepsLeft":1000,"purchasedTrainingSteps":2184},"usage":{"percent":19,"purchasedPercent":50,"isNegative":false,"timeUntilNextPercent":7854}}""",
+            json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true },
+            fetchedAtMillis = 1234L,
+        )
+        val parsedUsage = (parsed as net.pocketnai.core.Outcome.Success).value.v5UsageLimit!!
+        assertThat(parsedUsage.purchasedPercent).isEqualTo(50)
+        assertThat(parsedUsage.totalEffectivePercent).isEqualTo(69)
+        assertThat(parsedUsage.estimatedRemainingImages).isEqualTo(1194)
     }
 }

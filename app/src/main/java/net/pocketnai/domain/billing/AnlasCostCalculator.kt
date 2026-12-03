@@ -117,8 +117,8 @@ class AnlasCostCalculator(
         val area = context.params.size.width.toLong() * context.params.size.height.toLong()
         if (area > FREE_MAX_AREA) return 0
         if (context.params.steps > FREE_MAX_STEPS) return 0
-        // V5 额度用尽（isNegative）后连"免费那张"也要按 Anlas 计。
-        if (isV5AllowanceGeneration(context) && context.v5UsageLimit?.isNegative == true) return 0
+        // V5 额度用尽（isNegative 且无额外购买的 Boost 额度）后连"免费那张"也要按 Anlas 计。
+        if (isV5AllowanceGeneration(context) && context.v5UsageLimit?.let { it.isNegative && it.extraPercent <= 0 } == true) return 0
         return 1
     }
 

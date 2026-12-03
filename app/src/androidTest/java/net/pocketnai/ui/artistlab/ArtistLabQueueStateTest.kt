@@ -385,7 +385,7 @@ class ArtistLabQueueStateTest {
                             }) })
                         }
                     }
-                }, net.pocketnai.data.chat.ChatStore(h.database.chatConversationDao()), net.pocketnai.data.chat.AgentFiles(h.context),
+                }, net.pocketnai.data.chat.ChatStore(h.database.chatConversationDao(), h.context.filesDir), net.pocketnai.data.chat.AgentFiles(h.context),
                     object : net.pocketnai.domain.chat.ChatImageGenerator {
                         override fun currentParams() = h.generate.state.value.params
                         override fun authorizationKey() = h.generate.artistLabAccount()

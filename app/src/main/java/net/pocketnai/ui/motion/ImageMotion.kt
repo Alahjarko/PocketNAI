@@ -149,8 +149,10 @@ fun ImageMotionRoute(scope: AnimatedVisibilityScope, source: String, content: @C
     val detailActive = motion?.isDetailActive == true
     // Missing/deleted/filtered sources also finish cleanly, allowing later gallery rearrangements.
     LaunchedEffect(settled, returning, detailActive, source) {
-        if (settled && returning?.source == source) motion?.consume(returning)
-        if (settled && !detailActive) motion?.clearIfIdle(source)
+        if (settled && !detailActive) {
+            if (returning?.source == source) motion?.consume(returning)
+            motion?.clearIfIdle(source)
+        }
     }
     CompositionLocalProvider(LocalImageVisibility provides scope, LocalImageSource provides source) { content() }
 }

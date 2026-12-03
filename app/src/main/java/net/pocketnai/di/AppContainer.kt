@@ -274,7 +274,7 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
 
     val llmSettingsStore by lazy { net.pocketnai.data.chat.LlmSettingsStore(application) }
     val chatClient by lazy { net.pocketnai.data.chat.OpenAiCompatibleChatClient() }
-    val chatStore by lazy { net.pocketnai.data.chat.ChatStore(database.chatConversationDao()) }
+    val chatStore by lazy { net.pocketnai.data.chat.ChatStore(database.chatConversationDao(), application.filesDir) }
     val chatAttachmentStore by lazy {
         net.pocketnai.data.chat.ChatAttachmentStore(application, imageMetadataInspector) { imageId, path ->
             generationRepository.loadDetail(imageId)?.takeIf { it.image.privateFilePath == path }?.let {

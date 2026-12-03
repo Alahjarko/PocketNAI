@@ -59,6 +59,13 @@ class ChatVisionHttpTest {
             assertThat(interruptedChatEntry("kept", last, "回复未完成")!!.calls).isEmpty()
             assertThat(server.requestCount).isEqualTo(2)
             server.takeRequest()
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"code":"context_length_exceeded","message":"secret-leak maximum context length"}}"""))
+            val ctxErr = runCatching {
+                client.complete(LlmConfig(model = "local-test"), "local-test-placeholder", listOf(wireMessage("user", "long")), ImageChatTools.schema)
+            }.exceptionOrNull() as ChatFailure
+            assertThat(ctxErr.userMessage).contains("服务端上下文上限")
+            assertThat(ctxErr.userMessage).doesNotContain("secret-leak")
+            server.takeRequest()
             checkGeminiNativeHttp(server)
             checkSearchHttp(server)
         }

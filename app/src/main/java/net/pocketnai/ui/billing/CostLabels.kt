@@ -71,11 +71,13 @@ fun BalanceState.compactLabel(subscriptionStatus: SubscriptionStatus): String? {
     val balance = knownBalance ?: return null
     val anlas = stringResource(R.string.balance_anlas_short, formatAnlas(balance.totalAnlas))
     val v5 = balance.v5AllowanceFor(subscriptionStatus)
-    return if (v5 != null && v5.rawPercent > 0) {
-        val v5Label = if (v5.isNegative) {
+    return if (v5 != null && (v5.available || v5.isNegative)) {
+        val v5Label = if (!v5.available) {
             stringResource(R.string.balance_v5_unavailable)
         } else {
-            "${stringResource(R.string.balance_v5_allowance)} ${v5.rawPercent}%"
+            val pct = if (v5.extraPercent > 0) "${v5.basePercent}%+${v5.extraPercent}%" else "${v5.basePercent}%"
+            val approx = formatAnlas(v5.estimatedRemainingImages.toLong())
+            "V5 $pct ~$approx"
         }
         "$anlas · $v5Label"
     } else {

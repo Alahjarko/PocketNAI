@@ -184,10 +184,11 @@ class LlmSettingsStore(context: Context) {
     }
 
     private fun persist(catalog: LlmProviderCatalog, preferences: LlmConfig, secrets: Map<String, String?> = emptyMap()) {
-        validateCatalog(catalog)
-        val config = effectiveConfig(catalog, preferences)
-        commit(secrets + mapOf("provider_catalog" to json.encodeToString(catalog), "config" to json.encodeToString(config)))
-        state.value = StoredState(catalog, config, credentialRevision = state.value.credentialRevision + if (secrets.isNotEmpty()) 1 else 0)
+        val stamped = catalog.copy(schemaVersion = LlmProviderCatalog.CURRENT_SCHEMA_VERSION)
+        validateCatalog(stamped)
+        val config = effectiveConfig(stamped, preferences)
+        commit(secrets + mapOf("provider_catalog" to json.encodeToString(stamped), "config" to json.encodeToString(config)))
+        state.value = StoredState(stamped, config, credentialRevision = state.value.credentialRevision + if (secrets.isNotEmpty()) 1 else 0)
     }
 
     private fun loadState(): StoredState {
@@ -198,13 +199,35 @@ class LlmSettingsStore(context: Context) {
         return try {
             val storedConfig = prefs.getString("config", null)?.let { json.decodeFromString<LlmConfig>(it) } ?: LlmConfig()
             if (prefs.contains("provider_catalog")) {
-                val catalog = json.decodeFromString<LlmProviderCatalog>(prefs.getString("provider_catalog", null) ?: error("catalog"))
-                validateCatalog(catalog)
-                StoredState(catalog, effectiveConfig(catalog, storedConfig))
+                val rawCatalog = json.decodeFromString<LlmProviderCatalog>(prefs.getString("provider_catalog", null) ?: error("catalog"))
+                validateCatalog(rawCatalog)
+                if (rawCatalog.schemaVersion < LlmProviderCatalog.CURRENT_SCHEMA_VERSION) {
+                    val upgradedCatalog = rawCatalog.copy(
+                        providers = rawCatalog.providers.map { provider ->
+                            provider.copy(models = provider.models.map { model ->
+                                if (model.maxTokens == LlmConfig.LEGACY_DEFAULT_MAX_TOKENS) {
+                                    model.copy(maxTokens = LlmConfig.AUTO_MAX_TOKENS)
+                                } else model
+                            })
+                        },
+                        schemaVersion = LlmProviderCatalog.CURRENT_SCHEMA_VERSION,
+                    )
+                    val upgradedStored = if (storedConfig.maxTokens == LlmConfig.LEGACY_DEFAULT_MAX_TOKENS) {
+                        storedConfig.copy(maxTokens = LlmConfig.AUTO_MAX_TOKENS)
+                    } else storedConfig
+                    val upgradedConfig = effectiveConfig(upgradedCatalog, upgradedStored)
+                    val committed = runCatching {
+                        commit(mapOf("provider_catalog" to json.encodeToString(upgradedCatalog), "config" to json.encodeToString(upgradedConfig)))
+                    }.isSuccess
+                    if (committed) StoredState(upgradedCatalog, upgradedConfig)
+                    else StoredState(rawCatalog, effectiveConfig(rawCatalog, storedConfig))
+                } else {
+                    StoredState(rawCatalog, effectiveConfig(rawCatalog, storedConfig))
+                }
             } else if (prefs.contains("config") || prefs.contains("key_ciphertext")) {
                 val model = LlmModel(storedConfig.model, storedConfig.dialect, storedConfig.thinking, storedConfig.maxTokens)
                 val provider = LlmProvider(UUID.randomUUID().toString(), "默认服务", normalizeUrl(storedConfig.baseUrl), listOf(model))
-                val catalog = LlmProviderCatalog(listOf(provider), provider.id, model.id)
+                val catalog = LlmProviderCatalog(listOf(provider), provider.id, model.id, schemaVersion = LlmProviderCatalog.CURRENT_SCHEMA_VERSION)
                 val config = effectiveConfig(catalog, storedConfig)
                 val changes = mutableMapOf<String, String?>(
                     "provider_catalog" to json.encodeToString(catalog), "config" to json.encodeToString(config),
@@ -217,7 +240,7 @@ class LlmSettingsStore(context: Context) {
                 }
                 commit(changes)
                 StoredState(catalog, config)
-            } else StoredState(LlmProviderCatalog(), storedConfig)
+            } else StoredState(LlmProviderCatalog(schemaVersion = LlmProviderCatalog.CURRENT_SCHEMA_VERSION), storedConfig)
         } catch (_: Exception) {
             StoredState(LlmProviderCatalog(), fallback.copy(model = ""), blocked = true)
         }
@@ -255,7 +278,9 @@ class LlmSettingsStore(context: Context) {
             if (model.id.isBlank() || model.id.length > 512 || model.id.any(Char::isISOControl)) {
                 throw ChatFailure("模型标识须为 1–512 个字符")
             }
-            if (model.maxTokens !in 1024..65536) throw ChatFailure("最大输出 Tokens 须在 1024–65536 之间")
+            if (!LlmConfig.isValidMaxTokens(model.maxTokens)) {
+                throw ChatFailure("最大输出 Tokens 请留空不限制，或在 ${LlmConfig.MIN_CUSTOM_MAX_TOKENS}–${LlmConfig.MAX_CUSTOM_MAX_TOKENS} 之间")
+            }
         }
     }
 

@@ -33,7 +33,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
         save(LlmConfig(model = "offline-agent", autoGenerate = true), "test-only-llm-placeholder")
         saveSearch(ChatSearchConfig(enabled = true), "test-only-search-placeholder")
     }
-    private val store = ChatStore(database.chatConversationDao())
+    private val store = ChatStore(database.chatConversationDao(), context.filesDir)
     var generated = 0
     var searches = 0
     var plannedCount = 3
@@ -99,6 +99,16 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
         assertThat(saved.entries.flatMap { it.sources }).hasSize(1)
         assertThat(saved.entries.toString()).doesNotContain("test-only-search-placeholder")
         assertThat(saved.recoverInterruptedTools()).isEqualTo(saved)
+        // 验证百万上下文级别长对话（> 2 MiB JSON，超出旧 1.5 MiB CursorWindow 限制）可正常落盘与重读。
+        val largeChunk = "长上下文测试段落".repeat(12_000)
+        val largeEntries = (1..8).map { idx -> ChatEntry("large-$idx", wireMessage(if (idx % 2 == 1) "user" else "assistant", largeChunk)) }
+        val largeChat = ChatConversation("large-$id", "百万上下文长对话", System.currentTimeMillis(), largeEntries)
+        store.save(largeChat)
+        val reloadedLarge = store.load(largeChat.id)!!
+        assertThat(reloadedLarge.entries).hasSize(8)
+        assertThat(reloadedLarge.entries.first().content).hasLength(largeChunk.length)
+        store.delete(largeChat.id)
+        assertThat(store.load(largeChat.id)).isNull()
     }
     fun savedPermission() = LlmSettingsStore(context).config.value.effectiveToolPermission
     val draftId = "held-draft-$id"
