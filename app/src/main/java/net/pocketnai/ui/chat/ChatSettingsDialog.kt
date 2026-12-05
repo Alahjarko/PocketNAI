@@ -39,16 +39,21 @@ fun ChatSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
     var editing by remember { mutableStateOf<LlmProvider?>(null) }
     var deleting by remember { mutableStateOf<LlmProvider?>(null) }
     var persona by remember { mutableStateOf(false) }
+    var skills by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
     val providerKeys = remember(catalog.providers, keyRevision) {
         catalog.providers.filter { viewModel.hasProviderKey(it.id) }.map { it.id }.toSet()
     }
+    val enabledSkillCount = state.skills.count { it.enabled }
+    val skillsSummary = if (state.skills.isEmpty()) "内置与自定义技能" else "已启用 $enabledSkillCount / ${state.skills.size} 个"
     ChatConnectionOverview(catalog, providerKeys, config.assistantName, state.busy,
         configurationError ?: state.error, onBack,
         onAdd = { editing = LlmProvider(UUID.randomUUID().toString(), "") },
         onEdit = { editing = it }, onDelete = { deleting = it },
-        onPick = { picker = true }, onPersona = { persona = true }, onSearch = { search = true })
+        onPick = { picker = true }, onPersona = { persona = true },
+        onSkills = { skills = true }, skillsSummary = skillsSummary,
+        onSearch = { search = true })
     editing?.let { provider -> LlmProviderEditor(viewModel, provider) { editing = null } }
     deleting?.let { provider ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除提供商？") },
@@ -57,6 +62,7 @@ fun ChatSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } })
     }
     if (persona) ChatPreferencesDialog(viewModel) { persona = false }
+    if (skills) ChatSkillsSettingsDialog(viewModel) { skills = false }
     if (search) ChatSearchSettingsDialog(viewModel) { search = false }
     if (picker) ChatModelPicker(viewModel) { picker = false }
 }

@@ -15,10 +15,12 @@ import net.pocketnai.data.security.SecretBox
 import net.pocketnai.domain.chat.ChatFailure
 import net.pocketnai.domain.chat.ChatProtocol
 import net.pocketnai.domain.chat.ChatSearchConfig
+import net.pocketnai.domain.chat.KnownModelCatalog
 import net.pocketnai.domain.chat.LlmConfig
 import net.pocketnai.domain.chat.LlmModel
 import net.pocketnai.domain.chat.LlmProvider
 import net.pocketnai.domain.chat.LlmProviderCatalog
+import net.pocketnai.domain.chat.ThinkingEffort
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -68,7 +70,7 @@ class LlmSettingsStore(context: Context) {
     fun save(config: LlmConfig, newKey: String = "") = synchronized(LOCK) {
         val current = writableState()
         val selected = current.catalog.providers.firstOrNull { it.id == current.catalog.activeProviderId }
-        val model = LlmModel(config.model, config.dialect, config.thinking, config.maxTokens)
+        val model = LlmModel(config.model, config.dialect, config.thinking, config.maxTokens, config.thinkingEffort, config.contextTokens)
         val models = selected?.models.orEmpty().toMutableList()
         val index = models.indexOfFirst { it.id == model.id }
         if (index < 0) models.add(model) else models[index] = model
@@ -78,6 +80,31 @@ class LlmSettingsStore(context: Context) {
         val providerIndex = providers.indexOfFirst { it.id == provider.id }
         if (providerIndex < 0) providers.add(provider) else providers[providerIndex] = provider
         persist(LlmProviderCatalog(providers, provider.id, model.id), config, changes)
+    }
+
+    /** 在聊天界面直接更新当前激活模型的思考强度或上下文窗口。 */
+    fun updateActiveModel(thinkingEffort: ThinkingEffort? = null, contextTokens: Int? = null) = synchronized(LOCK) {
+        val current = writableState()
+        val providerId = current.catalog.activeProviderId ?: throw ChatFailure("请先选择模型")
+        val modelId = current.catalog.activeModelId ?: throw ChatFailure("请先选择模型")
+        if (contextTokens != null && !KnownModelCatalog.isValidContextTokens(contextTokens)) {
+            throw ChatFailure("上下文窗口须在 ${KnownModelCatalog.MIN_CONTEXT_TOKENS}–${KnownModelCatalog.MAX_CONTEXT_TOKENS} Tokens 之间")
+        }
+        val providers = current.catalog.providers.map { provider ->
+            if (provider.id != providerId) provider else provider.copy(
+                models = provider.models.map { model ->
+                    if (model.id != modelId) model else {
+                        val nextEffort = thinkingEffort ?: model.thinkingEffort
+                        model.copy(
+                            thinking = nextEffort?.let { it != ThinkingEffort.OFF } ?: model.thinking,
+                            thinkingEffort = nextEffort,
+                            contextTokens = contextTokens ?: model.contextTokens,
+                        )
+                    }
+                }
+            )
+        }
+        persist(current.catalog.copy(providers = providers), current.config)
     }
 
     /** Shared preferences only: stale forms cannot overwrite a newly selected endpoint/model. */
@@ -225,7 +252,7 @@ class LlmSettingsStore(context: Context) {
                     StoredState(rawCatalog, effectiveConfig(rawCatalog, storedConfig))
                 }
             } else if (prefs.contains("config") || prefs.contains("key_ciphertext")) {
-                val model = LlmModel(storedConfig.model, storedConfig.dialect, storedConfig.thinking, storedConfig.maxTokens)
+                val model = LlmModel(storedConfig.model, storedConfig.dialect, storedConfig.thinking, storedConfig.maxTokens, storedConfig.thinkingEffort, storedConfig.contextTokens)
                 val provider = LlmProvider(UUID.randomUUID().toString(), "默认服务", normalizeUrl(storedConfig.baseUrl), listOf(model))
                 val catalog = LlmProviderCatalog(listOf(provider), provider.id, model.id, schemaVersion = LlmProviderCatalog.CURRENT_SCHEMA_VERSION)
                 val config = effectiveConfig(catalog, storedConfig)
@@ -254,8 +281,10 @@ class LlmSettingsStore(context: Context) {
             baseUrl = provider?.baseUrl ?: defaults.baseUrl,
             model = model?.id ?: "",
             dialect = model?.dialect ?: defaults.dialect,
-            thinking = model?.thinking ?: defaults.thinking,
+            thinking = model?.let { it.effectiveThinkingEffort != ThinkingEffort.OFF } ?: defaults.thinking,
             maxTokens = model?.maxTokens ?: defaults.maxTokens,
+            thinkingEffort = model?.thinkingEffort,
+            contextTokens = model?.contextTokens ?: defaults.contextTokens,
         )
     }
 
@@ -273,13 +302,21 @@ class LlmSettingsStore(context: Context) {
         if (provider.name.isBlank() || provider.name.length > 120 || provider.name.any(Char::isISOControl)) {
             throw ChatFailure("服务商名称须为 1–120 个字符")
         }
-        ChatProtocol.endpoint(provider.baseUrl, "models")
+        if (provider.models.any { it.dialect == net.pocketnai.domain.chat.LlmDialect.GEMINI } ||
+            ("googleapis.com" in provider.baseUrl.lowercase() && "/openai" !in provider.baseUrl.lowercase())) {
+            net.pocketnai.domain.chat.GeminiProtocol.baseRoot(provider.baseUrl)
+        } else {
+            ChatProtocol.endpoint(provider.baseUrl, "models")
+        }
         provider.models.forEach { model ->
             if (model.id.isBlank() || model.id.length > 512 || model.id.any(Char::isISOControl)) {
                 throw ChatFailure("模型标识须为 1–512 个字符")
             }
             if (!LlmConfig.isValidMaxTokens(model.maxTokens)) {
                 throw ChatFailure("最大输出 Tokens 请留空不限制，或在 ${LlmConfig.MIN_CUSTOM_MAX_TOKENS}–${LlmConfig.MAX_CUSTOM_MAX_TOKENS} 之间")
+            }
+            if (!KnownModelCatalog.isValidContextTokens(model.contextTokens)) {
+                throw ChatFailure("上下文窗口须在 ${KnownModelCatalog.MIN_CONTEXT_TOKENS}–${KnownModelCatalog.MAX_CONTEXT_TOKENS} Tokens 之间")
             }
         }
     }

@@ -2,6 +2,7 @@
 <!--
     FileProvider 共享配置：
     - cache/updates/：供系统安装器安装更新包；
+    - cache/shared_clean/：开启「导出图片不包含元数据」时供系统分享发送清洁图片副本；
     - files/generations/：供系统分享发送已生成的图片。
     数据库与 Token 文件（pocketnai_secure）均不在这些路径下，保持安全。
 -->
@@ -9,6 +10,9 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <cache-path
+        name="shared_clean"
+        path="shared_clean/" />
     <files-path
         name="generations"
         path="generations/" />

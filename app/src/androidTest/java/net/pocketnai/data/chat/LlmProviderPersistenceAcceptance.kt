@@ -14,6 +14,7 @@ import net.pocketnai.domain.chat.LlmConfig
 import net.pocketnai.domain.chat.LlmDialect
 import net.pocketnai.domain.chat.LlmModel
 import net.pocketnai.domain.chat.LlmProvider
+import net.pocketnai.domain.chat.ThinkingEffort
 import java.util.UUID
 
 /** Called by an existing acceptance test; no new test-method budget or real network/credentials. */
@@ -204,6 +205,20 @@ internal fun verifyLlmProviderPersistence(base: Context) {
         fresh.save(fresh.config.value.copy(model = "compat-model", thinking = false))
         assertThat(LlmSettingsStore(context).config.value.model).isEqualTo("compat-model")
         assertThat(fresh.apiKey()).isEqualTo(legacyKey)
+
+        // 聊天圆环面板快捷更新当前模型的思考强度与 100 万自定义上下文，持久化往返保持一致且拦截越界值。
+        rejected { fresh.updateActiveModel(contextTokens = 100) }
+        fresh.updateActiveModel(thinkingEffort = ThinkingEffort.LOW, contextTokens = 1_000_000)
+        assertThat(fresh.config.value.thinking).isTrue()
+        assertThat(fresh.config.value.effectiveThinkingEffort).isEqualTo(ThinkingEffort.LOW)
+        assertThat(fresh.config.value.effectiveContextTokens).isEqualTo(1_000_000)
+        val reloadedUpdated = LlmSettingsStore(context)
+        assertThat(reloadedUpdated.config.value.effectiveThinkingEffort).isEqualTo(ThinkingEffort.LOW)
+        assertThat(reloadedUpdated.config.value.effectiveContextTokens).isEqualTo(1_000_000)
+        reloadedUpdated.updateActiveModel(thinkingEffort = ThinkingEffort.OFF, contextTokens = 0)
+        assertThat(reloadedUpdated.config.value.thinking).isFalse()
+        assertThat(reloadedUpdated.config.value.effectiveThinkingEffort).isEqualTo(ThinkingEffort.OFF)
+        assertThat(reloadedUpdated.config.value.contextTokens).isEqualTo(0)
     } finally {
         backing.edit().clear().commit()
     }

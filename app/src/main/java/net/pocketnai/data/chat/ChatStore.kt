@@ -15,6 +15,7 @@ import net.pocketnai.domain.chat.ChatAttachment
 import net.pocketnai.domain.chat.ChatConversation
 import net.pocketnai.domain.chat.ChatEntry
 import net.pocketnai.domain.chat.ChatFailure
+import net.pocketnai.domain.chat.allNestedEntries
 import java.io.File
 import java.security.MessageDigest
 
@@ -62,11 +63,14 @@ class ChatStore(
     }
 
     suspend fun imageHistory() = withContext(Dispatchers.IO) {
-        observeAll().first().flatMap { it.entries.asReversed().flatMap { entry -> entry.images } }.distinctBy { it.imageId }
+        observeAll().first().flatMap { chat ->
+            chat.entries.asReversed().flatMap { entry -> entry.allNestedEntries().toList().flatMap { it.images } }
+        }.distinctBy { it.imageId }
     }
 
     suspend fun liveAttachmentIds() = withContext(Dispatchers.IO) {
-        (observeAll().first().flatMap { it.entries }.flatMap { it.attachments } + draftAttachments()).map { it.id }.toSet()
+        (observeAll().first().asSequence().flatMap { it.entries.asSequence() }.flatMap { it.allNestedEntries() }.flatMap { it.attachments }.toList() +
+            draftAttachments()).map { it.id }.toSet()
     }
 
     fun observeAll() = flow {

@@ -21,7 +21,7 @@ class OpenAiCompatibleChatClient(
 ) : ChatClient {
     private val json = Json { ignoreUnknownKeys = true }
 
-    override suspend fun models(config: LlmConfig, apiKey: String): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun discoveredModels(config: LlmConfig, apiKey: String): List<DiscoveredModel> = withContext(Dispatchers.IO) {
         if (ChatProtocol.dialect(config) == LlmDialect.GEMINI) {
             val request = Request.Builder().url(geminiModelsEndpoint(config.baseUrl))
                 .header("User-Agent", "PocketNAI/Android")
@@ -31,7 +31,7 @@ class OpenAiCompatibleChatClient(
                 val bytes = readBounded(body)
                 val root = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject
                     ?: throw ChatFailure("模型列表格式不兼容")
-                GeminiProtocol.parseModels(root, apiKey)
+                GeminiProtocol.parseDiscoveredModels(root, apiKey)
             }
         }
         val request = Request.Builder().url(endpoint(config.baseUrl, "models"))
@@ -42,10 +42,16 @@ class OpenAiCompatibleChatClient(
             val bytes = readBounded(body)
             val root = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject
                 ?: throw ChatFailure("模型列表格式不兼容")
-            (root["data"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.string("id") }
-                .filterNot { apiKey in it }.distinct().sorted().take(500)
+            (root["data"] as? JsonArray).orEmpty().mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                val id = obj.string("id")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                DiscoveredModel(id, KnownModelCatalog.extractReportedContextTokens(obj))
+            }.filterNot { apiKey in it.id }.distinctBy { it.id }.sortedBy { it.id }.take(500)
         }
     }
+
+    override suspend fun models(config: LlmConfig, apiKey: String): List<String> =
+        discoveredModels(config, apiKey).map { it.id }
 
     override suspend fun complete(
         config: LlmConfig, apiKey: String, messages: List<JsonObject>, tools: JsonArray,
@@ -67,7 +73,10 @@ class OpenAiCompatibleChatClient(
                 val root = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject ?: throw ChatFailure("回复格式不兼容")
                 val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: throw ChatFailure("模型未返回回复")
                 if (choice.string("finish_reason") !in setOf("stop", "tool_calls")) throw ChatFailure("模型回复未完成，未执行工具")
-                ChatProtocol.assistant(choice["message"] as? JsonObject ?: throw ChatFailure("回复格式不兼容")).withoutSecret(apiKey)
+                val baseAssistant = ChatProtocol.assistant(choice["message"] as? JsonObject ?: throw ChatFailure("回复格式不兼容"))
+                val usageObj = ChatStreamAccumulator.extractUsageWire((root["usage"] as? JsonObject) ?: (choice["usage"] as? JsonObject))
+                val withUsage = if (usageObj != null) JsonObject(baseAssistant + (ChatUsageSnapshot.TRANSIENT_WIRE_KEY to usageObj)) else baseAssistant
+                withUsage.withoutSecret(apiKey)
             } else {
                 val accumulator = ChatStreamAccumulator()
                 val source = body.source()

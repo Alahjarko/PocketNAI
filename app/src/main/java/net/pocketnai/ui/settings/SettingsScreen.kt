@@ -117,6 +117,7 @@ fun SettingsScreen(
     val artistLabEnabled by container.settingsStore.artistLabEnabled.collectAsStateWithLifecycle()
     val artistPromptSplitEnabled by container.settingsStore.artistPromptSplitEnabled.collectAsStateWithLifecycle()
     val sfwMode by container.settingsStore.sfwMode.collectAsStateWithLifecycle()
+    val stripExportMetadata by container.settingsStore.stripExportMetadata.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     var accountSwitchDialogOpen by remember { mutableStateOf(false) }
@@ -321,6 +322,32 @@ fun SettingsScreen(
         )
     }
 
+    val stripMetadataRow: @Composable () -> Unit = {
+        SettingsRow(
+            title = "导出图片不包含元数据",
+            icon = Icons.Default.PrivacyTip,
+            active = stripExportMetadata,
+            subtitle = if (stripExportMetadata) {
+                "保存到相册或分享时移除提示词、参数与隐写信息（应用内历史仍保留）"
+            } else {
+                "默认保留原图生成参数，便于在其他工具中读取复现"
+            },
+            onClick = {
+                haptics.tick()
+                container.settingsStore.setStripExportMetadata(!stripExportMetadata)
+            },
+            trailing = {
+                Switch(
+                    checked = stripExportMetadata,
+                    onCheckedChange = {
+                        haptics.tick()
+                        container.settingsStore.setStripExportMetadata(it)
+                    },
+                )
+            },
+        )
+    }
+
     val storageRow: @Composable () -> Unit = {
         SettingsRow(
             title = stringResource(R.string.settings_storage),
@@ -480,6 +507,11 @@ fun SettingsScreen(
                                 }
 
                                 SettingsCategory.DATA_ABOUT -> {
+                                    SettingsSection("导出与隐私")
+                                    SettingsCard {
+                                        stripMetadataRow()
+                                    }
+                                    SettingsSection("存储与版本")
                                     SettingsCard {
                                         statisticsRow()
                                         SettingsDivider()
@@ -535,6 +567,8 @@ fun SettingsScreen(
                 // ---- 设置项分组列表 ----
                 SettingsSection("功能与数据")
                 SettingsCard {
+                    stripMetadataRow()
+                    SettingsDivider()
                     statisticsRow()
                     SettingsDivider()
                     proxyRow()

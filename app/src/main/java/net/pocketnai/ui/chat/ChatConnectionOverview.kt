@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +35,8 @@ internal fun ChatConnectionOverview(
     onDelete: (LlmProvider) -> Unit,
     onPick: () -> Unit,
     onPersona: () -> Unit,
+    onSkills: () -> Unit = {},
+    skillsSummary: String = "内置与自定义技能",
     onSearch: () -> Unit,
 ) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -113,6 +116,9 @@ internal fun ChatConnectionOverview(
                 SettingsCard {
                     SettingsNavigationRow("人格与工具权限", assistantName, Icons.Default.Face,
                         onPersona, enabled = !busy)
+                    HorizontalDivider(Modifier.padding(start = 72.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+                    SettingsNavigationRow("创作技能 (Skills)", skillsSummary, Icons.Outlined.Extension,
+                        onSkills, enabled = !busy)
                     HorizontalDivider(Modifier.padding(start = 72.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                     SettingsNavigationRow("联网搜索", "DeepSeek / Tavily", Icons.Default.TravelExplore,
                         onSearch, enabled = !busy)

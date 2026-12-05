@@ -50,6 +50,13 @@ class SettingsStore(context: Context) {
         _sfwMode.value = enabled
     }
 
+    private val _stripExportMetadata = MutableStateFlow(prefs.getBoolean(KEY_STRIP_EXPORT_METADATA, false))
+    val stripExportMetadata: StateFlow<Boolean> = _stripExportMetadata.asStateFlow()
+    fun setStripExportMetadata(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STRIP_EXPORT_METADATA, enabled).apply()
+        _stripExportMetadata.value = enabled
+    }
+
     private val _artistLabEnabled = MutableStateFlow(prefs.getBoolean("experimental_artist_lab_enabled", false))
     val artistLabEnabled: StateFlow<Boolean> = _artistLabEnabled.asStateFlow()
     fun setArtistLabEnabled(enabled: Boolean) {
@@ -203,6 +210,7 @@ class SettingsStore(context: Context) {
         const val KEY_SUBSCRIPTION_OVERRIDE = "subscription_override"
         const val KEY_UPDATE_DISMISSED = "update_dismissed_version_code"
         const val KEY_CHAT_ENTER_TO_SEND = "chat_enter_to_send"
+        const val KEY_STRIP_EXPORT_METADATA = "strip_export_metadata"
         const val KEY_TABLET_HOME_VIEW_MODE = "tablet_home_view_mode"
         const val KEY_TABLET_GENERATE_PANE_WIDTH_DP = "tablet_generate_pane_width_dp"
         const val KEY_TABLET_WORKBENCH_SYNC_FILTER = "tablet_workbench_sync_filter"

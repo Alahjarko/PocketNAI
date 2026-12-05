@@ -9,7 +9,15 @@ data class LlmModel(
     val dialect: LlmDialect = LlmDialect.AUTO,
     val thinking: Boolean = true,
     val maxTokens: Int = LlmConfig.AUTO_MAX_TOKENS,
-)
+    val thinkingEffort: ThinkingEffort? = null,
+    val contextTokens: Int = 0,
+) {
+    val effectiveThinkingEffort: ThinkingEffort
+        get() = thinkingEffort ?: if (thinking) ThinkingEffort.HIGH else ThinkingEffort.OFF
+
+    val effectiveContextTokens: Int
+        get() = if (contextTokens > 0) contextTokens else KnownModelCatalog.inferContextTokens(id)
+}
 
 @Serializable
 data class LlmProvider(

@@ -12,17 +12,23 @@ import kotlinx.coroutines.withContext
 import net.pocketnai.core.AppError
 import net.pocketnai.core.ErrorCode
 import net.pocketnai.core.Outcome
+import net.pocketnai.data.files.MediaFormat
+import net.pocketnai.domain.metadata.ImageMetadataStripper
 import java.io.File
 import java.io.IOException
-import net.pocketnai.data.files.MediaFormat
+import java.io.OutputStream
 
 /**
- * 把私有目录里的 PNG 复制到系统相册（规划书 4.4）。
+ * 把私有目录里的图片复制到系统相册（规划书 4.4）。
  *
  * 语义要点：“保存”是**复制**，不是移动。PocketNAI 私有历史保持不变；
  * 反之，删除私有历史也不会删除用户已经保存到相册的副本。
+ * 当 [stripMetadata] 开启时，仅在写入相册副本的流上剥离块级元数据、LSB 隐写及提示词文件名，不改动私有原图。
  */
-class MediaStoreExporter(private val context: Context) {
+class MediaStoreExporter(
+    private val context: Context,
+    private val stripMetadata: () -> Boolean = { false },
+) {
 
     suspend fun export(source: File, displayName: String): Outcome<Uri> =
         withContext(Dispatchers.IO) {
@@ -31,17 +37,19 @@ class MediaStoreExporter(private val context: Context) {
                     AppError.of(ErrorCode.SAVE_TO_GALLERY_FAILED, detail = "源文件不存在: ${source.name}"),
                 )
             }
+            val shouldStrip = stripMetadata()
+            val resolvedName = formatName(source, displayName, shouldStrip)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    exportViaMediaStore(source, formatName(source, displayName))
+                    exportViaMediaStore(source, resolvedName, shouldStrip)
                 } else {
-                    exportViaPublicDirectory(source, formatName(source, displayName))
+                    exportViaPublicDirectory(source, resolvedName, shouldStrip)
                 }
             } catch (e: IOException) {
                 Outcome.Failure(
                     AppError.of(ErrorCode.SAVE_TO_GALLERY_FAILED, detail = e.message.orEmpty()),
                 )
-            } catch (e: SecurityException) {
+            } catch (_: SecurityException) {
                 Outcome.Failure(
                     AppError.of(ErrorCode.SAVE_TO_GALLERY_FAILED, detail = "缺少写入相册的权限"),
                 )
@@ -49,7 +57,7 @@ class MediaStoreExporter(private val context: Context) {
         }
 
     /** Android 10+：走 MediaStore，不需要存储权限。 */
-    private fun exportViaMediaStore(source: File, displayName: String): Outcome<Uri> {
+    private fun exportViaMediaStore(source: File, displayName: String, strip: Boolean): Outcome<Uri> {
         val resolver = context.contentResolver
         val vector = source.extension.equals("svg", ignoreCase = true)
         val values = ContentValues().apply {
@@ -69,7 +77,7 @@ class MediaStoreExporter(private val context: Context) {
 
         try {
             resolver.openOutputStream(uri)?.use { output ->
-                source.inputStream().use { input -> input.copyTo(output) }
+                copyOrWriteClean(source, output, strip)
             } ?: run {
                 resolver.delete(uri, null, null)
                 return Outcome.Failure(
@@ -91,10 +99,15 @@ class MediaStoreExporter(private val context: Context) {
      * Android 9 及以下：写入公共 Pictures 目录后通知媒体扫描。
      * 这里必须自己处理重名，不覆盖用户已有的文件（规划书 5.2）。
      */
-    private fun exportViaPublicDirectory(source: File, displayName: String): Outcome<Uri> {
+    private fun exportViaPublicDirectory(source: File, displayName: String, strip: Boolean): Outcome<Uri> {
         val albumDir = File(
-            Environment.getExternalStoragePublicDirectory(if (source.extension.equals("svg", ignoreCase = true))
-                Environment.DIRECTORY_DOWNLOADS else Environment.DIRECTORY_PICTURES),
+            Environment.getExternalStoragePublicDirectory(
+                if (source.extension.equals("svg", ignoreCase = true)) {
+                    Environment.DIRECTORY_DOWNLOADS
+                } else {
+                    Environment.DIRECTORY_PICTURES
+                }
+            ),
             ALBUM_NAME,
         )
         if (!albumDir.exists() && !albumDir.mkdirs()) {
@@ -104,8 +117,8 @@ class MediaStoreExporter(private val context: Context) {
         }
 
         val target = uniqueFile(albumDir, displayName)
-        source.inputStream().use { input ->
-            target.outputStream().use { output -> input.copyTo(output) }
+        target.outputStream().buffered().use { output ->
+            copyOrWriteClean(source, output, strip)
         }
 
         MediaScannerConnection.scanFile(
@@ -115,6 +128,14 @@ class MediaStoreExporter(private val context: Context) {
             null,
         )
         return Outcome.Success(Uri.fromFile(target))
+    }
+
+    private fun copyOrWriteClean(source: File, output: OutputStream, strip: Boolean) {
+        if (strip) {
+            ExportImageSanitizer.writeClean(source, output)
+        } else {
+            source.inputStream().use { input -> input.copyTo(output) }
+        }
     }
 
     /** 重名时追加 ` (2)`、` (3)`，绝不覆盖。 */
@@ -130,8 +151,14 @@ class MediaStoreExporter(private val context: Context) {
         return candidate
     }
 
-    private fun formatName(source: File, requested: String): String =
-        requested.substringBeforeLast('.', requested) + "." + source.extension.ifBlank { "png" }
+    private fun formatName(source: File, requested: String, strip: Boolean): String {
+        val ext = source.extension.ifBlank { "png" }
+        return if (strip) {
+            ImageMetadataStripper.neutralExportFileName(requested, ext)
+        } else {
+            requested.substringBeforeLast('.', requested) + "." + ext
+        }
+    }
 
     private companion object {
         const val ALBUM_NAME = "PocketNAI"

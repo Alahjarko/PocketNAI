@@ -20,10 +20,18 @@ data class LlmConfig(
     val autoGenerate: Boolean = false,
     val assistantName: String = "绘伴",
     val toolPermission: ChatToolPermission? = null,
+    val thinkingEffort: ThinkingEffort? = null,
+    val contextTokens: Int = 0,
 ) {
     // Existing installations retain their old behavior; FULL is never inferred during migration.
     val effectiveToolPermission: ChatToolPermission get() = toolPermission
         ?: if (autoGenerate) ChatToolPermission.SINGLE_IMAGE else ChatToolPermission.ASK
+
+    val effectiveThinkingEffort: ThinkingEffort get() = thinkingEffort
+        ?: if (thinking) ThinkingEffort.HIGH else ThinkingEffort.OFF
+
+    val effectiveContextTokens: Int get() =
+        if (contextTokens > 0) contextTokens else KnownModelCatalog.inferContextTokens(model)
 
     companion object {
         /** 不主动传 max_tokens / maxOutputTokens，交由服务端按模型原生最大输出额度处理。 */
@@ -50,6 +58,11 @@ data class ChatAttachment(val id: String, val relativePath: String, val mimeType
 }
 
 @Serializable
+data class ChatTurnBranch(
+    val entries: List<ChatEntry> = emptyList(),
+)
+
+@Serializable
 data class ChatEntry(
     val id: String,
     val wire: JsonObject,
@@ -58,6 +71,10 @@ data class ChatEntry(
     val attachments: List<ChatAttachment> = emptyList(),
     val sources: List<ChatSearchSource> = emptyList(),
     val promptEdit: PromptEdit? = null,
+    val usage: ChatUsageSnapshot? = null,
+    val thinkingSeconds: Int? = null,
+    val siblings: List<ChatTurnBranch> = emptyList(),
+    val siblingIndex: Int = 0,
 ) {
     val role: String get() = wire.string("role").orEmpty()
     val content: String get() = wire.string("content").orEmpty()
@@ -178,6 +195,71 @@ fun ChatConversation.truncateForRetry(entryId: String): Pair<ChatConversation, L
     return copy(entries = kept) to dropped
 }
 
+/** 递归枚举当前条目及其所有同楼层候选分支中的条目（用于保护非激活版本引用的图片与附件不被误清理）。 */
+fun ChatEntry.allNestedEntries(): Sequence<ChatEntry> = sequence {
+    yield(this@allNestedEntries)
+    siblings.forEach { branch ->
+        branch.entries.forEach { child ->
+            yieldAll(child.allNestedEntries())
+        }
+    }
+}
+
+/**
+ * 为「重试」或「原地改词重发」在当前楼层派生新候选版本（`< N / N >`），保留原回复与附图不丢失。
+ */
+fun ChatConversation.forkTurnVariant(entryId: String, newUserText: String? = null): ChatConversation? {
+    val index = entries.indexOfFirst { it.id == entryId }
+    if (index < 0) return null
+    val userIndex = when (entries[index].role) {
+        "user" -> index
+        "assistant" -> (index - 1 downTo 0).firstOrNull { entries[it].role == "user" } ?: return null
+        else -> return null
+    }
+    val currentUser = entries[userIndex]
+    val currentTail = entries.drop(userIndex)
+    val cleanHead = currentUser.copy(siblings = emptyList(), siblingIndex = 0)
+    val nextHeadClean = if (newUserText != null) {
+        cleanHead.copy(wire = JsonObject(cleanHead.wire + ("content" to JsonPrimitive(newUserText))))
+    } else {
+        cleanHead
+    }
+    if (currentTail.size == 1 && newUserText == null && currentUser.siblings.size <= 1) {
+        return copy(entries = entries.take(userIndex) + currentUser)
+    }
+    val snapshotBranch = ChatTurnBranch(listOf(cleanHead) + currentTail.drop(1))
+    val syncedExisting = if (currentUser.siblings.isEmpty()) {
+        listOf(snapshotBranch)
+    } else {
+        val safeIdx = currentUser.siblingIndex.coerceIn(0, currentUser.siblings.lastIndex)
+        currentUser.siblings.mapIndexed { i, b -> if (i == safeIdx) snapshotBranch else b }
+    }
+    val boundedExisting = if (syncedExisting.size >= 16) syncedExisting.drop(syncedExisting.size - 15) else syncedExisting
+    val nextSiblings = boundedExisting + ChatTurnBranch(listOf(nextHeadClean))
+    val nextSiblingIndex = nextSiblings.lastIndex
+    val forkedUser = nextHeadClean.copy(siblings = nextSiblings, siblingIndex = nextSiblingIndex)
+    return copy(entries = entries.take(userIndex) + forkedUser)
+}
+
+/**
+ * 在同一楼层的多个历史候选版本（`< 1 / N >`）之间原地切换，自动同步当前激活分支的最新状态。
+ */
+fun ChatConversation.switchTurnVariant(userEntryId: String, targetIndex: Int): ChatConversation? {
+    val userIndex = entries.indexOfFirst { it.id == userEntryId && it.role == "user" }
+    if (userIndex < 0) return null
+    val currentUser = entries[userIndex]
+    if (currentUser.siblings.size <= 1 || targetIndex !in currentUser.siblings.indices) return null
+    val currentSafeIdx = currentUser.siblingIndex.coerceIn(0, currentUser.siblings.lastIndex)
+    if (targetIndex == currentSafeIdx) return this
+    val cleanHead = currentUser.copy(siblings = emptyList(), siblingIndex = 0)
+    val currentBranch = ChatTurnBranch(listOf(cleanHead) + entries.drop(userIndex + 1))
+    val syncedSiblings = currentUser.siblings.mapIndexed { i, b -> if (i == currentSafeIdx) currentBranch else b }
+    val chosen = syncedSiblings[targetIndex].entries
+    if (chosen.isEmpty()) return null
+    val restoredHead = chosen.first().copy(siblings = syncedSiblings, siblingIndex = targetIndex)
+    return copy(entries = entries.take(userIndex) + restoredHead + chosen.drop(1)).recoverInterruptedTools()
+}
+
 /**
  * 从指定消息处分叉出一条独立新对话：
  * - 若该消息是带 `tool_calls` 的助手消息，自动把紧随其后的配对 `tool` 结果一起带入分支，
@@ -213,6 +295,8 @@ class ChatFailure(val userMessage: String) : Exception(userMessage)
 
 interface ChatClient {
     suspend fun models(config: LlmConfig, apiKey: String): List<String>
+    suspend fun discoveredModels(config: LlmConfig, apiKey: String): List<DiscoveredModel> =
+        models(config, apiKey).map { DiscoveredModel(it) }
     suspend fun complete(
         config: LlmConfig, apiKey: String, messages: List<JsonObject>, tools: JsonArray,
         onPartial: (JsonObject) -> Unit = {},

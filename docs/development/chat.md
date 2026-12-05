@@ -41,7 +41,22 @@ PocketNAI 的本机 MCP 与内置绘伴权限相互独立。前者由设置页�
 
 ## 思考与工具协议
 
-- DeepSeek 使用 `thinking.type`；Kimi 可切换型号使用同一字段，固有思考型号不传不兼容开关。Kimi Code 使用 `reasoning_effort`。
+- 2026-12-04（现代对话交互升级与双模式创作 Skill 系统）：
+  - **双模式创作 Skill 系统**（`ChatSkills.kt`、`AgentFiles.kt`、`ChatSkillDialogs.kt`）：默认内置 `tag-craft`（参考图反推与提示词精修）、`multi-character`（多角色互动与坐标编排）、`character-storyboard`（角色考据与连续分镜）三项官方技能，支持在「设置 → 连接与人格 → 创作技能」或聊天输入栏「技能」面板中启停、编辑、导入导出 `.md`、恢复默认及新建自定义技能（单技能上限 64 KiB，自动拦截 API Key 混入）。平时仅将一行轻量简介注入系统目录，由模型通过只读工具 `load_skill` 按需拉取全文；用户也可在当前对话一键「挂载」指定技能使全文全程生效。
+  - **现代对话交互四件套**（`ChatModernWidgets.kt`、`ChatScreen.kt`）：
+    1. **发送推顶留白**：多轮对话发送/重发时将新用户消息平滑推至视口上方并预留底部呼吸区，流式回复在留白内向下生长不抖屏，超出视口下沿时无缝接力平滑跟滚。
+    2. **思考流式窥窗与连续动作时间轴**：思考阶段胶囊实时显示秒表与最新 2 行滚动思考摘录，进入正文阶段平滑收合为 `已思考 Xs`；`load_skill`、`get_generation_settings`、`web_search`、`propose_prompt_edit`、`generate_image(s)` 渲染为带连接线的连续动作节点与紧凑来源胶囊。
+    3. **气泡原地变形编辑、同楼层 `< 1 / N >` 候选切换与左滑引用**：点击编辑直接在原气泡位置变形展开输入框；重试或改词重发在同一楼层派生候选版本（保留非激活分支图片与附件引用），支持 `< 1 / N >` 原地左右对比；历史消息默认收敛工具栏，支持点击展开、长按菜单及左滑气泡阻尼触发引用追问。
+    4. **空对话上下文建议胶囊**：新建空对话时结合当前画板提示词与附图状态展示可点击灵感起点，点击自动挂载对应 Skill 并填入输入框（不自动触发付费请求）。
+- 2026-12-04（上下文圆环、多模型思考强度与导入上下文查看/覆盖）：
+  - **聊天输入栏圆环与思考胶囊**：`ChatComposer` 右侧发送键旁新增紧凑「思考强度胶囊 + 上下文圆环（`chat-context-ring`）」。无消息时圆环中心显示当前模型窗口容量（如 `1M` / `256K` / `128K`），进入对话后实时显示占用百分比与彩色进度弧（`primary` / `tertiary` / `error`）。点击打开「上下文与思考设置」面板，展示服务端实测校准（自动从 OpenAI/DeepSeek/Kimi SSE `usage` 与 Gemini 原生 `usageMetadata` 提取累计有效上下文 Tokens，不含下一轮自动剥离的历史思考长文）或本地实时估算明细（历史与工具、系统人格、待发草稿），并可直接把模型上下文窗口改为 `128K / 200K / 256K / 1M (100万) / 2M` 或任意 `4096–10000000` 自定义值。
+  - **四大主流家族思考强度协议自适应**（`ThinkingEffort`: `OFF / AUTO / LOW / MEDIUM / HIGH / MAX`）：
+    - **OpenAI / OpenRouter**：常规非推理模型（`gpt-4.1`、`gpt-4o` 等）自动省略思考字段防 `400`；`GPT-5.2+ / 5.4+` 支持 `xhigh`，其余映射 `low / medium / high`；OpenRouter 使用 `reasoning: {effort | enabled}`。
+    - **Gemini**：原生 `/v1beta` 对 Gemini 3+ 发送 `thinkingConfig.thinkingLevel`（`minimal / low / medium / high`），对 Gemini 2.5 发送 `thinkingConfig.thinkingBudget`（自动处理 `2.5 Pro` 不可设 `0`、最低 `128` 及 `2.5 Flash` 上限 `24576` 的差异）；`/v1beta/openai` 兼容端点映射 `reasoning_effort`。
+    - **DeepSeek**：协同发送 `thinking.type`（`enabled / disabled`）与显式档位 `reasoning_effort`（`low / high / max`）。
+    - **Kimi / Moonshot**：K3 系列常驻思考映射顶层 `reasoning_effort`（`low / high / max`，默认 `1M` 上下文），Kimi Coding 端点映射 `none / low / medium / high`，K2.5 / K2.6 系列使用两档 `thinking.type`（`enabled / disabled`），`k2-thinking` 等内建常驻型号省略冲突开关。
+  - **模型列表拉取上下文展示与覆盖**：点击「获取模型列表」时解析接口返回的上下文容量（如 Gemini `inputTokenLimit`、OpenRouter/vLLM/LiteLLM `context_length` / `context_window` / `max_model_len` / `top_provider.context_length`），逐行标明「接口返回上下文」或「接口未返回 · 默认识别值」，支持在导入面板一键设为 `1M`（100 万）或点单个模型微调，亦可在「模型配置」与聊天圆环面板随时修改。
+- DeepSeek 使用 `thinking.type`；Kimi 可切换型号使用同一字段，固有思考型号不传不兼容开关。Kimi Code / K3 使用 `reasoning_effort`。
 - 不传 `temperature`，避免固定温度的思考模型拒绝请求。
 - SSE 同时聚合正文、`reasoning_content`、`reasoning_details` 与分片 `tool_calls`。空的思考字段也保留，不能把“工具阶段没有思考文本”误判成未开启思考。
 - 历史 assistant 消息连同思考与原始工具 ID 一起回传，tool 消息用 `tool_call_id` 与之配对。只有完整终止的回复才执行工具；截断、断流不执行半截参数。

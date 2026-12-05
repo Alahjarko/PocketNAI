@@ -941,5 +941,37 @@ class GenerationSeedAndPayloadTest {
             assertThat(captions.map { it.jsonObject["char_caption"]!!.jsonPrimitive.content }).containsExactlyElementsIn(words).inOrder()
             assertThat(captions[1].jsonObject["centers"]!!.jsonArray[0].jsonObject["y"]!!.jsonPrimitive.double).isEqualTo(0.7)
         }
+
+        // 设备端端到端验证：开启导出不含元数据时，同时擦除 PNG tEXt 元数据块与 NovelAI Alpha LSB 隐写。
+        val bmp = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val stealthPx = IntArray(16 * 16) { 0xFF406080.toInt() }
+        val magicBytes = "stealth_pngcomp".toByteArray(Charsets.US_ASCII)
+        for (bitIdx in 0 until 120) {
+            val bit = (magicBytes[bitIdx / 8].toInt() ushr (7 - (bitIdx % 8))) and 1
+            val x = bitIdx / 16
+            val y = bitIdx % 16
+            stealthPx[y * 16 + x] = ((if (bit == 1) 0xFF else 0xFE) shl 24) or 0x406080
+        }
+        bmp.setPixels(stealthPx, 0, 16, 0, 0, 16, 16)
+        val rawPngOut = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, rawPngOut)
+        bmp.recycle()
+        val taggedStealthPng = net.pocketnai.domain.metadata.PngTextWriter.withTextChunks(
+            rawPngOut.toByteArray(),
+            listOf(
+                net.pocketnai.domain.metadata.PngTextChunks.TextChunk("Software", "NovelAI"),
+                net.pocketnai.domain.metadata.PngTextChunks.TextChunk("Comment", """{"prompt":"secret-prompt-tag"}"""),
+            ),
+        )
+        val sanitizedBytes = net.pocketnai.data.export.ExportImageSanitizer.sanitizeBytes(taggedStealthPng, "png")
+        val sanitizedChunks = net.pocketnai.domain.metadata.PngTextChunks.read(sanitizedBytes.inputStream())
+            as net.pocketnai.domain.metadata.PngTextChunks.Result.Read
+        assertThat(sanitizedChunks.chunks).isEmpty()
+        val reDecoded = android.graphics.BitmapFactory.decodeByteArray(sanitizedBytes, 0, sanitizedBytes.size)!!
+        val checkPx = IntArray(16 * 16)
+        reDecoded.getPixels(checkPx, 0, 16, 0, 0, 16, 16)
+        reDecoded.recycle()
+        assertThat(net.pocketnai.domain.metadata.ImageMetadataStripper.detectStealthWatermark(checkPx, 16, 16))
+            .isEqualTo(net.pocketnai.domain.metadata.ImageMetadataStripper.StealthKind.NONE)
     }
 }

@@ -19,6 +19,8 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
@@ -50,8 +52,10 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.AutoAwesomeMosaic
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -112,6 +116,8 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
     var modelsOpen by remember { mutableStateOf(false) }
     var sessionsOpen by remember { mutableStateOf(false) }
     var imagesOpen by remember { mutableStateOf(false) }
+    var contextSheetOpen by remember { mutableStateOf(false) }
+    var skillsOpen by remember { mutableStateOf(false) }
     var input by rememberSaveable(state.current?.id, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(state.draftText, androidx.compose.ui.text.TextRange(state.draftSelectionStart, state.draftSelectionEnd)))
     }
@@ -126,9 +132,13 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { viewModel.addPhoto(it.toString()) } }
-    var editingEntry by remember { mutableStateOf<ChatEntry?>(null) }
+    var editingEntryId by rememberSaveable(state.current?.id) { mutableStateOf<String?>(null) }
+    var revealedActionEntryId by remember(state.current?.id) { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var anchorTurnRequested by remember(state.current?.id) { mutableStateOf(false) }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
     val scrollSession = rememberChatScrollSession(state.current?.id)
     var following by scrollSession.following
     val list = scrollSession.list
@@ -140,6 +150,33 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         }
     } }
     val entries = state.current?.entries.orEmpty()
+    val systemPromptChars = remember(viewModel, state.current?.id, state.skills, state.pinnedSkillIds) {
+        viewModel.estimatedSystemPromptChars()
+    }
+    val contextStatus = remember(config, entries, input.text, state.draftAttachments, systemPromptChars) {
+        KnownModelCatalog.estimateContextStatus(
+            config = config,
+            entries = entries,
+            systemPromptChars = systemPromptChars,
+            draftText = input.text,
+            draftAttachments = state.draftAttachments,
+        )
+    }
+    val timelineMeta = remember(entries) { computeTimelineMetadata(entries) }
+    val anchorSpacerVisible = anchorTurnRequested && state.busy && state.pending == null && entries.size >= 3
+    LaunchedEffect(state.busy, state.pending) {
+        if (!state.busy || state.pending != null) anchorTurnRequested = false
+    }
+    val lastUserEntryId = entries.lastOrNull { it.role == "user" }?.id
+    LaunchedEffect(lastUserEntryId, anchorSpacerVisible) {
+        if (anchorSpacerVisible && lastUserEntryId != null && following && !dragging) {
+            val targetIdx = entries.indexOfLast { it.id == lastUserEntryId }
+            if (targetIdx >= 0) {
+                withFrameNanos { }
+                runCatching { list.animateScrollToItem(targetIdx, scrollOffset = 0) }
+            }
+        }
+    }
     LaunchedEffect(state.current?.id) {
         launch { entries.takeLast(4).forEach { warmChatMarkdown(it.content) } }
         withFrameNanos { }
@@ -161,10 +198,23 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
     LaunchedEffect(list) {
         snapshotFlow {
             val info = list.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()
-            Triple(following && reading == null, info.totalItemsCount,
-                if (last == null || !list.canScrollForward) 0 else if (last.index < info.totalItemsCount - 1) Int.MAX_VALUE
-                else (last.offset + last.size + info.afterContentPadding - info.viewportEndOffset).coerceAtLeast(0))
+            val activeAnchor = anchorSpacerVisible
+            val contentEndIdx = if (activeAnchor) (info.totalItemsCount - 2).coerceAtLeast(0) else info.totalItemsCount - 1
+            val distance = when {
+                info.totalItemsCount == 0 || !list.canScrollForward -> 0
+                activeAnchor -> {
+                    val lastContent = info.visibleItemsInfo.lastOrNull { it.index <= contentEndIdx }
+                    if (lastContent == null) 0
+                    else if (lastContent.index < contentEndIdx) Int.MAX_VALUE
+                    else (lastContent.offset + lastContent.size + 16 - info.viewportEndOffset).coerceAtLeast(0)
+                }
+                else -> {
+                    val last = info.visibleItemsInfo.lastOrNull()
+                    if (last == null) 0 else if (last.index < info.totalItemsCount - 1) Int.MAX_VALUE
+                    else (last.offset + last.size + info.afterContentPadding - info.viewportEndOffset).coerceAtLeast(0)
+                }
+            }
+            Triple(following && reading == null, info.totalItemsCount, distance)
         }.collect { (follow, count, distance) ->
             if (follow && count > 0 && distance > 0) {
                 try {
@@ -173,10 +223,13 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                     withFrameNanos { }
                     if (!following || reading != null || dragging) return@collect
                     val info = list.layoutInfo
-                    val last = info.visibleItemsInfo.lastOrNull() ?: return@collect
-                    if (last.index < info.totalItemsCount - 1) list.scrollToItem(info.totalItemsCount - 1)
+                    val activeAnchor = anchorSpacerVisible
+                    val targetIdx = if (activeAnchor) (info.totalItemsCount - 2).coerceAtLeast(0) else info.totalItemsCount - 1
+                    val last = info.visibleItemsInfo.lastOrNull { it.index <= targetIdx } ?: return@collect
+                    if (last.index < targetIdx) list.scrollToItem(targetIdx)
                     else {
-                        val remaining = last.offset + last.size + info.afterContentPadding - info.viewportEndOffset
+                        val pad = if (activeAnchor) 16 else info.afterContentPadding
+                        val remaining = last.offset + last.size + pad - info.viewportEndOffset
                         if (remaining > 0) list.scrollBy(remaining.toFloat())
                     }
                 } catch (_: CancellationException) {
@@ -201,10 +254,26 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         }
         viewingAttachment = attachment
     }
+    fun quoteIntoInput(raw: String) {
+        val excerpt = raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(3)
+            .joinToString("\n") { "> ${it.take(90)}" }
+        if (excerpt.isBlank()) return
+        chatHaptics.tick()
+        val nextText = if (input.text.isBlank()) "$excerpt\n\n" else "${input.text.trimEnd()}\n\n$excerpt\n\n"
+        val nextVal = TextFieldValue(nextText, androidx.compose.ui.text.TextRange(nextText.length))
+        input = nextVal
+        viewModel.updateDraft(nextVal.text, nextVal.selection.start, nextVal.selection.end)
+    }
     fun submit() {
         if (!hasKey || config.model.isBlank()) { modelsOpen = true; return }
         if (state.busy || state.importingAttachment || (input.text.isBlank() && state.draftAttachments.isEmpty())) return
+        editingEntryId = null
+        revealedActionEntryId = null
         following = true
+        anchorTurnRequested = true
         viewModel.send(input.text)
     }
     BoxWithConstraints(
@@ -228,6 +297,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
             },
     ) {
         val isWide = maxWidth >= 840.dp
+        val compactComposerRow = maxWidth < 420.dp
         LaunchedEffect(isWide) {
             if (isWide) sessionsOpen = false
         }
@@ -333,15 +403,26 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 }, messages = {
-                    LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(userScroll).testTag("chat-messages"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (entries.isEmpty()) item {
-                            Column(
-                                Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                if (!hasKey || config.model.isBlank()) {
+                    val boardPromptSnapshot = remember(entries.size, state.current?.id) {
+                        if (entries.isEmpty()) runCatching { viewModel.promptSnapshot().beforePrompt }.getOrDefault("") else ""
+                    }
+                    LazyColumn(
+                        state = list,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { viewportHeightPx = it.height }
+                            .nestedScroll(userScroll)
+                            .testTag("chat-messages"),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (entries.isEmpty()) item(key = "zero-state") {
+                            if (!hasKey || config.model.isBlank()) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(24.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -372,42 +453,115 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                         }
                                     }
                                 }
+                            } else {
+                                ChatZeroStateStarters(
+                                    assistantName = config.assistantName,
+                                    boardPrompt = boardPromptSnapshot,
+                                    hasDraftAttachments = state.draftAttachments.isNotEmpty(),
+                                    onSelectStarter = { promptText, skillId, openGallery ->
+                                        chatHaptics.tick()
+                                        skillId?.let(viewModel::pinSkill)
+                                        val nextVal = TextFieldValue(promptText, androidx.compose.ui.text.TextRange(promptText.length))
+                                        input = nextVal
+                                        viewModel.updateDraft(nextVal.text, nextVal.selection.start, nextVal.selection.end)
+                                        if (openGallery) galleryPicker = true
+                                    },
+                                )
                             }
                         }
                         items(entries, key = { it.id }, contentType = { it.role }) { entry ->
+                            Box(
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(160),
+                                    fadeOutSpec = tween(100),
+                                    placementSpec = androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 540f),
+                                ),
+                            ) {
+                                ChatTimelineEntry(
+                                    entry = entry,
+                                    viewModel = viewModel,
+                                    resolveImage = resolveImage,
+                                    onOpenImage = onOpenImage,
+                                    onRead = { title, text -> reading = title to text },
+                                    onOpenAttachment = openAttachment,
+                                    busy = state.busy || state.switchingConversation,
+                                    isEditing = editingEntryId == entry.id,
+                                    actionsPinnedVisible = entry.id in timelineMeta.latestActionEntryIds || revealedActionEntryId == entry.id,
+                                    onToggleActions = {
+                                        revealedActionEntryId = if (revealedActionEntryId == entry.id) null else entry.id
+                                    },
+                                    sibling = timelineMeta.siblingByEntryId[entry.id],
+                                    onSwitchSibling = { userEntryId, targetIdx ->
+                                        editingEntryId = null
+                                        viewModel.switchTurnVariant(userEntryId, targetIdx)
+                                    },
+                                    toolStep = timelineMeta.toolStepByEntryId[entry.id],
+                                    turnStartedAtMs = state.turnStartedAtMs,
+                                    onEdit = { editingEntryId = it.id },
+                                    onCancelEdit = { editingEntryId = null },
+                                    onSaveEditOnly = { target, newText ->
+                                        viewModel.editEntry(target.id, newText, resend = false)
+                                        editingEntryId = null
+                                    },
+                                    onSaveEditAndResend = { target, newText ->
+                                        if (!hasKey || config.model.isBlank()) {
+                                            editingEntryId = null
+                                            modelsOpen = true
+                                        } else {
+                                            editingEntryId = null
+                                            following = true
+                                            anchorTurnRequested = true
+                                            viewModel.editEntry(target.id, newText, resend = true)
+                                        }
+                                    },
+                                    onQuote = { target ->
+                                        if (target.content.isNotBlank()) quoteIntoInput(target.content)
+                                    },
+                                    onRetry = {
+                                        if (!hasKey || config.model.isBlank()) {
+                                            modelsOpen = true
+                                        } else {
+                                            editingEntryId = null
+                                            following = true
+                                            anchorTurnRequested = true
+                                            viewModel.retryEntry(it.id)
+                                        }
+                                    },
+                                    onBranch = { viewModel.branchFrom(it.id) },
+                                )
+                            }
+                        }
+                        state.streamId?.let { responseId -> item(key = responseId, contentType = "assistant") {
                             ChatTimelineEntry(
-                                entry = entry,
+                                entry = null,
                                 viewModel = viewModel,
                                 resolveImage = resolveImage,
                                 onOpenImage = onOpenImage,
                                 onRead = { title, text -> reading = title to text },
                                 onOpenAttachment = openAttachment,
-                                busy = state.busy || state.switchingConversation,
-                                onEdit = { editingEntry = it },
-                                onRetry = {
-                                    if (!hasKey || config.model.isBlank()) { modelsOpen = true }
-                                    else { following = true; viewModel.retryEntry(it.id) }
-                                },
-                                onBranch = { viewModel.branchFrom(it.id) },
+                                busy = true,
+                                turnStartedAtMs = state.turnStartedAtMs,
                             )
-                        }
-                        state.streamId?.let { responseId -> item(key = responseId, contentType = "assistant") {
-                            ChatTimelineEntry(null, viewModel, resolveImage, onOpenImage,
-                                { title, text -> reading = title to text }, openAttachment, busy = true)
                         } }
-                        state.pending?.let { pending -> item {
+                        state.pending?.let { pending -> item(key = "pending-plan") {
                             ChatImagePlanCard(pending.plan, { viewModel.confirmImage(pending.callId, true) },
                                 { viewModel.confirmImage(pending.callId, false) }, { title, text -> reading = title to text },
                                 resolveImage = resolveImage)
                         } }
                         if (state.busy && state.pending == null) item(key = "activity", contentType = "activity") { ChatReplyIndicator(state.phase) }
-                        if (state.stoppingImages) item { Text("将在当前图片完成后停止，剩余图片不会发送", style = MaterialTheme.typography.bodySmall) }
-                        state.error?.let { error -> item {
+                        if (state.stoppingImages) item(key = "stopping") { Text("将在当前图片完成后停止，剩余图片不会发送", style = MaterialTheme.typography.bodySmall) }
+                        state.error?.let { error -> item(key = "error-banner") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                                 IconButton(onClick = viewModel::dismissError) { Icon(Icons.Default.Close, "关闭错误提示") }
                             }
                         } }
+                        if (anchorSpacerVisible) {
+                            item(key = "turn-anchor-spacer", contentType = "spacer") {
+                                val spacerHeight = with(density) { (viewportHeightPx * 0.50f).toDp().coerceIn(180.dp, 360.dp) }
+                                Spacer(Modifier.height(spacerHeight))
+                            }
+                        }
                     }
                 }, floating = {
                     ChatJumpToLatest(visible = !following && (entries.isNotEmpty() || state.busy), onClick = { following = true })
@@ -418,6 +572,31 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                         busy = state.busy, generating = state.generating, importing = state.importingAttachment || state.switchingConversation || state.current == null,
                         hasAttachments = state.draftAttachments.isNotEmpty(), onSend = { submit() }, onStop = viewModel::stop,
                         attachments = {
+                        val activePinnedSkills = remember(state.skills, state.pinnedSkillIds) {
+                            state.skills.filter { it.id in state.pinnedSkillIds }
+                        }
+                        if (activePinnedSkills.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth().testTag("chat-pinned-skills-strip"),
+                                contentPadding = PaddingValues(start = 14.dp, top = 10.dp, end = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(activePinnedSkills, key = { "pinned:${it.id}" }) { skill ->
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { viewModel.togglePinnedSkill(skill.id) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Extension, null, Modifier.size(14.dp))
+                                        },
+                                        label = { Text(skill.name, style = MaterialTheme.typography.labelSmall) },
+                                        trailingIcon = {
+                                            Icon(Icons.Default.Close, "取消挂载 ${skill.name}", Modifier.size(14.dp))
+                                        },
+                                        modifier = Modifier.height(28.dp),
+                                    )
+                                }
+                            }
+                        }
                         if (state.draftAttachments.isNotEmpty()) LazyRow(Modifier.fillMaxWidth().testTag("chat-attachment-strip"),
                             contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(state.draftAttachments, key = { it.id }) { attachment ->
@@ -437,9 +616,10 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                         }
                         }, leadingActions = {
                             val canAttach = !state.busy && !state.importingAttachment && !state.switchingConversation && state.current != null
+                            val pinnedCount = state.pinnedSkillIds.size
                             Row(
                                 modifier = Modifier.padding(start = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Surface(
@@ -452,19 +632,24 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.height(34.dp).testTag("chat-attach-button"),
+                                    modifier = Modifier
+                                        .then(if (compactComposerRow) Modifier.size(34.dp) else Modifier.height(34.dp))
+                                        .testTag("chat-attach-button"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp),
+                                        modifier = Modifier.padding(horizontal = if (compactComposerRow) 0.dp else 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.Center,
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.PhotoLibrary,
                                             contentDescription = "从系统相册选择",
                                             modifier = Modifier.size(16.dp),
                                         )
-                                        Text("相册", style = MaterialTheme.typography.labelMedium)
+                                        if (!compactComposerRow) {
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("相册", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
                                 Surface(
@@ -477,22 +662,77 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.height(34.dp).testTag("chat-attach-gallery"),
+                                    modifier = Modifier
+                                        .then(if (compactComposerRow) Modifier.size(34.dp) else Modifier.height(34.dp))
+                                        .testTag("chat-attach-gallery"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp),
+                                        modifier = Modifier.padding(horizontal = if (compactComposerRow) 0.dp else 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.Center,
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.AutoAwesomeMosaic,
                                             contentDescription = "从软件画廊选择",
                                             modifier = Modifier.size(16.dp),
                                         )
-                                        Text("画廊", style = MaterialTheme.typography.labelMedium)
+                                        if (!compactComposerRow) {
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("画廊", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        focus.clearFocus()
+                                        keyboard?.hide()
+                                        chatHaptics.tick()
+                                        skillsOpen = true
+                                    },
+                                    enabled = !state.switchingConversation && state.current != null,
+                                    shape = CircleShape,
+                                    color = if (pinnedCount > 0) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    contentColor = if (pinnedCount > 0) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.height(34.dp).testTag("chat-skills-button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Extension,
+                                            contentDescription = "创作技能",
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = if (pinnedCount > 0) "技能·$pinnedCount" else "技能",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
+                        }, trailingActions = {
+                            ChatComposerStatusControls(
+                                config = config,
+                                status = contextStatus,
+                                enabled = !state.switchingConversation && state.current != null,
+                                onOpenSheet = {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    chatHaptics.tick()
+                                    contextSheetOpen = true
+                                },
+                            )
                         })
                 })
                 if (dragOver) {
@@ -522,6 +762,19 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         }
     }
     if (modelsOpen) ChatModelPicker(viewModel) { modelsOpen = false }
+    if (skillsOpen) ChatSkillsSheet(viewModel) { skillsOpen = false }
+    if (contextSheetOpen) {
+        ChatContextAndThinkingSheet(
+            config = config,
+            status = contextStatus,
+            busy = state.busy,
+            hasModel = config.model.isNotBlank(),
+            onSelectEffort = { effort -> viewModel.updateActiveModel(thinkingEffort = effort) },
+            onUpdateContextTokens = { tokens -> viewModel.updateActiveModel(contextTokens = tokens) },
+            onOpenModelPicker = { modelsOpen = true },
+            onDismiss = { contextSheetOpen = false },
+        )
+    }
     if (sessionsOpen) ChatHistorySheet(state, viewModel, onDelete = { deleteId = it }) { sessionsOpen = false }
     if (imagesOpen) ModalBottomSheet(onDismissRequest = { imagesOpen = false }) {
         LaunchedEffect(Unit) { viewModel.loadImageHistory() }
@@ -547,26 +800,6 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         confirmButton = { TextButton(onClick = { viewModel.deleteConversation(id); deleteId = null }) { Text("删除") } },
         dismissButton = { TextButton(onClick = { deleteId = null }) { Text("取消") } }) }
     reading?.let { (title, text) -> ChatTextReader(title, text) { reading = null } }
-    editingEntry?.let { entry ->
-        ChatEntryEditSheet(
-            entry = entry,
-            onDismiss = { editingEntry = null },
-            onSaveOnly = { text ->
-                viewModel.editEntry(entry.id, text, resend = false)
-                editingEntry = null
-            },
-            onSaveAndResend = { text ->
-                if (!hasKey || config.model.isBlank()) {
-                    editingEntry = null
-                    modelsOpen = true
-                } else {
-                    following = true
-                    viewModel.editEntry(entry.id, text, resend = true)
-                    editingEntry = null
-                }
-            },
-        )
-    }
     if (galleryPicker) HistoryImagePickerDialog(
         onPick = { path -> viewModel.addGalleryImage(path); galleryPicker = false },
         onDismiss = { galleryPicker = false },
@@ -617,6 +850,54 @@ internal fun ChatPageLayout(
     }
 }
 
+private data class TimelineComputedMeta(
+    val latestActionEntryIds: Set<String>,
+    val siblingByEntryId: Map<String, TurnSiblingUi>,
+    val toolStepByEntryId: Map<String, ToolStepDescriptor>,
+)
+
+private fun computeTimelineMetadata(entries: List<ChatEntry>): TimelineComputedMeta {
+    if (entries.isEmpty()) return TimelineComputedMeta(emptySet(), emptyMap(), emptyMap())
+    val lastUser = entries.lastOrNull { it.role == "user" }?.id
+    val lastAssistant = entries.lastOrNull { it.role == "assistant" }?.id
+    val latestIds = listOfNotNull(lastUser, lastAssistant).toSet()
+
+    val callsById = mutableMapOf<String, ToolCall>()
+    entries.forEach { e -> e.calls.forEach { call -> callsById[call.id] = call } }
+
+    val toolSteps = mutableMapOf<String, ToolStepDescriptor>()
+    entries.forEachIndexed { idx, entry ->
+        if (entry.role == "tool") {
+            val call = entry.wire.string("tool_call_id")?.let(callsById::get)
+            val prevIsTool = entries.getOrNull(idx - 1)?.role == "tool"
+            val nextIsTool = entries.getOrNull(idx + 1)?.role == "tool"
+            describeToolStep(call, entry, prevIsTool, nextIsTool)?.let { toolSteps[entry.id] = it }
+        }
+    }
+
+    val siblingsMap = mutableMapOf<String, TurnSiblingUi>()
+    entries.forEachIndexed { idx, entry ->
+        if (entry.role == "user" && entry.siblings.size > 1) {
+            val nextUserIdx = (idx + 1 until entries.size).firstOrNull { entries[it].role == "user" } ?: entries.size
+            val turnSlice = entries.subList(idx, nextUserIdx)
+            val ui = TurnSiblingUi(
+                userEntryId = entry.id,
+                currentIndex = entry.siblingIndex.coerceIn(0, entry.siblings.lastIndex),
+                totalCount = entry.siblings.size,
+            )
+            val lastAssistantInTurn = turnSlice.lastOrNull { it.role == "assistant" && (it.content.isNotBlank() || it.images.isNotEmpty() || it.promptEdit != null) }
+            val userTextVaried = entry.siblings.mapNotNull { it.entries.firstOrNull()?.content }.distinct().size > 1
+            if (lastAssistantInTurn != null) {
+                siblingsMap[lastAssistantInTurn.id] = ui
+            }
+            if (lastAssistantInTurn == null || userTextVaried) {
+                siblingsMap[entry.id] = ui
+            }
+        }
+    }
+    return TimelineComputedMeta(latestIds, siblingsMap, toolSteps)
+}
+
 @Composable
 private fun ChatTimelineEntry(
     entry: ChatEntry?,
@@ -626,7 +907,18 @@ private fun ChatTimelineEntry(
     onRead: (String, String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     busy: Boolean = false,
+    isEditing: Boolean = false,
+    actionsPinnedVisible: Boolean = true,
+    onToggleActions: (() -> Unit)? = null,
+    sibling: TurnSiblingUi? = null,
+    onSwitchSibling: ((String, Int) -> Unit)? = null,
+    toolStep: ToolStepDescriptor? = null,
+    turnStartedAtMs: Long = 0L,
     onEdit: ((ChatEntry) -> Unit)? = null,
+    onCancelEdit: (() -> Unit)? = null,
+    onSaveEditOnly: ((ChatEntry, String) -> Unit)? = null,
+    onSaveEditAndResend: ((ChatEntry, String) -> Unit)? = null,
+    onQuote: ((ChatEntry) -> Unit)? = null,
     onRetry: ((ChatEntry) -> Unit)? = null,
     onBranch: ((ChatEntry) -> Unit)? = null,
 ) {
@@ -648,7 +940,18 @@ private fun ChatTimelineEntry(
             onRead = onRead,
             onOpenAttachment = onOpenAttachment,
             busy = busy,
+            isEditing = isEditing,
+            actionsPinnedVisible = actionsPinnedVisible,
+            onToggleActions = onToggleActions,
+            sibling = sibling,
+            onSwitchSibling = onSwitchSibling,
+            toolStep = toolStep,
+            turnStartedAtMs = turnStartedAtMs,
             onEdit = onEdit,
+            onCancelEdit = onCancelEdit,
+            onSaveEditOnly = onSaveEditOnly,
+            onSaveEditAndResend = onSaveEditAndResend,
+            onQuote = onQuote,
             onRetry = onRetry,
             onBranch = onBranch,
         )
@@ -656,6 +959,7 @@ private fun ChatTimelineEntry(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatMessageBubble(
     entry: ChatEntry,
@@ -665,19 +969,31 @@ fun ChatMessageBubble(
     onRead: (String, String) -> Unit = { _, _ -> },
     onOpenAttachment: (ChatAttachment) -> Unit = {},
     busy: Boolean = false,
+    isEditing: Boolean = false,
+    actionsPinnedVisible: Boolean = true,
+    onToggleActions: (() -> Unit)? = null,
+    sibling: TurnSiblingUi? = null,
+    onSwitchSibling: ((String, Int) -> Unit)? = null,
+    toolStep: ToolStepDescriptor? = null,
+    turnStartedAtMs: Long = 0L,
     onEdit: ((ChatEntry) -> Unit)? = null,
+    onCancelEdit: (() -> Unit)? = null,
+    onSaveEditOnly: ((ChatEntry, String) -> Unit)? = null,
+    onSaveEditAndResend: ((ChatEntry, String) -> Unit)? = null,
+    onQuote: ((ChatEntry) -> Unit)? = null,
     onRetry: ((ChatEntry) -> Unit)? = null,
     onBranch: ((ChatEntry) -> Unit)? = null,
 ) {
-    if (entry.content.isBlank() && entry.reasoning.isBlank() && entry.images.isEmpty() && entry.attachments.isEmpty() && entry.notice == null) return
+    if (!isEditing && entry.content.isBlank() && entry.reasoning.isBlank() && entry.images.isEmpty() && entry.attachments.isEmpty() && entry.notice == null && toolStep == null) return
     val imageMotion = LocalImageMotion.current
     val sfw = net.pocketnai.ui.safety.LocalSfwDisplay.current
     val bubbleHaptics = net.pocketnai.ui.motion.rememberPocketHaptics()
     val user = entry.role == "user"
     val hoverInteraction = remember { MutableInteractionSource() }
     val isHovered by hoverInteraction.collectIsHoveredAsState()
+    val showFullActionButtons = actionsPinnedVisible || isHovered
     val actionRowAlpha by animateFloatAsState(
-        targetValue = if (isHovered) 1f else 0.78f,
+        targetValue = if (isHovered) 1f else 0.82f,
         animationSpec = tween(140),
         label = "bubble-actions-alpha",
     )
@@ -691,224 +1007,260 @@ fun ChatMessageBubble(
     var bubbleHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val clipboard = LocalClipboardManager.current
-    val canShowContextMenu = !streaming && entry.role != "tool" &&
-        (entry.content.isNotBlank() || onEdit != null || onRetry != null || onBranch != null)
+    val canShowContextMenu = !streaming && !isEditing && entry.role != "tool" &&
+        (entry.content.isNotBlank() || onEdit != null || onRetry != null || onBranch != null || onQuote != null)
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onSizeChanged { bubbleHeightPx = it.height }
-            .hoverable(hoverInteraction)
-            .onSecondaryClick(enabled = canShowContextMenu) { offset ->
-                contextMenuOffset = offset
-                contextMenuOpen = true
-            },
+    SwipeToQuoteBox(
+        enabled = !streaming && !isEditing && !busy && entry.role != "tool" && entry.content.isNotBlank() && onQuote != null,
+        onQuote = { onQuote?.invoke(entry) },
     ) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            entry.attachments.forEach { attachment ->
-                val file = resolveImage(attachment.relativePath)
-                if (file.isFile) Box(Modifier.fillMaxWidth(0.72f).aspectRatio(attachment.width.toFloat() / attachment.height.coerceAtLeast(1))) {
-                    net.pocketnai.ui.safety.SfwAsyncImage(file, "发送的图片附件", sensitive = attachment.hasSensitivePrompt, contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).clickable { onOpenAttachment(attachment) })
-                    if (attachment.promptContext != null) AttachmentParametersButton(Modifier.align(Alignment.BottomStart).padding(8.dp)) { onOpenAttachment(attachment) }
-                }
-                else Text("图片附件已丢失", style = MaterialTheme.typography.bodySmall)
-            }
-            entry.images.forEach { image ->
-                val file = resolveImage(image.relativePath)
-                if (file.isFile) net.pocketnai.ui.safety.SfwAsyncImage(file, "对话生成的图片", contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth(0.78f).aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1))
-                        .sharedImage(image.imageId).clip(RoundedCornerShape(22.dp)).testTag("chat-image-${image.imageId}").clickable {
-                            if (sfw.masks(file)) bubbleHaptics.tick()
-                            imageMotion?.preview = ImageOriginPreview(image.imageId, file, image.width.toFloat() / image.height.coerceAtLeast(1), "对话生成的图片")
-                            onOpenImage(image.imageId, availableChatImageOrder(entry.images, resolveImage))
-                        })
-                else Text("图片已从图库移除", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (entry.role == "tool") {
-                entry.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-                entry.sources.forEach { source ->
-                    if (ChatSearchTool.safeUrl(source.url) != null) TextButton(onClick = { runCatching { uriHandler.openUri(source.url) } }) {
-                        Text(source.title.ifBlank { source.url }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            } else {
-                if (entry.reasoning.isNotBlank()) {
-                    var expanded by remember(entry.id) { mutableStateOf(false) }
-                    Column(Modifier.fillMaxWidth(0.94f)) {
-                        Surface(
-                            onClick = {
-                                bubbleHaptics.tick()
-                                expanded = !expanded
-                            },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = if (expanded) "收起思考过程" else "思考过程",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                net.pocketnai.ui.common.ExpandingChevron(
-                                    expanded = expanded,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                        // 把间距放进 AnimatedVisibility 内部，并采用同步缓出曲线：收起到 0dp 时无末帧 8dp 间距突跳。
-                        AnimatedVisibility(
-                            visible = expanded,
-                            enter = expandVertically(
-                                animationSpec = tween(240, easing = FastOutSlowInEasing),
-                                expandFrom = Alignment.Top,
-                                clip = true,
-                            ) + fadeIn(tween(180, delayMillis = 40)),
-                            exit = shrinkVertically(
-                                animationSpec = tween(200, easing = FastOutSlowInEasing),
-                                shrinkTowards = Alignment.Top,
-                                clip = true,
-                            ) + fadeOut(tween(150, easing = FastOutSlowInEasing)),
-                        ) {
-                            Box(Modifier.padding(top = 8.dp).graphicsLayer()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    BoundedChatText(entry.reasoning, "思考过程", streaming, onRead, small = true)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (entry.content.isNotBlank()) {
-                    if (user) Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shadowElevation = hoverElevation,
-                        modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(0.86f),
-                    ) {
-                        BoundedChatText(entry.content, "我的消息", streaming, onRead, markdown = false)
-                    } else BoundedChatText(entry.content, "回复全文", streaming, onRead)
-                }
-                if (!streaming && (entry.content.isNotBlank() || entry.images.isNotEmpty() || entry.attachments.isNotEmpty())) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isHovered) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
-                        shadowElevation = hoverElevation,
-                        modifier = Modifier.alpha(actionRowAlpha),
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = if (isHovered) 4.dp else 0.dp),
-                        ) {
-                            if (entry.content.isNotBlank()) {
-                                ChatCopyAction(entry.content)
-                            }
-                            if (!user && onRetry != null) {
-                                IconButton(
-                                    onClick = { bubbleHaptics.tick(); onRetry(entry) },
-                                    enabled = !busy,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Default.Refresh, "重新生成", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-                                }
-                            }
-                            if (onEdit != null) {
-                                IconButton(
-                                    onClick = { bubbleHaptics.tick(); onEdit(entry) },
-                                    enabled = !busy,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Default.Edit, if (user) "编辑消息" else "编辑回复", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-                                }
-                            }
-                            if (onBranch != null) {
-                                IconButton(
-                                    onClick = { bubbleHaptics.tick(); onBranch(entry) },
-                                    enabled = !busy,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.CallSplit, "从此开新分支", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-                entry.notice?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        }
-        if (canShowContextMenu) {
-            DropdownMenu(
-                expanded = contextMenuOpen,
-                onDismissRequest = { contextMenuOpen = false },
-                offset = with(density) {
-                    DpOffset(
-                        x = contextMenuOffset.x.toDp(),
-                        y = (contextMenuOffset.y - bubbleHeightPx).toDp(),
-                    )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { bubbleHeightPx = it.height }
+                .hoverable(hoverInteraction)
+                .onSecondaryClick(enabled = canShowContextMenu) { offset ->
+                    contextMenuOffset = offset
+                    contextMenuOpen = true
                 },
+        ) {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = if (user) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (onEdit != null) {
-                    DropdownMenuItem(
-                        text = { Text("编辑") },
-                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        enabled = !busy,
-                        onClick = {
-                            contextMenuOpen = false
-                            bubbleHaptics.tick()
-                            onEdit(entry)
-                        },
-                    )
+                entry.attachments.forEach { attachment ->
+                    val file = resolveImage(attachment.relativePath)
+                    if (file.isFile) Box(Modifier.fillMaxWidth(0.72f).aspectRatio(attachment.width.toFloat() / attachment.height.coerceAtLeast(1))) {
+                        net.pocketnai.ui.safety.SfwAsyncImage(file, "发送的图片附件", sensitive = attachment.hasSensitivePrompt, contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).clickable { onOpenAttachment(attachment) })
+                        if (attachment.promptContext != null) AttachmentParametersButton(Modifier.align(Alignment.BottomStart).padding(8.dp)) { onOpenAttachment(attachment) }
+                    }
+                    else Text("图片附件已丢失", style = MaterialTheme.typography.bodySmall)
                 }
-                if (onRetry != null) {
-                    DropdownMenuItem(
-                        text = { Text("重试") },
-                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        enabled = !busy,
-                        onClick = {
-                            contextMenuOpen = false
-                            bubbleHaptics.tick()
-                            onRetry(entry)
-                        },
-                    )
+                entry.images.forEach { image ->
+                    val file = resolveImage(image.relativePath)
+                    if (file.isFile) net.pocketnai.ui.safety.SfwAsyncImage(file, "对话生成的图片", contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth(0.78f).aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1))
+                            .sharedImage(image.imageId).clip(RoundedCornerShape(22.dp)).testTag("chat-image-${image.imageId}").clickable {
+                                if (sfw.masks(file)) bubbleHaptics.tick()
+                                imageMotion?.preview = ImageOriginPreview(image.imageId, file, image.width.toFloat() / image.height.coerceAtLeast(1), "对话生成的图片")
+                                onOpenImage(image.imageId, availableChatImageOrder(entry.images, resolveImage))
+                            })
+                    else Text("图片已从图库移除", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (onBranch != null) {
-                    DropdownMenuItem(
-                        text = { Text("从此开新分支") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        enabled = !busy,
-                        onClick = {
-                            contextMenuOpen = false
-                            bubbleHaptics.tick()
-                            onBranch(entry)
-                        },
-                    )
+                if (entry.role == "tool") {
+                    if (toolStep != null) {
+                        ChatToolStepNode(toolStep, entry.sources)
+                    } else {
+                        entry.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                        entry.sources.forEach { source ->
+                            if (ChatSearchTool.safeUrl(source.url) != null) TextButton(onClick = { runCatching { uriHandler.openUri(source.url) } }) {
+                                Text(source.title.ifBlank { source.url }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                } else {
+                    if (entry.reasoning.isNotBlank()) {
+                        ChatReasoningBlock(
+                            entryId = entry.id,
+                            reasoning = entry.reasoning,
+                            streaming = streaming,
+                            hasContentYet = entry.content.isNotBlank(),
+                            thinkingSeconds = entry.thinkingSeconds,
+                            turnStartedAtMs = turnStartedAtMs,
+                            onRead = onRead,
+                            onTickHaptic = bubbleHaptics::tick,
+                        )
+                    }
+                    if (isEditing && onCancelEdit != null && onSaveEditOnly != null) {
+                        ChatInlineEditCard(
+                            entry = entry,
+                            busy = busy,
+                            onCancel = onCancelEdit,
+                            onSaveOnly = { text -> onSaveEditOnly(entry, text) },
+                            onSaveAndResend = { text -> onSaveEditAndResend?.invoke(entry, text) },
+                        )
+                    } else if (entry.content.isNotBlank()) {
+                        if (user) Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shadowElevation = hoverElevation,
+                            modifier = Modifier
+                                .widthIn(max = 520.dp)
+                                .fillMaxWidth(0.86f)
+                                .combinedClickable(
+                                    onClick = { onToggleActions?.invoke() },
+                                    onLongClick = if (canShowContextMenu) {
+                                        {
+                                            bubbleHaptics.tick()
+                                            contextMenuOffset = Offset.Zero
+                                            contextMenuOpen = true
+                                        }
+                                    } else null,
+                                ),
+                        ) {
+                            BoundedChatText(entry.content, "我的消息", streaming, onRead, markdown = false)
+                        } else {
+                            BoundedChatText(entry.content, "回复全文", streaming, onRead)
+                        }
+                    }
+                    val hasFooterContent = !streaming && !isEditing && (
+                        sibling != null ||
+                            (entry.content.isNotBlank() || entry.images.isNotEmpty() || entry.attachments.isNotEmpty())
+                        )
+                    if (hasFooterContent) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (sibling != null && onSwitchSibling != null) {
+                                ChatSiblingSwitcher(
+                                    sibling = sibling,
+                                    busy = busy,
+                                    onSwitch = { nextIdx -> onSwitchSibling(sibling.userEntryId, nextIdx) },
+                                    onTickHaptic = bubbleHaptics::tick,
+                                )
+                            }
+                            if (showFullActionButtons) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isHovered) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
+                                    shadowElevation = hoverElevation,
+                                    modifier = Modifier.alpha(actionRowAlpha),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = if (isHovered) 4.dp else 0.dp),
+                                    ) {
+                                        if (entry.content.isNotBlank()) {
+                                            ChatCopyAction(entry.content)
+                                        }
+                                        if (entry.content.isNotBlank() && onQuote != null) {
+                                            IconButton(
+                                                onClick = { onQuote(entry) },
+                                                enabled = !busy,
+                                                modifier = Modifier.size(32.dp),
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.Reply, "引用追问", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                        if (!user && onRetry != null) {
+                                            IconButton(
+                                                onClick = { bubbleHaptics.tick(); onRetry(entry) },
+                                                enabled = !busy,
+                                                modifier = Modifier.size(32.dp),
+                                            ) {
+                                                Icon(Icons.Default.Refresh, "重新生成", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                        if (onEdit != null) {
+                                            IconButton(
+                                                onClick = { bubbleHaptics.tick(); onEdit(entry) },
+                                                enabled = !busy,
+                                                modifier = Modifier.size(32.dp),
+                                            ) {
+                                                Icon(Icons.Default.Edit, if (user) "编辑消息" else "编辑回复", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                        if (onBranch != null) {
+                                            IconButton(
+                                                onClick = { bubbleHaptics.tick(); onBranch(entry) },
+                                                enabled = !busy,
+                                                modifier = Modifier.size(32.dp),
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.CallSplit, "从此开新分支", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if (canShowContextMenu) {
+                                IconButton(
+                                    onClick = {
+                                        bubbleHaptics.tick()
+                                        if (onToggleActions != null) onToggleActions() else contextMenuOpen = true
+                                    },
+                                    modifier = Modifier.size(28.dp).alpha(0.62f),
+                                ) {
+                                    Icon(Icons.Default.MoreHoriz, "展开消息操作", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    entry.notice?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                if (entry.content.isNotBlank()) {
-                    DropdownMenuItem(
-                        text = { Text("复制正文") },
-                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = {
-                            contextMenuOpen = false
-                            bubbleHaptics.tick()
-                            runCatching { clipboard.setText(AnnotatedString(entry.content)) }
-                        },
-                    )
+            }
+            if (canShowContextMenu) {
+                DropdownMenu(
+                    expanded = contextMenuOpen,
+                    onDismissRequest = { contextMenuOpen = false },
+                    offset = with(density) {
+                        DpOffset(
+                            x = contextMenuOffset.x.toDp(),
+                            y = (contextMenuOffset.y - bubbleHeightPx).toDp(),
+                        )
+                    },
+                ) {
+                    if (entry.content.isNotBlank() && onQuote != null) {
+                        DropdownMenuItem(
+                            text = { Text("引用追问") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            enabled = !busy,
+                            onClick = {
+                                contextMenuOpen = false
+                                onQuote(entry)
+                            },
+                        )
+                    }
+                    if (onEdit != null) {
+                        DropdownMenuItem(
+                            text = { Text("原地编辑") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            enabled = !busy,
+                            onClick = {
+                                contextMenuOpen = false
+                                bubbleHaptics.tick()
+                                onEdit(entry)
+                            },
+                        )
+                    }
+                    if (onRetry != null) {
+                        DropdownMenuItem(
+                            text = { Text("重试并对比") },
+                            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            enabled = !busy,
+                            onClick = {
+                                contextMenuOpen = false
+                                bubbleHaptics.tick()
+                                onRetry(entry)
+                            },
+                        )
+                    }
+                    if (onBranch != null) {
+                        DropdownMenuItem(
+                            text = { Text("从此开新分支") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            enabled = !busy,
+                            onClick = {
+                                contextMenuOpen = false
+                                bubbleHaptics.tick()
+                                onBranch(entry)
+                            },
+                        )
+                    }
+                    if (entry.content.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("复制正文") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                contextMenuOpen = false
+                                bubbleHaptics.tick()
+                                runCatching { clipboard.setText(AnnotatedString(entry.content)) }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -951,66 +1303,5 @@ private fun ChatCopyAction(text: String) {
     IconButton(onClick = { copied = runCatching { clipboard.setText(AnnotatedString(text)) }.isSuccess }, modifier = Modifier.size(32.dp)) {
         Icon(if (copied) Icons.Default.Check else Icons.Default.ContentCopy, if (copied) "已复制" else "复制回复",
             tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChatEntryEditSheet(
-    entry: ChatEntry,
-    onDismiss: () -> Unit,
-    onSaveOnly: (String) -> Unit,
-    onSaveAndResend: (String) -> Unit,
-) {
-    val isUser = entry.role == "user"
-    var text by remember(entry.id) { mutableStateOf(entry.content) }
-    val canSave = text.isNotBlank() || (isUser && entry.attachments.isNotEmpty())
-    net.pocketnai.ui.settings.SettingsEditorSheet(
-        title = if (isUser) "编辑消息" else "编辑回复上下文",
-        icon = Icons.Default.Edit,
-        onDismiss = onDismiss,
-        saveLabel = if (isUser) "保存并重发" else "保存修改",
-        saveEnabled = canSave,
-        onSave = {
-            if (isUser) onSaveAndResend(text) else onSaveOnly(text)
-            true
-        },
-    ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it.take(64 * 1024) },
-            placeholder = { Text(if (isUser) "修改消息内容…" else "修改助手回复上下文…") },
-            shape = RoundedCornerShape(16.dp),
-            minLines = 4,
-            maxLines = 12,
-            modifier = Modifier.fillMaxWidth().testTag("chat-edit-entry-field"),
-        )
-        if (isUser) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "「保存并重发」会清除后续旧回复并重新生成",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { onSaveOnly(text) },
-                    enabled = canSave,
-                    modifier = Modifier.testTag("chat-edit-save-only"),
-                ) {
-                    Text("仅保存")
-                }
-            }
-        } else {
-            Text(
-                "仅修改当前对话上下文中的这条回复，不会自动重新发送请求。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }

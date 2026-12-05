@@ -9,6 +9,7 @@ class ChatStreamAccumulator {
     private var reasoningSeen = false
     private val details = mutableListOf<JsonElement>()
     private var messageExtraContent: JsonElement? = null
+    private var usageWire: JsonObject? = null
     private data class CallParts(
         val id: StringBuilder = StringBuilder(),
         val name: StringBuilder = StringBuilder(),
@@ -20,7 +21,9 @@ class ChatStreamAccumulator {
         private set
 
     fun append(chunk: JsonObject) {
+        extractUsageWire(chunk["usage"] as? JsonObject)?.let { usageWire = it }
         val choice = (chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return
+        extractUsageWire(choice["usage"] as? JsonObject)?.let { usageWire = it }
         choice.string("finish_reason")?.let { finishReason = it }
         val delta = choice["delta"] as? JsonObject ?: return
         delta.string("content")?.let(content::append)
@@ -54,6 +57,7 @@ class ChatStreamAccumulator {
         if (reasoningSeen) put("reasoning_content", reasoning.toString())
         if (details.isNotEmpty()) put("reasoning_details", JsonArray(details))
         messageExtraContent?.let { put("extra_content", it) }
+        usageWire?.let { put(ChatUsageSnapshot.TRANSIENT_WIRE_KEY, it) }
         if (calls.isNotEmpty()) put("tool_calls", buildJsonArray {
             calls.forEach { (index, parts) ->
                 val callId = parts.id.toString().ifEmpty { "call_$index" }
@@ -73,7 +77,22 @@ class ChatStreamAccumulator {
         return message()
     }
 
-    private companion object {
-        const val MAX_ACCUMULATED_CHARS = 4 * 1024 * 1024
+    companion object {
+        private const val MAX_ACCUMULATED_CHARS = 4 * 1024 * 1024
+
+        fun extractUsageWire(usage: JsonObject?): JsonObject? {
+            if (usage == null) return null
+            val prompt = (usage["prompt_tokens"] as? JsonPrimitive)?.intOrNull
+                ?: (usage["input_tokens"] as? JsonPrimitive)?.intOrNull
+                ?: return null
+            if (prompt <= 0) return null
+            val completion = ((usage["completion_tokens"] as? JsonPrimitive)?.intOrNull
+                ?: (usage["output_tokens"] as? JsonPrimitive)?.intOrNull
+                ?: 0).coerceAtLeast(0)
+            val reasoning = (((usage["completion_tokens_details"] as? JsonObject)?.get("reasoning_tokens") as? JsonPrimitive)?.intOrNull
+                ?: (usage["reasoning_tokens"] as? JsonPrimitive)?.intOrNull
+                ?: 0).coerceAtLeast(0)
+            return ChatUsageSnapshot.toWireObject(prompt, completion, reasoning)
+        }
     }
 }

@@ -49,6 +49,7 @@ internal fun ChatComposer(
     enterToSend: Boolean = true,
     attachments: @Composable () -> Unit = {},
     leadingActions: @Composable RowScope.() -> Unit = {},
+    trailingActions: @Composable RowScope.() -> Unit = {},
 ) {
     // 发送即收回输入法（2026-10-10 用户要求，原约定"发送不主动收起键盘"废止）；
     // 停止按钮不动键盘。
@@ -107,6 +108,7 @@ internal fun ChatComposer(
             Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 leadingActions()
                 Spacer(Modifier.weight(1f))
+                trailingActions()
                 FilledIconButton(onClick = if (busy) onStop else ({ keyboard?.hide(); onSend() }),
                     enabled = busy || (!importing && (value.text.isNotBlank() || hasAttachments)),
                     shape = CircleShape, modifier = Modifier.size(40.dp).testTag(if (busy) "chat-stop" else "chat-send")) {

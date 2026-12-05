@@ -41,18 +41,26 @@ object GeminiProtocol {
         return baseRoot(baseUrl) + "/models/$clean:streamGenerateContent?alt=sse"
     }
 
-    fun parseModels(root: JsonObject, apiKey: String): List<String> {
+    fun parseDiscoveredModels(root: JsonObject, apiKey: String): List<DiscoveredModel> {
         val native = (root["models"] as? JsonArray).orEmpty().mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
             val methods = (obj["supportedGenerationMethods"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             if (methods != null && "generateContent" !in methods) return@mapNotNull null
-            obj.string("name")?.removePrefix("models/")?.takeIf(String::isNotBlank)
+            val id = obj.string("name")?.removePrefix("models/")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            DiscoveredModel(id, KnownModelCatalog.extractReportedContextTokens(obj))
         }
         val items = if (native.isNotEmpty()) native else {
-            (root["data"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.string("id")?.removePrefix("models/") }
+            (root["data"] as? JsonArray).orEmpty().mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                val id = obj.string("id")?.removePrefix("models/")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                DiscoveredModel(id, KnownModelCatalog.extractReportedContextTokens(obj))
+            }
         }
-        return items.filterNot { apiKey in it }.distinct().sorted().take(500)
+        return items.filterNot { apiKey in it.id }.distinctBy { it.id }.sortedBy { it.id }.take(500)
     }
+
+    fun parseModels(root: JsonObject, apiKey: String): List<String> =
+        parseDiscoveredModels(root, apiKey).map { it.id }
 
     fun request(config: LlmConfig, messages: List<JsonObject>, tools: JsonArray): JsonObject {
         if (config.model.isBlank()) throw ChatFailure("请先选择或填写模型")
@@ -115,13 +123,28 @@ object GeminiProtocol {
                     })
                 }
             })
+            val effort = config.effectiveThinkingEffort
             put("generationConfig", buildJsonObject {
                 if (config.maxTokens > 0) {
                     put("maxOutputTokens", config.maxTokens.coerceIn(LlmConfig.MIN_CUSTOM_MAX_TOKENS, LlmConfig.MAX_CUSTOM_MAX_TOKENS))
                 }
-                put("thinkingConfig", buildJsonObject {
-                    put("includeThoughts", config.thinking)
-                })
+                if (!KnownModelCatalog.isKnownNonReasoningModel(config.model)) {
+                    put("thinkingConfig", buildJsonObject {
+                        put("includeThoughts", effort.isEnabled)
+                        if (KnownModelCatalog.isGemini3OrNewer(config.model)) {
+                            val level = when (effort) {
+                                ThinkingEffort.OFF -> "minimal"
+                                ThinkingEffort.AUTO -> null
+                                ThinkingEffort.LOW -> "low"
+                                ThinkingEffort.MEDIUM -> "medium"
+                                ThinkingEffort.HIGH, ThinkingEffort.MAX -> "high"
+                            }
+                            level?.let { put("thinkingLevel", it) }
+                        } else {
+                            put("thinkingBudget", KnownModelCatalog.gemini25Budget(config.model, effort))
+                        }
+                    })
+                }
             })
             val declarations = convertTools(tools)
             if (declarations.isNotEmpty()) {
@@ -246,12 +269,21 @@ class GeminiStreamAccumulator {
     private val reasoning = StringBuilder()
     private var reasoningSeen = false
     private var messageSignature: String? = null
+    private var usageWire: JsonObject? = null
     private data class NativeCall(val id: String, val name: String, val argsJson: String, val signature: String?)
     private val calls = mutableListOf<NativeCall>()
     var finishReason: String? = null
         private set
 
     fun append(chunk: JsonObject) {
+        (chunk["usageMetadata"] as? JsonObject)?.let { meta ->
+            val prompt = (meta["promptTokenCount"] as? JsonPrimitive)?.intOrNull ?: 0
+            if (prompt > 0) {
+                val candidates = (meta["candidatesTokenCount"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+                val thoughts = (meta["thoughtsTokenCount"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+                usageWire = ChatUsageSnapshot.toWireObject(prompt, candidates + thoughts, thoughts)
+            }
+        }
         val candidate = (chunk["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return
         candidate.string("finishReason")?.let { finishReason = it }
         val parts = (candidate["content"] as? JsonObject)?.get("parts") as? JsonArray ?: return
@@ -289,6 +321,7 @@ class GeminiStreamAccumulator {
         if (content.isEmpty() && calls.isNotEmpty()) put("content", JsonNull) else put("content", content.toString())
         if (reasoningSeen) put("reasoning_content", reasoning.toString())
         messageSignature?.let { put("extra_content", GeminiProtocol.extraContentWithSignature(it)) }
+        usageWire?.let { put(ChatUsageSnapshot.TRANSIENT_WIRE_KEY, it) }
         if (calls.isNotEmpty()) put("tool_calls", buildJsonArray {
             calls.forEach { call ->
                 add(buildJsonObject {

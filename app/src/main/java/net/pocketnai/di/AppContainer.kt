@@ -372,7 +372,9 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
         GenerationDraftPreferences(application)
     }
 
-    val mediaStoreExporter: MediaStoreExporter by lazy { MediaStoreExporter(application) }
+    val mediaStoreExporter: MediaStoreExporter by lazy {
+        MediaStoreExporter(application) { settingsStore.stripExportMetadata.value }
+    }
 
     /** 参考图处理管线（解码 / 变换 / 编码 / 落盘）。全部几何计算在 domain 层，见 ImageGeometry。 */
     val referenceImageProcessor: ReferenceImageProcessor by lazy {

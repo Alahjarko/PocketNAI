@@ -109,6 +109,17 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
         assertThat(reloadedLarge.entries.first().content).hasLength(largeChunk.length)
         store.delete(largeChat.id)
         assertThat(store.load(largeChat.id)).isNull()
+
+        // 验证内置与自定义创作 Skill 的读取、挂载与持久化往返。
+        val agentFiles = AgentFiles(context)
+        val initialSkills = agentFiles.listSkills()
+        assertThat(initialSkills.map { it.id }).containsAtLeast("tag-craft", "multi-character", "character-storyboard")
+        assertThat(agentFiles.readSkillBody("tag-craft")).contains("propose_prompt_edit")
+        val customSkill = agentFiles.saveSkill(null, "赛博光影精修", "营造雨夜霓虹冷暖光", "# 赛博规范\n使用 neon lights, wet street")
+        assertThat(agentFiles.listSkills().any { it.id == customSkill.id && !it.builtIn }).isTrue()
+        assertThat(agentFiles.readSkillBody(customSkill.id)).contains("neon lights")
+        agentFiles.resetOrDeleteSkill(customSkill.id)
+        assertThat(agentFiles.listSkills().none { it.id == customSkill.id }).isTrue()
     }
     fun savedPermission() = LlmSettingsStore(context).config.value.effectiveToolPermission
     val draftId = "held-draft-$id"

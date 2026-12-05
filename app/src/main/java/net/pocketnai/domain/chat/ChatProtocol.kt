@@ -131,25 +131,96 @@ object ChatProtocol {
 
     fun request(config: LlmConfig, messages: List<JsonObject>, tools: JsonArray): JsonObject {
         if (config.model.isBlank()) throw ChatFailure("请先选择或填写模型")
+        val effort = config.effectiveThinkingEffort
         return buildJsonObject {
             put("model", config.model); put("stream", true)
+            if (KnownModelCatalog.supportsStreamUsageOption(config)) {
+                put("stream_options", buildJsonObject { put("include_usage", true) })
+            }
             if (config.maxTokens > 0) {
                 put("max_tokens", config.maxTokens.coerceIn(LlmConfig.MIN_CUSTOM_MAX_TOKENS, LlmConfig.MAX_CUSTOM_MAX_TOKENS))
             }
             put("messages", outboundMessages(config, messages))
             if (tools.isNotEmpty()) { put("tools", tools); put("tool_choice", "auto") }
             when (dialect(config)) {
-                LlmDialect.DEEPSEEK -> put("thinking", buildJsonObject { put("type", if (config.thinking) "enabled" else "disabled") })
-                LlmDialect.KIMI -> {
-                    val model = config.model.lowercase()
-                    // 这些型号内建思考，不能传 disabled；K3 不接受 thinking 字段。
-                    if ("/coding/" in config.baseUrl || model == "k3" || model.startsWith("k3-")) {
-                        put("reasoning_effort", if (config.thinking) "high" else "none")
-                    } else if ("kimi-k3" !in model && "k2-thinking" !in model && "k2.7-code" !in model) {
-                        put("thinking", buildJsonObject { put("type", if (config.thinking) "enabled" else "disabled") })
+                LlmDialect.DEEPSEEK -> {
+                    put("thinking", buildJsonObject { put("type", if (effort.isEnabled) "enabled" else "disabled") })
+                    if (config.thinkingEffort != null && effort.isEnabled && effort != ThinkingEffort.AUTO) {
+                        val dsEffort = when (effort) {
+                            ThinkingEffort.LOW -> "low"
+                            ThinkingEffort.MEDIUM, ThinkingEffort.HIGH -> "high"
+                            ThinkingEffort.MAX -> "max"
+                            else -> null
+                        }
+                        dsEffort?.let { put("reasoning_effort", it) }
                     }
                 }
-                else -> if (config.thinking) put("reasoning_effort", "high")
+                LlmDialect.KIMI -> {
+                    when {
+                        KnownModelCatalog.isKimiCodingEndpoint(config) -> {
+                            val codeEffort = when (effort) {
+                                ThinkingEffort.OFF -> "none"
+                                ThinkingEffort.AUTO -> null
+                                ThinkingEffort.LOW -> "low"
+                                ThinkingEffort.MEDIUM -> "medium"
+                                ThinkingEffort.HIGH, ThinkingEffort.MAX -> "high"
+                            }
+                            codeEffort?.let { put("reasoning_effort", it) }
+                        }
+                        KnownModelCatalog.isKimiK3Model(config.model) -> {
+                            // Kimi K3 常驻思考，不传 disabled，按 low / high / max 映射（AUTO 留给服务端默认 max）
+                            val k3Effort = when (effort) {
+                                ThinkingEffort.AUTO -> null
+                                ThinkingEffort.OFF, ThinkingEffort.LOW -> "low"
+                                ThinkingEffort.MEDIUM, ThinkingEffort.HIGH -> "high"
+                                ThinkingEffort.MAX -> "max"
+                            }
+                            k3Effort?.let { put("reasoning_effort", it) }
+                        }
+                        !KnownModelCatalog.isKimiInherentThinkingOnly(config.model) -> {
+                            put("thinking", buildJsonObject { put("type", if (effort.isEnabled) "enabled" else "disabled") })
+                        }
+                    }
+                }
+                else -> {
+                    if (!KnownModelCatalog.isKnownNonReasoningModel(config.model)) {
+                        val host = runCatching { URI(config.baseUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+                        when {
+                            "openrouter.ai" in host -> {
+                                put("reasoning", buildJsonObject {
+                                    when (effort) {
+                                        ThinkingEffort.OFF -> put("effort", "none")
+                                        ThinkingEffort.AUTO -> put("enabled", true)
+                                        ThinkingEffort.LOW -> put("effort", "low")
+                                        ThinkingEffort.MEDIUM -> put("effort", "medium")
+                                        ThinkingEffort.HIGH -> put("effort", "high")
+                                        ThinkingEffort.MAX -> put("effort", "xhigh")
+                                    }
+                                })
+                            }
+                            isGoogle(config) -> {
+                                val gEffort = when (effort) {
+                                    ThinkingEffort.OFF -> if (KnownModelCatalog.isGemini25Pro(config.model)) "low" else "none"
+                                    ThinkingEffort.AUTO -> null
+                                    ThinkingEffort.LOW -> "low"
+                                    ThinkingEffort.MEDIUM -> "medium"
+                                    ThinkingEffort.HIGH, ThinkingEffort.MAX -> "high"
+                                }
+                                gEffort?.let { put("reasoning_effort", it) }
+                            }
+                            else -> {
+                                val oaEffort = when (effort) {
+                                    ThinkingEffort.OFF, ThinkingEffort.AUTO -> null
+                                    ThinkingEffort.LOW -> "low"
+                                    ThinkingEffort.MEDIUM -> "medium"
+                                    ThinkingEffort.HIGH -> "high"
+                                    ThinkingEffort.MAX -> if (KnownModelCatalog.isOpenAiXHighSupported(config)) "xhigh" else "high"
+                                }
+                                oaEffort?.let { put("reasoning_effort", it) }
+                            }
+                        }
+                    }
+                }
             }
             // 不发送 temperature，避免 Kimi 思考模型拒绝请求。
         }

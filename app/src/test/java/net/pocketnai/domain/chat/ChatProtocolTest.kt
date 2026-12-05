@@ -117,7 +117,7 @@ class ChatProtocolTest {
         assertThat(streamedAssistant["content"]).isEqualTo(JsonNull)
 
         // 工具 Schema 不含 Google 拒绝的 additionalProperties / minLength / maxLength。
-        listOf(ImageChatTools.schema, ImageChatTools.openAiSchema, buildJsonArray { add(ChatSearchTool.schema) }).forEach { schema ->
+        listOf(ImageChatTools.schema, ImageChatTools.openAiSchema, buildJsonArray { add(ChatSearchTool.schema); add(ChatSkillTool.schema) }).forEach { schema ->
             val raw = schema.toString()
             assertThat(raw).doesNotContain("additionalProperties")
             assertThat(raw).doesNotContain("minLength")
@@ -242,6 +242,129 @@ class ChatProtocolTest {
         val safetyAcc = GeminiStreamAccumulator()
         safetyAcc.append(Json.parseToJsonElement("""{"candidates":[{"finishReason":"SAFETY"}]}""") as JsonObject)
         assertThat(runCatching { safetyAcc.complete() }.exceptionOrNull()).hasMessageThat().contains("安全")
+
+        // 四大主流家族（OpenAI / Gemini / DeepSeek / Kimi）思考强度协议映射与常见上下文推断
+        val msgs = listOf(wireMessage("user", "test"))
+        // 1) OpenAI：常规非推理模型（gpt-4.1 / gpt-4o）自动省略 reasoning_effort，GPT-5.4 支持 xhigh，附带 stream_options.include_usage
+        val gpt41Cfg = LlmConfig(baseUrl = "https://api.openai.com/v1", model = "gpt-4.1", thinkingEffort = ThinkingEffort.HIGH)
+        val gpt41Req = ChatProtocol.request(gpt41Cfg, msgs, ImageChatTools.schema)
+        assertThat(gpt41Req.containsKey("reasoning_effort")).isFalse()
+        assertThat(gpt41Req["stream_options"]!!.jsonObject["include_usage"]!!.jsonPrimitive.boolean).isTrue()
+        assertThat(gpt41Cfg.effectiveContextTokens).isEqualTo(1_047_576)
+
+        val gpt54MaxReq = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.openai.com/v1", model = "gpt-5.4", thinkingEffort = ThinkingEffort.MAX),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat(gpt54MaxReq.string("reasoning_effort")).isEqualTo("xhigh")
+        val gpt5MaxReq = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.openai.com/v1", model = "gpt-5", thinkingEffort = ThinkingEffort.MAX),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat(gpt5MaxReq.string("reasoning_effort")).isEqualTo("high")
+        val openRouterAutoReq = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://openrouter.ai/api/v1", model = "openai/gpt-5", thinkingEffort = ThinkingEffort.AUTO),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat(openRouterAutoReq["reasoning"]!!.jsonObject["enabled"]!!.jsonPrimitive.boolean).isTrue()
+
+        // 2) Gemini 原生：Gemini 3+ 发送 thinkingLevel，Gemini 2.5 Pro 最低 thinkingBudget=128，2.5 Flash 支持 0..24576
+        val g3Off = GeminiProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-3-pro", dialect = LlmDialect.GEMINI, thinking = false, thinkingEffort = ThinkingEffort.OFF),
+            msgs,
+            ImageChatTools.schema,
+        )["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
+        assertThat(g3Off["includeThoughts"]!!.jsonPrimitive.boolean).isFalse()
+        assertThat(g3Off.string("thinkingLevel")).isEqualTo("minimal")
+        assertThat(g3Off.containsKey("thinkingBudget")).isFalse()
+
+        val g25ProOff = GeminiProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-2.5-pro", dialect = LlmDialect.GEMINI, thinking = false, thinkingEffort = ThinkingEffort.OFF),
+            msgs,
+            ImageChatTools.schema,
+        )["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
+        assertThat(g25ProOff["includeThoughts"]!!.jsonPrimitive.boolean).isFalse()
+        assertThat(g25ProOff["thinkingBudget"]!!.jsonPrimitive.int).isEqualTo(128)
+
+        val g25FlashMax = GeminiProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-2.5-flash", dialect = LlmDialect.GEMINI, thinkingEffort = ThinkingEffort.MAX),
+            msgs,
+            ImageChatTools.schema,
+        )["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
+        assertThat(g25FlashMax["thinkingBudget"]!!.jsonPrimitive.int).isEqualTo(24_576)
+
+        // 3) DeepSeek：thinking.type 与显式 reasoning_effort 协同
+        val dsMax = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.deepseek.com/v1", model = "deepseek-reasoner", thinkingEffort = ThinkingEffort.MAX),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat((dsMax["thinking"] as JsonObject).string("type")).isEqualTo("enabled")
+        assertThat(dsMax.string("reasoning_effort")).isEqualTo("max")
+        val dsOff = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.deepseek.com/v1", model = "deepseek-chat", thinking = false, thinkingEffort = ThinkingEffort.OFF),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat((dsOff["thinking"] as JsonObject).string("type")).isEqualTo("disabled")
+        assertThat(dsOff.containsKey("reasoning_effort")).isFalse()
+
+        // 4) Kimi：K3 系列常驻思考映射 low/high/max（1M 上下文），Kimi Coding 支持 none/medium，K2.6 为 enabled/disabled（256K 上下文）
+        val kimiK3Cfg = LlmConfig(baseUrl = "https://api.moonshot.cn/v1", model = "kimi-k3.1-pro", thinkingEffort = ThinkingEffort.MAX)
+        val kimiK3Req = ChatProtocol.request(kimiK3Cfg, msgs, ImageChatTools.schema)
+        assertThat(kimiK3Cfg.effectiveContextTokens).isEqualTo(1_000_000)
+        assertThat(kimiK3Req.string("reasoning_effort")).isEqualTo("max")
+        assertThat(kimiK3Req.containsKey("thinking")).isFalse()
+
+        val kimiCodeReq = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.kimi.com/coding/v1", model = "kimi-for-coding", dialect = LlmDialect.KIMI, thinkingEffort = ThinkingEffort.MEDIUM),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat(kimiCodeReq.string("reasoning_effort")).isEqualTo("medium")
+
+        // 5) 模型发现上下文提取、服务端流式 usage 捕获与用户自定义 100 万上下文进度计算
+        val discoveredGemini = GeminiProtocol.parseDiscoveredModels(
+            Json.parseToJsonElement("""{"models":[{"name":"models/gemini-2.5-pro","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent"]},{"name":"models/custom-lite","supportedGenerationMethods":["generateContent"]}]}""").jsonObject,
+            "secret",
+        )
+        assertThat(discoveredGemini).containsExactly(
+            DiscoveredModel("custom-lite", null),
+            DiscoveredModel("gemini-2.5-pro", 1_048_576),
+        ).inOrder()
+        assertThat(KnownModelCatalog.extractReportedContextTokens(Json.parseToJsonElement("""{"id":"m1","top_provider":{"context_length":262144}}""").jsonObject))
+            .isEqualTo(262_144)
+
+        val oaUsageStream = ChatStreamAccumulator()
+        oaUsageStream.append(Json.parseToJsonElement("""{"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}""").jsonObject)
+        oaUsageStream.append(Json.parseToJsonElement("""{"choices":[],"usage":{"prompt_tokens":12000,"completion_tokens":1500,"completion_tokens_details":{"reasoning_tokens":1000}}}""").jsonObject)
+        val oaCompleted = oaUsageStream.complete()
+        val oaSnapshot = ChatUsageSnapshot.fromReply(oaCompleted)!!
+        assertThat(oaSnapshot.retainedContextTokens).isEqualTo(12_500)
+        assertThat(ChatProtocol.assistant(oaCompleted).containsKey(ChatUsageSnapshot.TRANSIENT_WIRE_KEY)).isFalse()
+
+        val gUsageStream = GeminiStreamAccumulator()
+        gUsageStream.append(Json.parseToJsonElement("""{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8000,"candidatesTokenCount":400,"thoughtsTokenCount":900}}""").jsonObject)
+        val gSnapshot = ChatUsageSnapshot.fromReply(gUsageStream.complete())!!
+        assertThat(gSnapshot.retainedContextTokens).isEqualTo(8_400)
+
+        val override1mCfg = LlmConfig(model = "custom-relay-model", contextTokens = 1_000_000)
+        val statusWithUsage = KnownModelCatalog.estimateContextStatus(
+            config = override1mCfg,
+            entries = listOf(
+                ChatEntry("u1", wireMessage("user", "你好")),
+                ChatEntry("a1", ChatProtocol.assistant(oaCompleted), usage = oaSnapshot),
+            ),
+            systemPromptChars = 800,
+            draftText = "补充一个细节",
+            draftAttachments = emptyList(),
+        )
+        assertThat(statusWithUsage.fromServerUsage).isTrue()
+        assertThat(statusWithUsage.limitTokens).isEqualTo(1_000_000)
+        assertThat(statusWithUsage.usedTokens).isGreaterThan(12_500)
     }
     @Test fun `未结束与截断流不会被当成可执行工具`() {
         val display = "柔和光线 e\u0301 👩‍🎨 和完整画面"
@@ -303,6 +426,52 @@ class ChatProtocolTest {
         assertThat(branchAtToolAssistant.entries).hasSize(3)
         assertThat(branchAtToolAssistant.entries.last().role).isEqualTo("tool")
         assertThat(branchAtToolAssistant.entries.map { it.id }.toSet().intersect(conv.entries.map { it.id }.toSet())).isEmpty()
+
+        // 同楼层候选版本派生与 < 1 / N > 原地切换（保留非激活分支附图引用）
+        val attSample = ChatAttachment("att-sib-1", "chat-attachments/sib.jpg", "image/jpeg", 256, 256)
+        val sibBase = ChatConversation(
+            id = "c-sib",
+            updatedAt = 1L,
+            entries = listOf(
+                ChatEntry("su1", wireMessage("user", "画一只猫"), attachments = listOf(attSample)),
+                ChatEntry("sa1", wireMessage("assistant", "第一版回复")),
+            ),
+        )
+        val forkedV2 = sibBase.forkTurnVariant("sa1")!!
+        assertThat(forkedV2.entries).hasSize(1)
+        assertThat(forkedV2.entries.single().siblings).hasSize(2)
+        assertThat(forkedV2.entries.single().siblingIndex).isEqualTo(1)
+        val completedV2 = forkedV2.copy(entries = forkedV2.entries + ChatEntry("sa2", wireMessage("assistant", "第二版回复")))
+        val switchedToV1 = completedV2.switchTurnVariant("su1", 0)!!
+        assertThat(switchedToV1.entries.map { it.content }).containsExactly("画一只猫", "第一版回复").inOrder()
+        assertThat(switchedToV1.entries.first().siblingIndex).isEqualTo(0)
+        val switchedBackToV2 = switchedToV1.switchTurnVariant("su1", 1)!!
+        assertThat(switchedBackToV2.entries.map { it.content }).containsExactly("画一只猫", "第二版回复").inOrder()
+        val editedV3 = switchedToV1.forkTurnVariant("su1", "画一只银渐层")!!
+        assertThat(editedV3.entries.single().content).isEqualTo("画一只银渐层")
+        assertThat(editedV3.entries.single().siblings).hasSize(3)
+        assertThat(editedV3.entries.single().siblingIndex).isEqualTo(2)
+        assertThat(editedV3.entries.asSequence().flatMap { it.allNestedEntries() }.flatMap { it.attachments.asSequence() }.map { it.id }.toSet())
+            .contains("att-sib-1")
+        // 从第 3 版切回第 2 版时，第 2 版内容不丢失
+        val checkV2Intact = editedV3.switchTurnVariant("su1", 1)!!
+        assertThat(checkV2Intact.entries.map { it.content }).containsExactly("画一只猫", "第二版回复").inOrder()
+
+        // 双模式内置与自定义创作 Skill 目录及工具解析
+        assertThat(ChatSkillTool.BUILT_INS.map { it.id })
+            .containsExactly("tag-craft", "multi-character", "character-storyboard").inOrder()
+        assertThat(ChatSkillTool.parseSkillId(ToolCall("sk1", "load_skill", """{"skill_id":"tag-craft"}""")))
+            .isEqualTo("tag-craft")
+        assertThat(runCatching { ChatSkillTool.parseSkillId(ToolCall("sk2", "load_skill", """{"skill_id":"../soul"}""")) }.isFailure).isTrue()
+        val skillA = ChatSkill("tag-craft", "参考图反推与提示词精修", "拆解构图与光影", builtIn = true, enabled = true)
+        val skillB = ChatSkill("multi-character", "多角色互动与坐标编排", "防串色与坐标分区", builtIn = true, enabled = true)
+        val renderedSkillPrompt = ChatSkillTool.buildSystemSkillPrompt(
+            enabledSkills = listOf(skillA, skillB),
+            pinnedBodies = listOf(skillA to "# Tag 规范全文\n分层写标签"),
+        )
+        assertThat(renderedSkillPrompt).contains("multi-character")
+        assertThat(renderedSkillPrompt).contains("load_skill")
+        assertThat(renderedSkillPrompt).contains("# Tag 规范全文")
     }
 
     private fun checkConfirmedBatch() = kotlinx.coroutines.test.runTest {
