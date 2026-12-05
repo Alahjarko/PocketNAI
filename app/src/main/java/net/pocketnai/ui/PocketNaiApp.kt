@@ -502,6 +502,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                             initialOrder = entry.savedStateHandle.get<ArrayList<String>>("detail-image-order"),
                             onBack = { detailMotion.returnToSource(); navController.popBackStack() },
                             onParamsReused = {
+                                detailMotion.clearForRedirect(Routes.HOME)
                                 navController.navigate(Routes.HOME) {
                                     popUpTo(Routes.HOME)
                                     launchSingleTop = true
@@ -509,6 +510,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                             },
                             onAskAssistant = if (chatEnabled) ({ path, id ->
                                 chatViewModel.addGalleryImage(path, id)
+                                detailMotion.clearForRedirect(Routes.CHAT)
                                 // Close the image route before saving tab state; otherwise
                                 // returning to Gallery restores this detail page as its top.
                                 navController.popBackStack()
@@ -516,6 +518,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                             }) else null,
                             onInpaint = { relativePath ->
                                 // 详情页 → 以当前这张图作为重绘底图并进入编辑器。
+                                detailMotion.clearForRedirect(Routes.INPAINT)
                                 generateViewModel.onInpaintBasePicked(ReferenceSource.LocalPath(relativePath))
                                 navController.navigate(Routes.INPAINT) {
                                     popUpTo(Routes.HOME)
@@ -525,6 +528,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                             supportsDirectorReference = !openAiMode && generateState.supportsDirectorReference,
                             supportsVibeTransfer = !openAiMode && generateState.supportsVibeTransfer,
                             onUseAsReference = { relativePath, role ->
+                                detailMotion.clearForRedirect(Routes.HOME)
                                 if (openAiMode) {
                                     openAiViewModel.addReference(ReferenceSource.LocalPath(relativePath))
                                     generateViewModel.requestExpandSheet()

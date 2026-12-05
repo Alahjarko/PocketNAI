@@ -242,7 +242,7 @@ internal fun GalleryPane(
     var pendingBatchSave by remember { mutableStateOf<List<GalleryItem>?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var openingImage by remember { mutableStateOf(false) }
-    val returning = imageMotion?.returning
+    val returning = imageMotion?.returning?.takeIf { it.source == Routes.HOME }
     LaunchedEffect(returning, items, filter, hasMore) {
         if (returning?.source == Routes.HOME && hasMore && items.none { it.imageId == returning.imageId }) {
             val rank = viewModel.fullOrder().indexOf(returning.imageId)
@@ -1489,7 +1489,7 @@ private fun GalleryDesktopGrid(
     val suppressPlacementAnimation by remember(state, targetWidthPx) {
         derivedStateOf { targetWidthPx != null && state.layoutInfo.viewportSize.width != targetWidthPx }
     }
-    val returning = motion?.returning
+    val returning = motion?.returning?.takeIf { it.source == Routes.HOME }
     val moving = imageRouteIsMoving()
 
     LaunchedEffect(returning, sections) {

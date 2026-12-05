@@ -119,6 +119,25 @@ class GalleryMotionTest {
         backTarget.returnToSource()
         backTarget.selectImage("late-update")
         assertThat(backTarget.currentImageId).isEqualTo("third")
+        val crossRedirect = ImageMotionState().apply {
+            open("chat", "chat-first")
+            enterDetail()
+            prepareReturn("chat-first")
+        }
+        assertThat(crossRedirect.returning?.source).isEqualTo("chat")
+        crossRedirect.clearForRedirect("home")
+        crossRedirect.exitDetail()
+        assertThat(crossRedirect.returning).isNull()
+        assertThat(crossRedirect.currentImageId).isNull()
+        val crossIdle = ImageMotionState().apply {
+            open("chat", "chat-second")
+            enterDetail()
+            prepareReturn("chat-second")
+            exitDetail()
+            clearIfIdle("home")
+        }
+        assertThat(crossIdle.returning).isNull()
+        assertThat(crossIdle.currentImageId).isNull()
         checkSfwImageCache(file)
         val now = System.currentTimeMillis()
         val params = GenerationParams.defaultsFor(ModelCatalog.defaultProfile()).copy(
@@ -218,7 +237,7 @@ class GalleryMotionTest {
                                 }
                             }
                             composable("detail") {
-                                ImageMotionRoute(this, "home") {
+                                ImageMotionRoute(this, motion.source ?: "home") {
                                     DisposableEffect(motion) {
                                         motion.enterDetail()
                                         onDispose { motion.exitDetail() }
@@ -236,12 +255,22 @@ class GalleryMotionTest {
                                         selected = it
                                         motion.selectImage(it)
                                     }
+                                    LaunchedEffect(selected) { selected?.let(motion::prepareReturn) }
                                     Column {
-                                        Text("返回", Modifier.clickable {
-                                            motion.selectImage(order[pager.currentPage])
-                                            motion.returnToSource()
-                                            nav.popBackStack()
-                                        }.padding(24.dp))
+                                        Row {
+                                            Text("返回", Modifier.clickable {
+                                                motion.selectImage(order[pager.currentPage])
+                                                motion.returnToSource()
+                                                nav.popBackStack()
+                                            }.padding(24.dp))
+                                            Text("复用参数", Modifier.clickable {
+                                                motion.clearForRedirect("home")
+                                                nav.navigate("home") {
+                                                    popUpTo("home")
+                                                    launchSingleTop = true
+                                                }
+                                            }.padding(24.dp))
+                                        }
                                         HorizontalPager(pager, beyondViewportPageCount = 1,
                                             key = { order[it] }, modifier = Modifier.fillMaxSize().testTag("detail-pager")) { page ->
                                             val id = order[page]
@@ -257,13 +286,27 @@ class GalleryMotionTest {
                 }
             }
             compose.mainClock.advanceTimeBy(400)
+            // Simulate opening an image generated in Chat, then clicking "复用参数" to jump straight to Home.
+            compose.onNodeWithTag("slot-old-a-1").performClick()
+            compose.runOnUiThread {
+                motion.open("chat", "old-a")
+                motion.prepareReturn("old-a")
+            }
+            compose.mainClock.advanceTimeBy(450)
+            assertThat(motion.returning?.source).isEqualTo("chat")
+            compose.onNodeWithText("复用参数").performClick()
+            compose.mainClock.advanceTimeBy(450)
+            assertThat(motion.returning).isNull()
+            assertThat(motion.currentImageId).isNull()
             val oldPosition = compose.onNodeWithTag("slot-old-a-1").fetchSemanticsNode().boundsInRoot.topLeft
             compose.runOnUiThread { jobs = listOf(GenerationSummary(job, 0)) }
-            compose.mainClock.advanceTimeBy(1600)
+            compose.mainClock.advanceTimeBy(96)
+            val midPosition = compose.onNodeWithTag("slot-old-a-1").fetchSemanticsNode().boundsInRoot.topLeft
+            assertThat(midPosition.x).isGreaterThan(oldPosition.x)
+            compose.mainClock.advanceTimeBy(1504)
             compose.onNodeWithContentDescription("生成中").assertExists()
-            assertThat(compose.onNodeWithTag("slot-old-a-1").fetchSemanticsNode().boundsInRoot.topLeft).isNotEqualTo(oldPosition)
             val displaced = compose.onNodeWithTag("slot-old-a-1").fetchSemanticsNode().boundsInRoot.topLeft
-            assertThat(displaced.x).isGreaterThan(oldPosition.x)
+            assertThat(displaced.x).isGreaterThan(midPosition.x)
             assertThat(displaced.y).isWithin(1f).of(oldPosition.y)
             val pendingBounds = compose.onNodeWithTag("slot-new-1").fetchSemanticsNode().boundsInRoot
             // Status arrives before the independently observed image list: keep the exact slot.

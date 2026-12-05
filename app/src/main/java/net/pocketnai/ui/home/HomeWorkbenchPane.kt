@@ -261,7 +261,7 @@ fun HomeWorkbenchPane(
                 val resultIndex = selectedSlotKey?.let { key ->
                     page.items.indexOfFirst { WorkbenchTaskSlot.keyOf(it.generationId, it.ordinal) == key }
                 } ?: -1
-                if (resultIndex >= 0 && imageMotion?.returning == null) {
+                if (resultIndex >= 0 && imageMotion?.returning?.takeIf { it.source == Routes.HOME } == null) {
                     displayedPage = page
                     displayedSync = syncFilter
                     targetId = null
@@ -313,7 +313,7 @@ fun HomeWorkbenchPane(
     }
 
     // 详情中翻过页后，把返回共享元素定位到实际正在看的图。
-    val returning = imageMotion?.returning
+    val returning = imageMotion?.returning?.takeIf { it.source == Routes.HOME }
     LaunchedEffect(returning, displayedPage) {
         if (returning?.source == Routes.HOME) {
             val index = items.indexOfFirst { it.imageId == returning.imageId }

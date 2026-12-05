@@ -60,7 +60,7 @@ internal fun GalleryMotionGrid(
     onDragSelect: ((anchorIndex: Int, currentIndex: Int, orderedIds: List<String>, baseSelection: Set<String>, selectTarget: Boolean) -> Unit)? = null,
 ) {
     val motion = LocalImageMotion.current
-    val returning = motion?.returning
+    val returning = motion?.returning?.takeIf { it.source == Routes.HOME }
     val moving = imageRouteIsMoving()
 
     LaunchedEffect(returning, sections) {

@@ -88,12 +88,23 @@ class ImageMotionState {
         pendingOpen = false
         returning = ImageReturnRequest(origin, id, ++sequence)
     }
+    /** 从详情页直接跳转到非原来源页（如从对话图片详情点“复用参数”回首页）时，立即释放旧来源的返回状态。 */
+    fun clearForRedirect(targetRoute: String) {
+        if (source != targetRoute) {
+            returning = null
+            closing = false
+            pendingOpen = false
+            currentImageId = null
+            source = null
+            preview = null
+        }
+    }
     fun consume(request: ImageReturnRequest) {
         if (returning == request) returning = null
     }
-    /** 详情页完全退场且来源页稳定后释放旧的 currentImageId，避免影响首页内部视图切换。 */
-    fun clearIfIdle(routeSource: String) {
-        if (activeDetailCount == 0 && !pendingOpen && source == routeSource) {
+    /** 详情页完全退场且当前路由稳定后释放旧的 currentImageId 与 returning，避免跨路由跳转残留状态阻断画廊补位动画。 */
+    fun clearIfIdle(routeSource: String? = null) {
+        if (activeDetailCount == 0 && !pendingOpen) {
             returning = null
             closing = false
             currentImageId = null
@@ -150,7 +161,7 @@ fun ImageMotionRoute(scope: AnimatedVisibilityScope, source: String, content: @C
     // Missing/deleted/filtered sources also finish cleanly, allowing later gallery rearrangements.
     LaunchedEffect(settled, returning, detailActive, source) {
         if (settled && !detailActive) {
-            if (returning?.source == source) motion?.consume(returning)
+            if (returning != null) motion?.consume(returning)
             motion?.clearIfIdle(source)
         }
     }
