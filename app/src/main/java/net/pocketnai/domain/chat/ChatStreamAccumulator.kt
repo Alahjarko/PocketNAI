@@ -31,7 +31,9 @@ class ChatStreamAccumulator {
         (delta.string("reasoning_content") ?: delta.string("reasoning"))?.let(reasoning::append)
         if (content.length + reasoning.length > MAX_ACCUMULATED_CHARS) throw ChatFailure("回复过长，已停止读取")
         (delta["reasoning_details"] as? JsonArray)?.let { if (details.size < 4096) details.addAll(it.take(4096 - details.size)) }
-        delta["extra_content"]?.let { if (it !is JsonNull) messageExtraContent = it }
+        delta["extra_content"]?.let { extra ->
+            if (shouldAdoptExtraContent(messageExtraContent, extra)) messageExtraContent = extra
+        }
         (delta["tool_calls"] as? JsonArray)?.forEachIndexed { pos, it ->
             val call = it as? JsonObject ?: return@forEachIndexed
             val index = (call["index"] as? JsonPrimitive)?.intOrNull ?: pos
@@ -41,7 +43,9 @@ class ChatStreamAccumulator {
                 // 部分 OpenAI 兼容网关会在每个增量分片重复带出完整 id，避免拼接成重复字符串。
                 if (parts.id.isEmpty()) parts.id.append(id)
             }
-            call["extra_content"]?.let { extra -> if (extra !is JsonNull) parts.extraContent = extra }
+            call["extra_content"]?.let { extra ->
+                if (shouldAdoptExtraContent(parts.extraContent, extra)) parts.extraContent = extra
+            }
             val fn = call["function"] as? JsonObject ?: return@forEachIndexed
             fn.string("name")?.takeIf(String::isNotEmpty)?.let { name ->
                 if (parts.name.toString() != name) parts.name.append(name)
@@ -79,6 +83,15 @@ class ChatStreamAccumulator {
 
     companion object {
         private const val MAX_ACCUMULATED_CHARS = 4 * 1024 * 1024
+
+        /** 防止流式尾部带出的空 `extra_content: {}` 覆盖前序分片已拿到的真实 `thought_signature`。 */
+        private fun shouldAdoptExtraContent(current: JsonElement?, candidate: JsonElement): Boolean {
+            if (candidate is JsonNull) return false
+            if (candidate is JsonObject && candidate.isEmpty()) return false
+            val currentHasSig = GeminiProtocol.thoughtSignatureOf(current) != null
+            val candidateHasSig = GeminiProtocol.thoughtSignatureOf(candidate) != null
+            return !currentHasSig || candidateHasSig
+        }
 
         fun extractUsageWire(usage: JsonObject?): JsonObject? {
             if (usage == null) return null

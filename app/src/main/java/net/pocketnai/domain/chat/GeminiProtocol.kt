@@ -11,6 +11,7 @@ import java.net.URI
  * 也允许在同一对话中无缝衔接历史记录。
  */
 object GeminiProtocol {
+    const val SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
     private val allowedModelChars = Regex("^[A-Za-z0-9._:-]{1,128}$")
 
     fun baseRoot(baseUrl: String): String {
@@ -84,12 +85,12 @@ object GeminiProtocol {
             else turns += ContentTurn(role, newParts.toMutableList())
         }
 
-        val lastUserIndex = messages.indexOfLast { it.string("role") == "user" }
-        messages.forEachIndexed { index, msg ->
+        val requireCallSignature = KnownModelCatalog.isGemini3OrNewer(config.model)
+        messages.forEach { msg ->
             when (msg.string("role")) {
                 "system" -> msg.string("content")?.takeIf(String::isNotBlank)?.let(systemParts::add)
                 "user" -> appendParts("user", userParts(msg["content"]))
-                "assistant" -> appendParts("model", assistantParts(msg, includeSignatures = lastUserIndex < 0 || index >= lastUserIndex))
+                "assistant" -> appendParts("model", assistantParts(msg, requireFunctionCallSignature = requireCallSignature))
                 "tool" -> {
                     val callId = msg.string("tool_call_id").orEmpty()
                     val name = msg.string("name")?.takeIf(String::isNotBlank) ?: toolNamesById[callId] ?: "tool"
@@ -133,11 +134,12 @@ object GeminiProtocol {
                         put("includeThoughts", effort.isEnabled)
                         if (KnownModelCatalog.isGemini3OrNewer(config.model)) {
                             val level = when (effort) {
-                                ThinkingEffort.OFF -> "minimal"
+                                ThinkingEffort.OFF -> if (KnownModelCatalog.isGemini3FlashAllowingMinimal(config.model)) "minimal" else "low"
                                 ThinkingEffort.AUTO -> null
                                 ThinkingEffort.LOW -> "low"
                                 ThinkingEffort.MEDIUM -> "medium"
-                                ThinkingEffort.HIGH, ThinkingEffort.MAX -> "high"
+                                ThinkingEffort.HIGH -> "high"
+                                ThinkingEffort.MAX -> if (KnownModelCatalog.isGemini4OrNewer(config.model)) "xhigh" else "high"
                             }
                             level?.let { put("thinkingLevel", it) }
                         } else {
@@ -180,17 +182,21 @@ object GeminiProtocol {
         else -> emptyList()
     }
 
-    private fun assistantParts(msg: JsonObject, includeSignatures: Boolean = true): List<JsonObject> {
+    private fun assistantParts(msg: JsonObject, requireFunctionCallSignature: Boolean = false): List<JsonObject> {
         val parts = mutableListOf<JsonObject>()
-        val msgSig = if (includeSignatures) thoughtSignatureOf(msg["extra_content"]) else null
+        val msgSig = thoughtSignatureOf(msg["extra_content"])
         val text = msg.string("content").orEmpty()
         val calls = (msg["tool_calls"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        if (text.isEmpty() && calls.isEmpty()) {
+            return listOf(buildJsonObject { put("text", "（上次回复已中断）") })
+        }
         if (text.isNotEmpty()) {
             parts += buildJsonObject {
                 put("text", text)
                 if (calls.isEmpty() && msgSig != null) put("thoughtSignature", msgSig)
             }
         }
+        val anyCallHasSig = calls.any { thoughtSignatureOf(it["extra_content"]) != null }
         calls.forEachIndexed { index, call ->
             val fn = call["function"] as? JsonObject ?: return@forEachIndexed
             val name = fn.string("name").orEmpty()
@@ -198,7 +204,10 @@ object GeminiProtocol {
             val argsRaw = fn.string("arguments").orEmpty()
             val argsObj = runCatching { Json.parseToJsonElement(argsRaw) as? JsonObject }.getOrNull() ?: buildJsonObject {}
             val callId = call.string("id").orEmpty()
-            val sig = if (includeSignatures) thoughtSignatureOf(call["extra_content"]) ?: if (index == 0) msgSig else null else null
+            val sig = thoughtSignatureOf(call["extra_content"])
+                ?: if (index == 0 && !anyCallHasSig) {
+                    msgSig ?: if (requireFunctionCallSignature) SKIP_THOUGHT_SIGNATURE_VALIDATOR else null
+                } else null
             parts += buildJsonObject {
                 put("functionCall", buildJsonObject {
                     if (callId.isNotEmpty()) put("id", callId)
@@ -211,7 +220,7 @@ object GeminiProtocol {
         return parts
     }
 
-    private fun thoughtSignatureOf(extra: JsonElement?): String? {
+    internal fun thoughtSignatureOf(extra: JsonElement?): String? {
         val obj = extra as? JsonObject ?: return null
         val google = obj["google"] as? JsonObject ?: return null
         return google.string("thought_signature")?.takeIf(String::isNotBlank)

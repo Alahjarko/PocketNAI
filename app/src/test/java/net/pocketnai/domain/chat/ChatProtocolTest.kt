@@ -166,14 +166,71 @@ class ChatProtocolTest {
         assertThat(dsMulti[6].jsonObject.string("reasoning_content")).isEqualTo("think")
 
         val kimiMulti = ChatProtocol.request(LlmConfig(baseUrl = "https://api.moonshot.cn/v1", model = "kimi-k2.5"), multiTurnHistory, ImageChatTools.schema)["messages"]!!.jsonArray
-        assertThat(kimiMulti[1].jsonObject.string("reasoning_content")).isEmpty()
+        assertThat(kimiMulti[1].jsonObject.string("reasoning_content")).isEqualTo("think")
         assertThat(kimiMulti[4].jsonObject.containsKey("reasoning_content")).isFalse()
         assertThat(kimiMulti[6].jsonObject.string("reasoning_content")).isEqualTo("think")
 
+        // Kimi 跨模型/中途开启思考：旧轮或当前轮缺少 reasoning_content 的工具调用自动补非空占位，关闭思考时全部剥离。
+        val unsignedToolAssistant = Json.parseToJsonElement(
+            """{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"get_generation_settings","arguments":"{}"}},{"id":"call_b","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"rose\"}"}}]}"""
+        ) as JsonObject
+        val interruptedThinkingOnly = interruptedChatEntry(
+            "stop-1",
+            Json.parseToJsonElement("""{"role":"assistant","content":null,"reasoning_content":"half thought"}""").jsonObject,
+            "回复已停止",
+        )!!
+        val mixedHistory = listOf(
+            wireMessage("user", "第一轮无思考工具调用"),
+            unsignedToolAssistant,
+            wireMessage("tool", """{"ok":true}""", "call_a"),
+            wireMessage("tool", """{"ok":true}""", "call_b"),
+            wireMessage("assistant", "第一轮回复"),
+            wireMessage("user", "第二轮中途停止"),
+            interruptedThinkingOnly.wire,
+            wireMessage("user", "第三轮继续"),
+            unsignedToolAssistant,
+        )
+        val kimiFilled = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.moonshot.cn/v1", model = "kimi-k3.1-pro", thinkingEffort = ThinkingEffort.HIGH),
+            mixedHistory,
+            ImageChatTools.schema,
+        )["messages"]!!.jsonArray
+        assertThat(kimiFilled[1].jsonObject.string("reasoning_content")).isNotEmpty()
+        assertThat(kimiFilled[6].jsonObject.string("content")).isNotEmpty()
+        assertThat(kimiFilled[8].jsonObject.string("reasoning_content")).isNotEmpty()
+
+        val kimiOff = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.moonshot.cn/v1", model = "kimi-k2.5", thinking = false, thinkingEffort = ThinkingEffort.OFF),
+            multiTurnHistory,
+            ImageChatTools.schema,
+        )["messages"]!!.jsonArray
+        assertThat(kimiOff[1].jsonObject.containsKey("reasoning_content")).isFalse()
+
+        val moonshotV1Vision = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://api.moonshot.cn/v1", model = "moonshot-v1-128k-vision-preview", thinkingEffort = ThinkingEffort.HIGH),
+            listOf(wireMessage("user", "看图")),
+            ImageChatTools.schema,
+        )
+        assertThat(moonshotV1Vision.containsKey("thinking")).isFalse()
+
+        // Google /v1beta/openai 跨轮次：剥离 reasoning_content 但必须全程保留 extra_content.google.thought_signature；
+        // 从无签名模型切到 Gemini 4 时自动仅在首个并行 tool_call 上补 skip_thought_signature_validator。
         val googleMulti = ChatProtocol.request(googleCfg, multiTurnHistory, ImageChatTools.schema)["messages"]!!.jsonArray
-        assertThat(googleMulti[1].jsonObject["tool_calls"].toString()).doesNotContain("sig-a")
-        assertThat(googleMulti[4].jsonObject.containsKey("extra_content")).isFalse()
+        assertThat(googleMulti[1].jsonObject.containsKey("reasoning_content")).isFalse()
+        assertThat(googleMulti[1].jsonObject["tool_calls"].toString()).contains("sig-a")
+        assertThat(googleMulti[4].jsonObject["extra_content"].toString()).contains("old-msg-sig")
         assertThat(googleMulti[6].jsonObject["tool_calls"].toString()).contains("sig-a")
+
+        val googleHydrogenCfg = LlmConfig(
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+            model = "models/gemini-4-hydrogen",
+            thinkingEffort = ThinkingEffort.HIGH,
+        )
+        val googleMigrated = ChatProtocol.request(googleHydrogenCfg, mixedHistory, ImageChatTools.schema)["messages"]!!.jsonArray
+        val migratedCalls = googleMigrated[1].jsonObject["tool_calls"]!!.jsonArray
+        assertThat(migratedCalls[0].jsonObject["extra_content"].toString()).contains(GeminiProtocol.SKIP_THOUGHT_SIGNATURE_VALIDATOR)
+        assertThat(migratedCalls[1].jsonObject.containsKey("extra_content")).isFalse()
+        assertThat(googleMigrated[6].jsonObject.string("content")).isNotEmpty()
 
         // Gemini 原生协议：自动识别 /v1beta、URL 归一化、多模态 inlineData、无参工具省 parameters、并行 functionResponse 合并及 thoughtSignature 往返。
         assertThat(ChatProtocol.dialect(LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-4-pro"))).isEqualTo(LlmDialect.GEMINI)
@@ -221,7 +278,7 @@ class ChatProtocolTest {
         assertThat(toolTurnParts[0].jsonObject["functionResponse"]!!.jsonObject.string("name")).isEqualTo("get_generation_settings")
         assertThat(toolTurnParts[1].jsonObject["functionResponse"]!!.jsonObject.string("name")).isEqualTo("web_search")
 
-        // Gemini 原生协议跨轮次：旧轮次剥离 thoughtSignature，新轮次保留。
+        // Gemini 原生协议跨轮次：旧轮次与新轮次均完整保留 thoughtSignature；无签名旧工具调用自动在首项补 skip_thought_signature_validator。
         val nativeMulti = GeminiProtocol.request(
             LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-4-pro", dialect = LlmDialect.GEMINI, thinking = true, maxTokens = 65_536),
             listOf(
@@ -230,14 +287,16 @@ class ChatProtocolTest {
                 wireMessage("tool", """{"ok":true}""", "g1"),
                 wireMessage("tool", """{"ok":true}""", "g2"),
                 wireMessage("user", "新问题"),
-                geminiAssistant,
+                unsignedToolAssistant,
             ),
             ImageChatTools.schema,
         )
         assertThat(nativeMulti["generationConfig"]!!.jsonObject["maxOutputTokens"]!!.jsonPrimitive.int).isEqualTo(65_536)
         val multiContents = nativeMulti["contents"]!!.jsonArray
-        assertThat(multiContents[1].jsonObject["parts"].toString()).doesNotContain("gsig-1")
-        assertThat(multiContents.last().jsonObject["parts"].toString()).contains("gsig-1")
+        assertThat(multiContents[1].jsonObject["parts"].toString()).contains("gsig-1")
+        val fallbackParts = multiContents.last().jsonObject["parts"]!!.jsonArray
+        assertThat(fallbackParts[0].jsonObject.string("thoughtSignature")).isEqualTo(GeminiProtocol.SKIP_THOUGHT_SIGNATURE_VALIDATOR)
+        assertThat(fallbackParts[1].jsonObject.containsKey("thoughtSignature")).isFalse()
 
         val safetyAcc = GeminiStreamAccumulator()
         safetyAcc.append(Json.parseToJsonElement("""{"candidates":[{"finishReason":"SAFETY"}]}""") as JsonObject)
@@ -271,15 +330,36 @@ class ChatProtocolTest {
         )
         assertThat(openRouterAutoReq["reasoning"]!!.jsonObject["enabled"]!!.jsonPrimitive.boolean).isTrue()
 
-        // 2) Gemini 原生：Gemini 3+ 发送 thinkingLevel，Gemini 2.5 Pro 最低 thinkingBudget=128，2.5 Flash 支持 0..24576
-        val g3Off = GeminiProtocol.request(
-            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-3-pro", dialect = LlmDialect.GEMINI, thinking = false, thinkingEffort = ThinkingEffort.OFF),
+        // 2) Gemini 原生与 OpenAI 兼容：Gemini 3 Flash OFF 为 minimal，Gemini 3 Pro / Gemini 4 OFF 为 low（避免 400），Gemini 4 MAX 支持 xhigh
+        val g3FlashOff = GeminiProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-3-flash", dialect = LlmDialect.GEMINI, thinking = false, thinkingEffort = ThinkingEffort.OFF),
             msgs,
             ImageChatTools.schema,
         )["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
-        assertThat(g3Off["includeThoughts"]!!.jsonPrimitive.boolean).isFalse()
-        assertThat(g3Off.string("thinkingLevel")).isEqualTo("minimal")
-        assertThat(g3Off.containsKey("thinkingBudget")).isFalse()
+        assertThat(g3FlashOff["includeThoughts"]!!.jsonPrimitive.boolean).isFalse()
+        assertThat(g3FlashOff.string("thinkingLevel")).isEqualTo("minimal")
+
+        val g4HydrogenOff = GeminiProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "models/gemini-4-hydrogen", dialect = LlmDialect.GEMINI, thinking = false, thinkingEffort = ThinkingEffort.OFF),
+            msgs,
+            ImageChatTools.schema,
+        )["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
+        assertThat(g4HydrogenOff["includeThoughts"]!!.jsonPrimitive.boolean).isFalse()
+        assertThat(g4HydrogenOff.string("thinkingLevel")).isEqualTo("low")
+        assertThat(g4HydrogenOff.containsKey("thinkingBudget")).isFalse()
+
+        val g4HydrogenMaxCompat = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai", model = "models/gemini-4-hydrogen", thinkingEffort = ThinkingEffort.MAX),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat(g4HydrogenMaxCompat.string("reasoning_effort")).isEqualTo("xhigh")
+        val g4HydrogenOffCompat = ChatProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai", model = "models/gemini-4-hydrogen", thinking = false, thinkingEffort = ThinkingEffort.OFF),
+            msgs,
+            ImageChatTools.schema,
+        )
+        assertThat(g4HydrogenOffCompat.string("reasoning_effort")).isEqualTo("low")
 
         val g25ProOff = GeminiProtocol.request(
             LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-2.5-pro", dialect = LlmDialect.GEMINI, thinking = false, thinkingEffort = ThinkingEffort.OFF),

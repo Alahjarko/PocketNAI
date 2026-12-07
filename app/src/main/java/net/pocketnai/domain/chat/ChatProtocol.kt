@@ -64,13 +64,23 @@ object ChatProtocol {
 
     /**
      * 构造真正发往服务端的消息序列：
-     * - 已完成的历史轮次（最后一条 `user` 之前）剥离冗余思考长文与过期加密签名，避免数万字旧思考反复重传挤占上下文；
-     *   Kimi 开启思考时对带 `tool_calls` 的旧助手消息保留空串 `reasoning_content: ""` 以满足其字段校验。
-     * - 当前进行中的轮次（最后一条 `user` 之后的多步工具循环）完整保留思考字段或 Google `thought_signature`。
+     * - Google Gemini（含 `/v1beta/openai` 兼容端点）：全程保留每轮 `extra_content.google.thought_signature`
+     *   （Gemini 3 / 4 会跨多轮校验历史 `tool_calls` 签名，剥离即触发 400）；若对话中途从无签名模型切到 Gemini 3/4，
+     *   自动为缺少签名的历史工具调用首项补上官方 `skip_thought_signature_validator` 占位。
+     * - Kimi / Moonshot：开启思考时，对所有含 `tool_calls` 的助手消息完整保留原始 `reasoning_content`
+     *   （若该轮来自未开启思考或其他模型而缺失该字段，则自动补 `" "`，避免触发 `reasoning_content is missing` 400）；
+     *   关闭思考时统一剥离历史推理字段。
+     * - 其他协议的已完成旧轮次（最后一条 `user` 之前）剥离冗余长思考文本，节约传输与上下文开销；
+     *   若历史存在仅含思考而无正文、无工具调用的中断回复，补齐占位正文以避免空消息导致 400。
      */
     fun outboundMessages(config: LlmConfig, messages: List<JsonObject>): JsonArray {
-        val google = isGoogle(config)
+        val host = runCatching { URI(config.baseUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+        val openRouter = "openrouter.ai" in host
+        val google = !openRouter && isGoogle(config)
         val activeDialect = dialect(config)
+        val kimiThinkingActive = activeDialect == LlmDialect.KIMI && KnownModelCatalog.isKimiThinkingActive(config)
+        val deepseekThinkingActive = activeDialect == LlmDialect.DEEPSEEK && config.effectiveThinkingEffort.isEnabled
+        val requireGoogleCallSig = google && KnownModelCatalog.isGemini3OrNewer(config.model)
         val lastUserIndex = messages.indexOfLast { it.string("role") == "user" }
         val toolNames = if (google) {
             mutableMapOf<String, String>().also { map ->
@@ -94,30 +104,99 @@ object ChatProtocol {
             return JsonObject(msg + ("tool_calls" to cleanedCalls))
         }
 
+        fun ensureNonEmptyInterruptedAssistant(msg: JsonObject): JsonObject {
+            val calls = msg["tool_calls"] as? JsonArray
+            if (!calls.isNullOrEmpty()) return msg
+            if (!msg.string("content").isNullOrBlank()) return msg
+            return JsonObject(msg + ("content" to JsonPrimitive("（上次回复已中断）")))
+        }
+
+        fun ensureGoogleToolSignature(msg: JsonObject): JsonObject {
+            val calls = (msg["tool_calls"] as? JsonArray)?.takeIf { it.isNotEmpty() } ?: return msg
+            val anyCallSig = calls.any { GeminiProtocol.thoughtSignatureOf((it as? JsonObject)?.get("extra_content")) != null }
+            if (anyCallSig) return msg
+            val fallbackSig = GeminiProtocol.thoughtSignatureOf(msg["extra_content"])
+                ?: if (requireGoogleCallSig) GeminiProtocol.SKIP_THOUGHT_SIGNATURE_VALIDATOR else return msg
+            val patchedCalls = JsonArray(calls.mapIndexed { idx, item ->
+                val obj = item as? JsonObject ?: return@mapIndexed item
+                if (idx == 0) JsonObject(obj + ("extra_content" to GeminiProtocol.extraContentWithSignature(fallbackSig))) else obj
+            })
+            return JsonObject(msg + ("tool_calls" to patchedCalls))
+        }
+
         return JsonArray(messages.mapIndexed { index, msg ->
             val isHistoricalTurn = lastUserIndex >= 0 && index < lastUserIndex
             when (msg.string("role")) {
-                "assistant" -> when {
-                    google -> {
-                        val base = JsonObject(
-                            msg.filterKeys {
-                                it !in setOf("reasoning_content", "reasoning", "reasoning_details") &&
-                                    (!isHistoricalTurn || it != "extra_content")
+                "assistant" -> {
+                    val hasCalls = !(msg["tool_calls"] as? JsonArray).isNullOrEmpty()
+                    val normalized = when {
+                        google -> {
+                            val base = JsonObject(
+                                msg.filterKeys { it !in setOf("reasoning_content", "reasoning", "reasoning_details") }
+                            )
+                            ensureGoogleToolSignature(base)
+                        }
+                        activeDialect == LlmDialect.KIMI -> {
+                            if (kimiThinkingActive) {
+                                if (hasCalls) {
+                                    val preserved = msg.string("reasoning_content")?.takeIf { it.isNotEmpty() }
+                                        ?: msg.string("reasoning")?.takeIf { it.isNotEmpty() }
+                                        ?: " "
+                                    val base = JsonObject(
+                                        msg.filterKeys { it !in setOf("reasoning", "reasoning_details", "extra_content") } +
+                                            ("reasoning_content" to JsonPrimitive(preserved))
+                                    )
+                                    stripCallExtraContent(base)
+                                } else if (isHistoricalTurn) {
+                                    JsonObject(
+                                        msg.filterKeys { it !in setOf("reasoning_content", "reasoning", "reasoning_details", "extra_content") }
+                                    )
+                                } else {
+                                    stripCallExtraContent(JsonObject(msg.filterKeys { it != "extra_content" }))
+                                }
+                            } else {
+                                stripCallExtraContent(
+                                    JsonObject(msg.filterKeys { it !in setOf("reasoning_content", "reasoning", "reasoning_details", "extra_content") })
+                                )
                             }
-                        )
-                        if (isHistoricalTurn) stripCallExtraContent(base) else base
+                        }
+                        activeDialect == LlmDialect.DEEPSEEK -> {
+                            if (!deepseekThinkingActive || isHistoricalTurn) {
+                                stripCallExtraContent(
+                                    JsonObject(msg.filterKeys { it !in setOf("reasoning_content", "reasoning", "reasoning_details", "extra_content") })
+                                )
+                            } else {
+                                val withReasoning = if (hasCalls && !msg.containsKey("reasoning_content")) {
+                                    JsonObject(msg.filterKeys { it != "extra_content" } + ("reasoning_content" to JsonPrimitive(msg.string("reasoning").orEmpty())))
+                                } else {
+                                    JsonObject(msg.filterKeys { it != "extra_content" })
+                                }
+                                stripCallExtraContent(withReasoning)
+                            }
+                        }
+                        openRouter -> {
+                            if (isHistoricalTurn) {
+                                val dropKeys = if (hasCalls) {
+                                    setOf("reasoning_content", "reasoning", "extra_content")
+                                } else {
+                                    setOf("reasoning_content", "reasoning", "reasoning_details", "extra_content")
+                                }
+                                stripCallExtraContent(JsonObject(msg.filterKeys { it !in dropKeys }))
+                            } else {
+                                msg
+                            }
+                        }
+                        isHistoricalTurn -> {
+                            val stripped = JsonObject(
+                                msg.filterKeys {
+                                    it !in setOf("reasoning_content", "reasoning", "reasoning_details", "extra_content")
+                                }
+                            )
+                            stripCallExtraContent(stripped)
+                        }
+                        else -> msg
                     }
-                    isHistoricalTurn -> {
-                        val keepEmptyKimiReasoning = activeDialect == LlmDialect.KIMI &&
-                            msg.containsKey("tool_calls") && msg.containsKey("reasoning_content")
-                        val stripped = JsonObject(
-                            msg.filterKeys {
-                                it !in setOf("reasoning_content", "reasoning", "reasoning_details", "extra_content")
-                            } + if (keepEmptyKimiReasoning) mapOf("reasoning_content" to JsonPrimitive("")) else emptyMap()
-                        )
-                        stripCallExtraContent(stripped)
-                    }
-                    else -> msg
+                    ensureNonEmptyInterruptedAssistant(normalized)
                 }
                 "tool" -> if (google) {
                     val callId = msg.string("tool_call_id")
@@ -156,29 +235,31 @@ object ChatProtocol {
                     }
                 }
                 LlmDialect.KIMI -> {
-                    when {
-                        KnownModelCatalog.isKimiCodingEndpoint(config) -> {
-                            val codeEffort = when (effort) {
-                                ThinkingEffort.OFF -> "none"
-                                ThinkingEffort.AUTO -> null
-                                ThinkingEffort.LOW -> "low"
-                                ThinkingEffort.MEDIUM -> "medium"
-                                ThinkingEffort.HIGH, ThinkingEffort.MAX -> "high"
+                    if (!KnownModelCatalog.isKnownNonReasoningModel(config.model)) {
+                        when {
+                            KnownModelCatalog.isKimiCodingEndpoint(config) -> {
+                                val codeEffort = when (effort) {
+                                    ThinkingEffort.OFF -> "none"
+                                    ThinkingEffort.AUTO -> null
+                                    ThinkingEffort.LOW -> "low"
+                                    ThinkingEffort.MEDIUM -> "medium"
+                                    ThinkingEffort.HIGH, ThinkingEffort.MAX -> "high"
+                                }
+                                codeEffort?.let { put("reasoning_effort", it) }
                             }
-                            codeEffort?.let { put("reasoning_effort", it) }
-                        }
-                        KnownModelCatalog.isKimiK3Model(config.model) -> {
-                            // Kimi K3 常驻思考，不传 disabled，按 low / high / max 映射（AUTO 留给服务端默认 max）
-                            val k3Effort = when (effort) {
-                                ThinkingEffort.AUTO -> null
-                                ThinkingEffort.OFF, ThinkingEffort.LOW -> "low"
-                                ThinkingEffort.MEDIUM, ThinkingEffort.HIGH -> "high"
-                                ThinkingEffort.MAX -> "max"
+                            KnownModelCatalog.isKimiK3Model(config.model) -> {
+                                // Kimi K3 常驻思考，不传 disabled，按 low / high / max 映射（AUTO 留给服务端默认 max）
+                                val k3Effort = when (effort) {
+                                    ThinkingEffort.AUTO -> null
+                                    ThinkingEffort.OFF, ThinkingEffort.LOW -> "low"
+                                    ThinkingEffort.MEDIUM, ThinkingEffort.HIGH -> "high"
+                                    ThinkingEffort.MAX -> "max"
+                                }
+                                k3Effort?.let { put("reasoning_effort", it) }
                             }
-                            k3Effort?.let { put("reasoning_effort", it) }
-                        }
-                        !KnownModelCatalog.isKimiInherentThinkingOnly(config.model) -> {
-                            put("thinking", buildJsonObject { put("type", if (effort.isEnabled) "enabled" else "disabled") })
+                            !KnownModelCatalog.isKimiInherentThinkingOnly(config.model) -> {
+                                put("thinking", buildJsonObject { put("type", if (effort.isEnabled) "enabled" else "disabled") })
+                            }
                         }
                     }
                 }
@@ -200,11 +281,16 @@ object ChatProtocol {
                             }
                             isGoogle(config) -> {
                                 val gEffort = when (effort) {
-                                    ThinkingEffort.OFF -> if (KnownModelCatalog.isGemini25Pro(config.model)) "low" else "none"
+                                    ThinkingEffort.OFF -> when {
+                                        KnownModelCatalog.isGemini3FlashAllowingMinimal(config.model) -> "minimal"
+                                        KnownModelCatalog.isGemini3OrNewer(config.model) || KnownModelCatalog.isGemini25Pro(config.model) -> "low"
+                                        else -> "none"
+                                    }
                                     ThinkingEffort.AUTO -> null
                                     ThinkingEffort.LOW -> "low"
                                     ThinkingEffort.MEDIUM -> "medium"
-                                    ThinkingEffort.HIGH, ThinkingEffort.MAX -> "high"
+                                    ThinkingEffort.HIGH -> "high"
+                                    ThinkingEffort.MAX -> if (KnownModelCatalog.isGemini4OrNewer(config.model)) "xhigh" else "high"
                                 }
                                 gEffort?.let { put("reasoning_effort", it) }
                             }

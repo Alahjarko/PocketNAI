@@ -126,7 +126,7 @@ object KnownModelCatalog {
         }
     }
 
-    /** 判断是否为明确不支持思考参数的纯对话模型（避免向 gpt-4.1 / gpt-4o 误发 reasoning_effort 导致 400）。 */
+    /** 判断是否为明确不支持思考参数的纯对话模型（避免向 gpt-4.1 / gpt-4o / moonshot-v1 等误发思考字段导致 400）。 */
     fun isKnownNonReasoningModel(modelId: String): Boolean {
         val m = modelId.trim().lowercase().substringAfterLast('/')
         if (m.isEmpty()) return false
@@ -135,12 +135,28 @@ object KnownModelCatalog {
             m.startsWith("gpt-4-turbo") ||
             m.startsWith("gpt-3.5") ||
             m.startsWith("gemini-1.5") ||
-            (m.startsWith("gemini-2.0-flash") && "thinking" !in m)
+            (m.startsWith("gemini-2.0-flash") && "thinking" !in m) ||
+            m.startsWith("moonshot-v1") ||
+            m.startsWith("kimi-k2-0711") ||
+            m.startsWith("kimi-k2-0905") ||
+            m.startsWith("kimi-k2-instruct") ||
+            m.startsWith("kimi-k2-turbo")
     }
 
     fun isGemini3OrNewer(modelId: String): Boolean {
         val m = modelId.trim().lowercase().substringAfterLast('/')
         return Regex("gemini-(?:[3-9]|\\d{2,})(?:[.-]|$)").containsMatchIn(m)
+    }
+
+    fun isGemini4OrNewer(modelId: String): Boolean {
+        val m = modelId.trim().lowercase().substringAfterLast('/')
+        return Regex("gemini-(?:[4-9]|\\d{2,})(?:[.-]|$)").containsMatchIn(m)
+    }
+
+    /** Gemini 3+ 家族中仅 3 系 Flash 支持 `minimal`；Gemini 3 Pro 与 Gemini 4 全系不支持 `minimal` / `none`（最低 `low`）。 */
+    fun isGemini3FlashAllowingMinimal(modelId: String): Boolean {
+        val m = modelId.trim().lowercase().substringAfterLast('/')
+        return m.startsWith("gemini-3") && "flash" in m
     }
 
     fun isGemini25Pro(modelId: String): Boolean {
@@ -162,6 +178,17 @@ object KnownModelCatalog {
     fun isKimiInherentThinkingOnly(modelId: String): Boolean {
         val m = modelId.trim().lowercase().substringAfterLast('/')
         return "k2-thinking" in m || "k2.7-code" in m
+    }
+
+    /** 判断当前 Kimi 请求是否处于开启思考状态（决定多轮 `tool_calls` 历史是否必须携带 `reasoning_content`）。 */
+    fun isKimiThinkingActive(config: LlmConfig): Boolean {
+        if (isKnownNonReasoningModel(config.model)) return false
+        val effort = config.effectiveThinkingEffort
+        return when {
+            isKimiK3Model(config.model) || isKimiInherentThinkingOnly(config.model) -> true
+            isKimiCodingEndpoint(config) -> effort != ThinkingEffort.OFF
+            else -> effort.isEnabled
+        }
     }
 
     fun isOpenAiXHighSupported(config: LlmConfig): Boolean {
@@ -190,7 +217,7 @@ object KnownModelCatalog {
         }
         return when (ChatProtocol.dialect(config)) {
             LlmDialect.GEMINI -> {
-                if (isGemini3OrNewer(config.model)) {
+                if (isGemini3OrNewer(config.model) && !isGemini4OrNewer(config.model)) {
                     listOf(ThinkingEffort.OFF, ThinkingEffort.AUTO, ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH)
                 } else {
                     listOf(ThinkingEffort.OFF, ThinkingEffort.AUTO, ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH, ThinkingEffort.MAX)
@@ -215,7 +242,11 @@ object KnownModelCatalog {
             }
             LlmDialect.OPENAI_COMPATIBLE, LlmDialect.AUTO -> {
                 if (ChatProtocol.isGoogle(config)) {
-                    listOf(ThinkingEffort.OFF, ThinkingEffort.AUTO, ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH)
+                    if (isGemini4OrNewer(config.model) || !isGemini3OrNewer(config.model)) {
+                        listOf(ThinkingEffort.OFF, ThinkingEffort.AUTO, ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH, ThinkingEffort.MAX)
+                    } else {
+                        listOf(ThinkingEffort.OFF, ThinkingEffort.AUTO, ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH)
+                    }
                 } else if (isOpenAiXHighSupported(config)) {
                     listOf(ThinkingEffort.OFF, ThinkingEffort.AUTO, ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH, ThinkingEffort.MAX)
                 } else {
@@ -234,12 +265,15 @@ object KnownModelCatalog {
         return when (ChatProtocol.dialect(config)) {
             LlmDialect.GEMINI -> {
                 if (isGemini3OrNewer(config.model)) {
+                    val offLevel = if (isGemini3FlashAllowingMinimal(config.model)) "minimal" else "low"
+                    val maxLevel = if (isGemini4OrNewer(config.model)) "xhigh" else "high"
                     when (effort) {
-                        ThinkingEffort.OFF -> "Gemini 3+ 原生协议：发送 thinkingLevel = \"minimal\""
-                        ThinkingEffort.AUTO -> "Gemini 3+ 原生协议：动态思考（不固定 thinkingLevel）"
-                        ThinkingEffort.LOW -> "Gemini 3+ 原生协议：发送 thinkingLevel = \"low\""
-                        ThinkingEffort.MEDIUM -> "Gemini 3+ 原生协议：发送 thinkingLevel = \"medium\""
-                        ThinkingEffort.HIGH, ThinkingEffort.MAX -> "Gemini 3+ 原生协议：发送 thinkingLevel = \"high\""
+                        ThinkingEffort.OFF -> "Gemini 3/4 原生协议：发送 thinkingLevel = \"$offLevel\" 并隐藏思考输出"
+                        ThinkingEffort.AUTO -> "Gemini 3/4 原生协议：动态思考（不固定 thinkingLevel）"
+                        ThinkingEffort.LOW -> "Gemini 3/4 原生协议：发送 thinkingLevel = \"low\""
+                        ThinkingEffort.MEDIUM -> "Gemini 3/4 原生协议：发送 thinkingLevel = \"medium\""
+                        ThinkingEffort.HIGH -> "Gemini 3/4 原生协议：发送 thinkingLevel = \"high\""
+                        ThinkingEffort.MAX -> "Gemini 3/4 原生协议：发送 thinkingLevel = \"$maxLevel\""
                     }
                 } else {
                     val budget = gemini25Budget(config.model, effort)
@@ -294,11 +328,21 @@ object KnownModelCatalog {
                 } else {
                     when (effort) {
                         ThinkingEffort.OFF ->
-                            if (ChatProtocol.isGoogle(config)) "Google 兼容协议：发送 reasoning_effort = \"${if (isGemini25Pro(config.model)) "low" else "none"}\""
-                            else "已关闭思考：不发送或设为 none"
+                            if (ChatProtocol.isGoogle(config)) {
+                                val gOff = when {
+                                    isGemini3FlashAllowingMinimal(config.model) -> "minimal"
+                                    isGemini3OrNewer(config.model) || isGemini25Pro(config.model) -> "low"
+                                    else -> "none"
+                                }
+                                "Google 兼容协议：发送 reasoning_effort = \"$gOff\""
+                            } else "已关闭思考：不发送或设为 none"
                         ThinkingEffort.AUTO -> "自动模式：不显式锁定 reasoning_effort，由模型默认策略决定"
                         ThinkingEffort.MAX ->
-                            "OpenAI 兼容协议：发送 reasoning_effort = \"${if (isOpenAiXHighSupported(config)) "xhigh" else "high"}\""
+                            if (ChatProtocol.isGoogle(config)) {
+                                "Google 兼容协议：发送 reasoning_effort = \"${if (isGemini4OrNewer(config.model)) "xhigh" else "high"}\""
+                            } else {
+                                "OpenAI 兼容协议：发送 reasoning_effort = \"${if (isOpenAiXHighSupported(config)) "xhigh" else "high"}\""
+                            }
                         else -> "OpenAI 兼容协议：发送 reasoning_effort = \"${effort.name.lowercase()}\""
                     }
                 }

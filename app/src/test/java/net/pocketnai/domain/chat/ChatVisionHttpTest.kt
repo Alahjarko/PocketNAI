@@ -66,6 +66,14 @@ class ChatVisionHttpTest {
             assertThat(ctxErr.userMessage).contains("服务端上下文上限")
             assertThat(ctxErr.userMessage).doesNotContain("secret-leak")
             server.takeRequest()
+            // 历史前序轮次曾带图、但后续纯文本轮次因思考签名或档位报 400 时，精准提示对应原因且不泄露服务端原文。
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"Function call is missing a thought_signature secret-sig-leak"}}"""))
+            val sigErr = runCatching {
+                client.complete(LlmConfig(model = "gemini-4-hydrogen"), "local-test-placeholder", listOf(image, wireMessage("assistant", "ok"), wireMessage("user", "不太行")), ImageChatTools.schema)
+            }.exceptionOrNull() as ChatFailure
+            assertThat(sigErr.userMessage).contains("思考签名")
+            assertThat(sigErr.userMessage).doesNotContain("secret-sig-leak")
+            server.takeRequest()
             checkGeminiNativeHttp(server)
             checkSearchHttp(server)
         }
