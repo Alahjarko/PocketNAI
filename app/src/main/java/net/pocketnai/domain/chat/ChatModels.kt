@@ -71,6 +71,7 @@ data class ChatEntry(
     val attachments: List<ChatAttachment> = emptyList(),
     val sources: List<ChatSearchSource> = emptyList(),
     val promptEdit: PromptEdit? = null,
+    val skillProposals: List<SkillProposal> = emptyList(),
     val usage: ChatUsageSnapshot? = null,
     val thinkingSeconds: Int? = null,
     val siblings: List<ChatTurnBranch> = emptyList(),

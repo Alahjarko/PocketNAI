@@ -885,7 +885,7 @@ private fun computeTimelineMetadata(entries: List<ChatEntry>): TimelineComputedM
                 currentIndex = entry.siblingIndex.coerceIn(0, entry.siblings.lastIndex),
                 totalCount = entry.siblings.size,
             )
-            val lastAssistantInTurn = turnSlice.lastOrNull { it.role == "assistant" && (it.content.isNotBlank() || it.images.isNotEmpty() || it.promptEdit != null) }
+            val lastAssistantInTurn = turnSlice.lastOrNull { it.role == "assistant" && (it.content.isNotBlank() || it.images.isNotEmpty() || it.promptEdit != null || it.skillProposals.isNotEmpty()) }
             val userTextVaried = entry.siblings.mapNotNull { it.entries.firstOrNull()?.content }.distinct().size > 1
             if (lastAssistantInTurn != null) {
                 siblingsMap[lastAssistantInTurn.id] = ui
@@ -932,30 +932,38 @@ private fun ChatTimelineEntry(
         partial
     }
     if (shown != null) {
-        ChatMessageBubble(
-            entry = shown,
-            resolveImage = resolveImage,
-            onOpenImage = onOpenImage,
-            streaming = entry == null,
-            onRead = onRead,
-            onOpenAttachment = onOpenAttachment,
-            busy = busy,
-            isEditing = isEditing,
-            actionsPinnedVisible = actionsPinnedVisible,
-            onToggleActions = onToggleActions,
-            sibling = sibling,
-            onSwitchSibling = onSwitchSibling,
-            toolStep = toolStep,
-            turnStartedAtMs = turnStartedAtMs,
-            onEdit = onEdit,
-            onCancelEdit = onCancelEdit,
-            onSaveEditOnly = onSaveEditOnly,
-            onSaveEditAndResend = onSaveEditAndResend,
-            onQuote = onQuote,
-            onRetry = onRetry,
-            onBranch = onBranch,
-        )
-        shown.promptEdit?.let { ChatPromptEditCard(shown.id, it, viewModel) }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ChatMessageBubble(
+                entry = shown,
+                resolveImage = resolveImage,
+                onOpenImage = onOpenImage,
+                streaming = entry == null,
+                onRead = onRead,
+                onOpenAttachment = onOpenAttachment,
+                busy = busy,
+                isEditing = isEditing,
+                actionsPinnedVisible = actionsPinnedVisible,
+                onToggleActions = onToggleActions,
+                sibling = sibling,
+                onSwitchSibling = onSwitchSibling,
+                toolStep = toolStep,
+                turnStartedAtMs = turnStartedAtMs,
+                onEdit = onEdit,
+                onCancelEdit = onCancelEdit,
+                onSaveEditOnly = onSaveEditOnly,
+                onSaveEditAndResend = onSaveEditAndResend,
+                onQuote = onQuote,
+                onRetry = onRetry,
+                onBranch = onBranch,
+            )
+            shown.promptEdit?.let { ChatPromptEditCard(shown.id, it, viewModel) }
+            shown.skillProposals.forEach { proposal ->
+                ChatSkillProposalCard(shown.id, proposal, viewModel)
+            }
+        }
     }
 }
 

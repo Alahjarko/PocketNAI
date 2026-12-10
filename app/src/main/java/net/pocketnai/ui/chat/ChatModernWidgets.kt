@@ -222,6 +222,13 @@ internal fun describeToolStep(
             val label = entry.notice ?: "已加载创作技能 ${id.ifBlank { "" }}".trim()
             ToolStepDescriptor(name, label, Icons.Outlined.Extension, connectTop, connectBottom)
         }
+        "propose_skill" -> ToolStepDescriptor(
+            name,
+            entry.notice ?: "已生成创作技能建议",
+            Icons.Outlined.Extension,
+            connectTop,
+            connectBottom,
+        )
         "get_generation_settings" -> ToolStepDescriptor(
             name,
             entry.notice ?: "已读取当前画板与参考图状态",

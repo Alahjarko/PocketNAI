@@ -42,7 +42,7 @@ PocketNAI 的本机 MCP 与内置绘伴权限相互独立。前者由设置页�
 ## 思考与工具协议
 
 - 2026-12-04（现代对话交互升级与双模式创作 Skill 系统）：
-  - **双模式创作 Skill 系统**（`ChatSkills.kt`、`AgentFiles.kt`、`ChatSkillDialogs.kt`）：默认内置 `tag-craft`（参考图反推与提示词精修）、`multi-character`（多角色互动与坐标编排）、`character-storyboard`（角色考据与连续分镜）三项官方技能，支持在「设置 → 连接与人格 → 创作技能」或聊天输入栏「技能」面板中启停、编辑、导入导出 `.md`、恢复默认及新建自定义技能（单技能上限 64 KiB，自动拦截 API Key 混入）。平时仅将一行轻量简介注入系统目录，由模型通过只读工具 `load_skill` 按需拉取全文；用户也可在当前对话一键「挂载」指定技能使全文全程生效。
+  - **双模式创作 Skill 系统与对话内技能建议卡**（`ChatSkills.kt`、`AgentFiles.kt`、`ChatSkillDialogs.kt`、`ChatSkillProposalCard.kt`）：默认内置 `tag-craft`（参考图反推与提示词精修）、`multi-character`（多角色互动与坐标编排）、`character-storyboard`（角色考据与连续分镜）三项官方技能，支持在「设置 → 连接与人格 → 创作技能」或聊天输入栏「技能」面板中启停、编辑、导入导出 `.md`、恢复默认及新建自定义技能（单技能上限 64 KiB，自动拦截 API Key 混入）。平时仅将一行轻量简介注入系统目录，由模型通过只读工具 `load_skill` 按需拉取全文；用户也可在当前对话一键「挂载」指定技能使全文全程生效。2026-12-10 新增卡片确认工具 `propose_skill`：模型在用户要求沉淀工作流、新建自定义技能或修改现有自定义/内置技能时可先按需 `load_skill` 审阅原正文，再通过 `propose_skill` 在对话流中生成技能建议卡；工具本身不直接写盘，用户可在卡片内展开预览、编辑名称/触发说明/Markdown 正文，一键「保存到技能库」「保存并挂载」或「撤销保存」（覆盖内置技能仍可撤销或在技能管理中随时恢复默认）。
   - **现代对话交互四件套**（`ChatModernWidgets.kt`、`ChatScreen.kt`）：
     1. **发送推顶留白**：多轮对话发送/重发时将新用户消息平滑推至视口上方并预留底部呼吸区，流式回复在留白内向下生长不抖屏，超出视口下沿时无缝接力平滑跟滚。
     2. **思考流式窥窗与连续动作时间轴**：思考阶段胶囊实时显示秒表与最新 2 行滚动思考摘录，进入正文阶段平滑收合为 `已思考 Xs`；`load_skill`、`get_generation_settings`、`web_search`、`propose_prompt_edit`、`generate_image(s)` 渲染为带连接线的连续动作节点与紧凑来源胶囊。

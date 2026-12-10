@@ -39,6 +39,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
     var plannedCount = 3
     var failOn = -1
     var proposeOnly = false
+    var proposeSkillMode = false
     var editedPrompt: String? = null
     var gate: CompletableDeferred<Unit>? = null
     val viewModel = ChatViewModel(settings, object : ChatClient {
@@ -47,8 +48,19 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
             assertThat(messages.toString()).doesNotContain("test-only-llm-placeholder")
             assertThat(messages.toString()).doesNotContain("test-only-search-placeholder")
             assertThat(tools.toString()).contains("web_search")
+            assertThat(tools.toString()).contains("propose_skill")
             val current = messages.drop(messages.indexOfLast { it.string("role") == "user" } + 1)
             val count = current.count { it.string("role") == "tool" }
+            if (proposeSkillMode) return if (count > 0) wireMessage("assistant", "技能建议卡已生成，请预览并确认保存。") else buildJsonObject {
+                put("role", "assistant"); put("content", "我已为你起草了雨夜霓虹光影技能。")
+                put("tool_calls", buildJsonArray { add(buildJsonObject {
+                    put("id", "skill-proposal-$id"); put("type", "function")
+                    put("function", buildJsonObject {
+                        put("name", "propose_skill")
+                        put("arguments", """{"skill_id":"neon-noir","name":"霓虹雨夜光影","description":"营造赛博霓虹雨夜与冷暖对比光","content":"# 霓虹雨夜光影\n使用 neon lights, rain, wet reflections 与冷暖互补光。"}""")
+                    })
+                }) })
+            }
             if (proposeOnly) return if (count > 0) wireMessage("assistant", "改词建议已准备好。") else buildJsonObject {
                 put("role", "assistant"); put("content", "保持构图，仅调整光线。")
                 put("tool_calls", buildJsonArray { add(buildJsonObject {
@@ -120,6 +132,25 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
         assertThat(agentFiles.readSkillBody(customSkill.id)).contains("neon lights")
         agentFiles.resetOrDeleteSkill(customSkill.id)
         assertThat(agentFiles.listSkills().none { it.id == customSkill.id }).isTrue()
+
+        // 验证通过提案卡覆盖内置技能并撤销恢复默认。
+        val defaultTagCraft = agentFiles.defaultSkillBody("tag-craft")
+        val builtInOverrideProposal = SkillProposal(
+            proposalId = "override-tag-craft",
+            skillId = "tag-craft",
+            name = "精修内置覆盖",
+            description = "测试覆盖内置说明",
+            body = "# 自定义内置覆盖\n验证覆盖后可完整撤销",
+            updatingExisting = true,
+            updatingBuiltIn = true,
+        )
+        val savedOverride = viewModel.applySkillProposal("manual-entry", builtInOverrideProposal, pinToConversation = false)
+        assertThat(savedOverride?.id).isEqualTo("tag-craft")
+        assertThat(savedOverride?.customized).isTrue()
+        assertThat(agentFiles.readSkillBody("tag-craft")).contains("自定义内置覆盖")
+        assertThat(viewModel.undoSkillProposal("manual-entry", "override-tag-craft")).isTrue()
+        assertThat(agentFiles.listSkills().first { it.id == "tag-craft" }.customized).isFalse()
+        assertThat(agentFiles.readSkillBody("tag-craft")).isEqualTo(defaultTagCraft)
     }
     fun savedPermission() = LlmSettingsStore(context).config.value.effectiveToolPermission
     val draftId = "held-draft-$id"

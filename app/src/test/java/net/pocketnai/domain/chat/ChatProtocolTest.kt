@@ -117,7 +117,7 @@ class ChatProtocolTest {
         assertThat(streamedAssistant["content"]).isEqualTo(JsonNull)
 
         // 工具 Schema 不含 Google 拒绝的 additionalProperties / minLength / maxLength。
-        listOf(ImageChatTools.schema, ImageChatTools.openAiSchema, buildJsonArray { add(ChatSearchTool.schema); add(ChatSkillTool.schema) }).forEach { schema ->
+        listOf(ImageChatTools.schema, ImageChatTools.openAiSchema, buildJsonArray { add(ChatSearchTool.schema); add(ChatSkillTool.schema); add(ChatSkillTool.proposeSchema) }).forEach { schema ->
             val raw = schema.toString()
             assertThat(raw).doesNotContain("additionalProperties")
             assertThat(raw).doesNotContain("minLength")
@@ -782,5 +782,54 @@ class ChatProtocolTest {
         assertThat(splitTypedComma.extractedAny).isTrue()
         assertThat(splitTypedComma.artistPrompt).isEqualTo("artist:done")
         assertThat(splitTypedComma.mainPrompt).isEqualTo("1girl, ")
+
+        // propose_skill 协议解析：新建自定义、更新已有自定义、覆盖内置、白名单与体积校验、凭据脱敏。
+        val existingSkills = listOf(
+            ChatSkill("tag-craft", "参考图反推与提示词精修", "内置说明", builtIn = true, enabled = true, customized = false),
+            ChatSkill("my-style", "我的画风", "自定义说明", builtIn = false, enabled = true, customized = false),
+        )
+        val newProposal = ChatSkillTool.parseProposal(
+            ToolCall("ps1", "propose_skill", """{"skill_id":"cyber-rain","name":"雨夜霓虹","description":"营造雨夜冷暖光","content":"# 雨夜霓虹\n使用 neon lights"}"""),
+            existingSkills,
+        )
+        assertThat(newProposal.skillId).isEqualTo("cyber-rain")
+        assertThat(newProposal.updatingExisting).isFalse()
+        assertThat(newProposal.updatingBuiltIn).isFalse()
+        val updateCustom = ChatSkillTool.parseProposal(
+            ToolCall("ps2", "propose_skill", """{"skill_id":"my-style","name":"我的画风 v2","description":"升级说明","content":"# 新规范\n详细步骤"}"""),
+            existingSkills,
+        )
+        assertThat(updateCustom.updatingExisting).isTrue()
+        assertThat(updateCustom.updatingBuiltIn).isFalse()
+        val overrideBuiltIn = ChatSkillTool.parseProposal(
+            ToolCall("ps3", "propose_skill", """{"skill_id":"tag-craft","name":"自定义 Tag 精修","description":"优先自然语言","content":"# 覆盖内置\n保留角色特征"}"""),
+            existingSkills,
+        )
+        assertThat(overrideBuiltIn.updatingExisting).isTrue()
+        assertThat(overrideBuiltIn.updatingBuiltIn).isTrue()
+        assertThat(newProposal.copy(body = "key=secret-token-123").redacted("secret-token-123").body)
+            .doesNotContain("secret-token-123")
+        assertThat(runCatching {
+            ChatSkillTool.parseProposal(
+                ToolCall("ps4", "propose_skill", """{"skill_id":"../escape","name":"坏 ID","description":"d","content":"c"}"""),
+                existingSkills,
+            )
+        }.isFailure).isTrue()
+        assertThat(runCatching {
+            ChatSkillTool.parseProposal(
+                ToolCall("ps5", "propose_skill", """{"name":"多余字段","description":"d","content":"c","unknown":true}"""),
+                existingSkills,
+            )
+        }.isFailure).isTrue()
+        assertThat(runCatching {
+            ChatSkillTool.parseProposal(
+                ToolCall("ps6", "propose_skill", buildJsonObject {
+                    put("name", "过大正文")
+                    put("description", "超限测试")
+                    put("content", "a".repeat(ChatSkillTool.MAX_SKILL_BYTES + 16))
+                }.toString()),
+                existingSkills,
+            )
+        }.isFailure).isTrue()
     }
 }

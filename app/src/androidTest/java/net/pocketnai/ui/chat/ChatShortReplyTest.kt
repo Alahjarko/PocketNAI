@@ -336,7 +336,21 @@ class ChatShortReplyTest {
             assertThat(fixture.generated).isEqualTo(0)
             compose.onNodeWithText("撤销应用").performScrollTo().performClick()
             assertThat(fixture.editedPrompt).isNull()
-            compose.runOnUiThread { fixture.proposeOnly = false; fixture.viewModel.newConversation() }
+            compose.runOnUiThread { fixture.proposeOnly = false; fixture.proposeSkillMode = true; fixture.viewModel.newConversation() }
+            compose.waitUntil(5000) { fixture.viewModel.state.value.current?.entries?.isEmpty() == true && !fixture.viewModel.state.value.switchingConversation }
+            compose.onNodeWithTag("chat-input").performTextReplacement("把霓虹雨夜光影写成自定义技能")
+            compose.onNodeWithTag("chat-send").performClick()
+            compose.waitUntil(10_000) { !fixture.viewModel.state.value.busy && fixture.viewModel.state.value.current?.entries?.any { it.skillProposals.isNotEmpty() } == true }
+            compose.waitUntil(5000) {
+                (compose.activity.window.decorView.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.ime())?.bottom ?: 0) == 0
+            }
+            assertThat(fixture.viewModel.state.value.skills.none { it.id == "neon-noir" }).isTrue()
+            compose.onNodeWithTag("chat-skill-proposal-save-pin").performScrollTo().performClick()
+            compose.waitUntil(5000) { fixture.viewModel.state.value.skills.any { it.id == "neon-noir" } && "neon-noir" in fixture.viewModel.state.value.pinnedSkillIds }
+            assertThat(fixture.viewModel.skillBody("neon-noir")).contains("wet reflections")
+            compose.onNodeWithTag("chat-skill-proposal-undo").performScrollTo().performClick()
+            compose.waitUntil(5000) { fixture.viewModel.state.value.skills.none { it.id == "neon-noir" } && "neon-noir" !in fixture.viewModel.state.value.pinnedSkillIds }
+            compose.runOnUiThread { fixture.proposeSkillMode = false; fixture.viewModel.newConversation() }
             compose.waitUntil(5000) { fixture.viewModel.state.value.current?.entries?.isEmpty() == true && !fixture.viewModel.state.value.switchingConversation }
             compose.onNodeWithContentDescription("历史对话").performClick()
             compose.onNodeWithTag("chat-new-conversation").assertIsDisplayed()

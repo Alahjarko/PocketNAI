@@ -13,8 +13,31 @@ data class ChatSkill(
     val customized: Boolean = false,
 )
 
+@Serializable
+data class SkillProposal(
+    val proposalId: String = "",
+    val skillId: String? = null,
+    val name: String,
+    val description: String,
+    val body: String,
+    val updatingExisting: Boolean = false,
+    val updatingBuiltIn: Boolean = false,
+    val savedSkillId: String? = null,
+) {
+    fun redacted(secret: String): SkillProposal {
+        if (secret.isBlank()) return this
+        fun clean(text: String) = text.replace(secret, "[API Key 已隐藏]")
+        return copy(
+            name = clean(name),
+            description = clean(description),
+            body = clean(body),
+        )
+    }
+}
+
 object ChatSkillTool {
     const val TOOL_NAME = "load_skill"
+    const val PROPOSE_TOOL_NAME = "propose_skill"
     const val MAX_SKILL_BYTES = 64 * 1024
     const val MAX_CUSTOM_SKILLS = 24
     val SAFE_SKILL_ID = Regex("^[a-z0-9][a-z0-9_-]{1,62}$")
@@ -69,6 +92,46 @@ object ChatSkillTool {
         })
     }
 
+    val proposeSchema: JsonObject = buildJsonObject {
+        put("type", "function")
+        put("function", buildJsonObject {
+            put("name", PROPOSE_TOOL_NAME)
+            put(
+                "description",
+                "向用户提交一张创作技能建议卡，用于新建自定义技能或更新/覆盖已有内置或自定义技能。不会静默改写文件，用户可在卡片中预览、编辑并一键保存到技能库或挂载到本轮。",
+            )
+            put("parameters", buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("skill_id", buildJsonObject {
+                        put("type", "string")
+                        put(
+                            "description",
+                            "可选。更新已有内置或自定义技能时填其 skill_id（如 tag-craft 或已有自定义 ID）；新建自定义技能时可留空，或填 2-63 位小写字母/数字/连字符/下划线标识。",
+                        )
+                    })
+                    put("name", buildJsonObject {
+                        put("type", "string")
+                        put("description", "简明的技能名称（最多 48 字）")
+                    })
+                    put("description", buildJsonObject {
+                        put("type", "string")
+                        put("description", "一句话触发说明，放进技能目录用于判断何时自动调用 load_skill（最多 200 字）")
+                    })
+                    put("content", buildJsonObject {
+                        put("type", "string")
+                        put("description", "完整的技能指南 Markdown 正文（写出适用场景、分步规范与可用工具配合方式，不超过 64 KiB）")
+                    })
+                })
+                put("required", buildJsonArray {
+                    add(JsonPrimitive("name"))
+                    add(JsonPrimitive("description"))
+                    add(JsonPrimitive("content"))
+                })
+            })
+        })
+    }
+
     fun parseSkillId(call: ToolCall): String {
         if (call.name != TOOL_NAME) throw ChatFailure("未知技能工具")
         if (call.arguments.length > 4096) throw ChatFailure("技能参数过长")
@@ -77,6 +140,43 @@ object ChatSkillTool {
         val id = obj.string("skill_id")?.trim()?.lowercase().orEmpty()
         if (!SAFE_SKILL_ID.matches(id)) throw ChatFailure("无效的 skill_id")
         return id
+    }
+
+    fun parseProposal(call: ToolCall, existingSkills: List<ChatSkill>): SkillProposal {
+        if (call.name != PROPOSE_TOOL_NAME) throw ChatFailure("未知技能工具")
+        if (call.arguments.length > 96 * 1024) throw ChatFailure("技能建议内容过长")
+        val obj = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
+            ?: throw ChatFailure("技能建议参数格式不正确")
+        val allowedKeys = setOf("skill_id", "name", "description", "content")
+        if (obj.keys.any { it !in allowedKeys }) throw ChatFailure("技能建议包含不支持的参数")
+        fun strField(key: String): String? = obj[key]?.let { el ->
+            if (el is JsonNull) null
+            else (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw ChatFailure("技能字段 $key 须为文字")
+        }
+        val rawId = strField("skill_id")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (rawId != null && !SAFE_SKILL_ID.matches(rawId)) {
+            throw ChatFailure("技能 ID 仅支持小写字母、数字、连字符与下划线（2–63 字符）")
+        }
+        val name = strField("name")?.trim().orEmpty()
+        val description = strField("description")?.trim()?.replace('\n', ' ').orEmpty()
+        val content = strField("content")?.trim().orEmpty()
+        if (name.isBlank()) throw ChatFailure("技能建议缺少名称")
+        if (description.isBlank()) throw ChatFailure("技能建议缺少触发说明")
+        if (content.isBlank()) throw ChatFailure("技能建议缺少正文内容")
+        if (content.toByteArray(Charsets.UTF_8).size > MAX_SKILL_BYTES) {
+            throw ChatFailure("单个技能内容不能超过 64 KiB")
+        }
+        val existing = rawId?.let { id -> existingSkills.firstOrNull { it.id == id } }
+        val isBuiltIn = rawId != null && BUILT_INS.any { it.id == rawId }
+        return SkillProposal(
+            proposalId = call.id,
+            skillId = rawId,
+            name = name.take(48),
+            description = description.take(200),
+            body = content,
+            updatingExisting = existing != null,
+            updatingBuiltIn = isBuiltIn,
+        )
     }
 
     /**
@@ -96,7 +196,8 @@ object ChatSkillTool {
                 append("\n\n## 可用创作技能目录（按需调用 load_skill）\n")
                 append("当用户需求契合以下任一技能且本轮尚未加载该技能时，请先调用 `load_skill` 获取完整规范后再作答或调用生图/改词工具：\n")
                 catalogOnly.forEach { skill ->
-                    append("- `").append(skill.id).append("`（").append(skill.name).append("）：")
+                    val kind = if (skill.builtIn) "内置" else "自定义"
+                    append("- `").append(skill.id).append("`（").append(skill.name).append(" · ").append(kind).append("）：")
                         .append(skill.description.replace('\n', ' ').trim()).append('\n')
                 }
             }
