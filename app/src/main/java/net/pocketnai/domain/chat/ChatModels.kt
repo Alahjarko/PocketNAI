@@ -119,6 +119,8 @@ data class ChatReferenceSpec(
     val role: net.pocketnai.domain.model.ReferenceRole,
     val strength: Double? = null,
     val directorKind: net.pocketnai.domain.model.DirectorReferenceKind? = null,
+    val fidelity: Double? = null,
+    val information: Double? = null,
 )
 
 /** 按对话出现顺序列出可作为参考图的图片（用户附件与已生成图片），跳过矢量图并按路径去重。 */

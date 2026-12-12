@@ -64,6 +64,10 @@ PocketNAI 的本机 MCP 与内置绘伴权限相互独立。前者由设置页�
 
 ## 图片执行与数据
 
+2026-12-12：`get_generation_settings` 返回各模型的精确参考与 Vibe 上限。单张和多张工具均支持 `precise_refs`（按图传 ref_id、kind、strength、fidelity、information_extracted）或 `vibe_refs`（ref_id、strength、information_extracted）。旧单图字段继续可用，但不能和相应数组同传。V5 精确参考强度 0–5，保真度及信息提取固定 1；V4.5 可调到 0–1。精确参考、Vibe 二选一，可另加图生图底图。
+
+`list_lab_artists` 只读查询启用的画师；`propose_artist_lab` 仅发起当前轮有效的确认卡，独立于普通图片授权。确认后由[实验室队列](artist-lab.md)管理，回复只表示已提交，不代表全部完成。
+
 - 2026-11-12：从消息图片进入详情时，使用该消息已生成图片的显示顺序；“对话图片记录”使用记录列表自身的顺序。打开时冻结、去重并排除本地文件已移除的图片，将 ID 列表保存在对应详情导航条目中，不能借用画廊的旧筛选快照。新增成图不在浏览途中插页，返回保留对话回看位置；不改变生成、工具预算或图片持久化。验收见[对话多图浏览修复](../chat-image-pager-2026-11-12.md)。
 
 - 工具权限为“每次确认”“单图自动”“完全允许”，默认每次确认。旧autoGenerate=false/true分别兼容前两项，绝不自动升级为完全允许。新增可空toolPermission保存于既有加密配置文件的非秘密配置对象，不改Room schema。

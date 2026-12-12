@@ -97,7 +97,13 @@ internal fun ChatImagePlanCard(
                                     val badge = if (openAi != null) {
                                         "参考图 ×${refs.size}"
                                     } else {
-                                        refs.joinToString(" + ") { referenceSummaryLabel(it, isOpenAi = false) }
+                                        refs.groupBy { it.role }.entries.joinToString(" · ") { (role, group) ->
+                                            when (role) {
+                                                ReferenceRole.DIRECTOR -> "精确参考 ×${group.size}"
+                                                ReferenceRole.VIBE -> "Vibe ×${group.size}"
+                                                else -> referenceSummaryLabel(group.first(), false)
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = badge,
@@ -126,8 +132,8 @@ private fun referenceSummaryLabel(ref: ReferenceImage, isOpenAi: Boolean): Strin
             val pct = ((ref.strength ?: 0.7) * 100).roundToInt()
             "图生图 $pct%"
         }
-        ReferenceRole.DIRECTOR -> "Precise"
-        ReferenceRole.VIBE -> "Vibe"
+        ReferenceRole.DIRECTOR -> "${ref.directorKind?.apiValue} ×${ref.strength} · 保真 ${ref.secondaryStrength} · 信息 ${ref.informationExtracted}"
+        ReferenceRole.VIBE -> "Vibe ×${ref.strength} · 信息 ${ref.informationExtracted}"
         ReferenceRole.INPAINT_MASK -> "蒙版"
     }
 }

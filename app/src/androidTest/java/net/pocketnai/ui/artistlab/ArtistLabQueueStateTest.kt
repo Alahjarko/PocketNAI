@@ -145,7 +145,35 @@ class ArtistLabQueueStateTest {
         val h = Harness()
         val observer = launch { h.lab.favoriteMixGallery.collect() }
         try {
-            h.prepare(2); h.main { h.lab.confirm() }; h.waitFor { !h.lab.busy.value }
+            h.waitFor { h.lab.ready.value }
+            val agent = net.pocketnai.ui.chat.ChatAgentAcceptance(h.context, File(h.context.filesDir, "unused"), lab = h.lab)
+            try {
+                assertThat(agent.savedPermission()).isEqualTo(net.pocketnai.domain.chat.ChatToolPermission.FULL)
+                val vm = agent.viewModel
+                h.waitFor { vm.state.value.current != null }
+                h.main { vm.send("请抽两张画师组合") }
+                h.waitFor { vm.state.value.pendingLab != null }
+                val first = vm.state.value.pendingLab!!
+                assertThat(h.payloads).isEmpty()
+                h.main { vm.confirmLab(first.id, false) }
+                h.waitFor { !vm.state.value.busy }
+                assertThat(h.payloads).isEmpty()
+                h.main { vm.send("这次确认抽两张") }
+                h.waitFor { vm.state.value.pendingLab != null }
+                val next = vm.state.value.pendingLab!!
+                h.main { vm.confirmLab(first.id, true) }
+                assertThat(h.payloads).isEmpty()
+                assertThat(next.approval.params.characters).hasSize(2)
+                assertThat(GenerationDraftCodec.matchesSnapshot(next.approval.config.paramsJson)).isTrue()
+                h.main { vm.confirmLab(next.id, true) }
+                h.waitFor { !vm.state.value.busy && !h.lab.busy.value && h.payloads.size == 2 }
+                h.payloads.forEach { payload ->
+                    assertThat(payload.toString()).contains("blue coat")
+                    assertThat(payload.toString()).contains("red coat")
+                    assertThat(payload.toString()).contains("hat")
+                }
+                assertThat(agent.generated).isEqualTo(0)
+            } finally { agent.close() }
             val run = h.store.dao.run(h.lab.selectedRun.value!!)!!
             val draws = h.store.dao.draws(run.id)
             val mix = h.store.json.decodeFromString<ArtistMix>(draws[0].mixJson)

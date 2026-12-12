@@ -49,15 +49,16 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
     bitmap.recycle()
     val backend = object : McpImageBackend {
         override suspend fun capabilities() = buildJsonObject { put("offline", true) }
-        override suspend fun prepare(arguments: JsonObject) = object : McpImagePlan {
+        override suspend fun prepare(arguments: JsonObject, sourceIds: Map<String, String>) = object : McpImagePlan {
             override val provider = "fixture"
+            override val galleryRefs = sourceIds.keys.filter { it.startsWith("gallery_") }.toSet()
             override val prompt = arguments["prompt"]!!.jsonPrimitive.content
             override val negative = ""
             override val description = "offline image"
             override val quote = quoteLabel
             override val characterDetails = net.pocketnai.domain.mcp.McpNovelAiParams.characterDetails(
-                net.pocketnai.domain.mcp.McpNovelAiParams.parse(arguments,
-                    net.pocketnai.domain.model.GenerationParams.defaultsFor(net.pocketnai.domain.model.ModelCatalog.defaultProfile())))
+                net.pocketnai.domain.mcp.McpNovelAiParams.parseWithReferences(arguments,
+                    net.pocketnai.domain.model.GenerationParams.defaultsFor(net.pocketnai.domain.model.ModelCatalog.defaultProfile()), sourceIds).params)
         }
         override suspend fun quote(plan: McpImagePlan) = quoteLabel
         override suspend fun generate(plan: McpImagePlan, protection: BackgroundTasks.Task,
@@ -226,6 +227,43 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         withContext(Dispatchers.Main) { manager.approve(priceJob) }
         awaitState { manager.state.value.jobs.any { it.id == priceJob && it.state == McpImageJob.SUCCEEDED } }
         assertThat(generated.get()).isEqualTo(2)
+        val reference = metadata["ref_id"]!!.jsonPrimitive.content
+        assertThat(reference).isEqualTo("$id:1")
+        val batch = buildJsonObject {
+            put("request_id", "fixture-batch-005")
+            put("provider", "novelai")
+            put("images", buildJsonArray {
+                add(buildJsonObject { put("prompt", "sky"); put("img2img_ref", reference) })
+                add(buildJsonObject { put("prompt", "sea") })
+            })
+        }
+        withContext(Dispatchers.Main) { manager.stop() }
+        awaitState { !manager.state.value.running }
+        withContext(Dispatchers.Main) { manager.detached() }
+        awaitState { !manager.state.value.stopping }
+        withContext(Dispatchers.Main) { manager.start(true) }
+        awaitState { manager.state.value.running }
+        val sample = net.pocketnai.domain.model.GalleryItem(
+            "private-image-id", "private-generation", 0, "private/file.png", 320, 448, 4096, null, false, 1,
+            net.pocketnai.domain.model.GenerationStatus.SUCCEEDED, net.pocketnai.domain.model.GenerationMode.TXT2IMG,
+            "private title", "test", "private prompt", "", 1)
+        manager.shareReference(sample)
+        val listed = info(tool("get_image_capabilities", buildJsonObject {}))["available_images"]!!.jsonArray
+        assertThat(listed.toString()).doesNotContain("private")
+        val galleryRef = listed.single().jsonObject.getValue("ref_id")
+        manager.removeReference(galleryRef.jsonPrimitive.content)
+        val withdrawn = JsonObject(args("withdrawn-01") + ("img2img_ref" to galleryRef))
+        assertThat(tool("submit_image_task", withdrawn)["isError"]!!.jsonPrimitive.boolean).isTrue()
+        val batchId = info(tool("submit_image_batch", batch))["job_id"]!!.jsonPrimitive.content
+        assertThat(generated.get()).isEqualTo(2)
+        delay(100)
+        assertThat(store.read(batchId)!!.state).isEqualTo(McpImageJob.PENDING)
+        withContext(Dispatchers.Main) { manager.approve(batchId) }
+        awaitState { manager.state.value.jobs.any { it.id == batchId && it.state == McpImageJob.SUCCEEDED } }
+        assertThat(info(tool("submit_image_batch", batch))["completed"]!!.jsonPrimitive.int).isEqualTo(2)
+        val second = tool("get_image_result", buildJsonObject { put("job_id", batchId); put("image_index", 2) })
+        assertThat(second.toString()).contains("$batchId:2")
+        assertThat(generated.get()).isEqualTo(4)
         val pendingId = McpJobStore.digest("recovered-task-003")
         store.write(McpImageJob(pendingId, "fixture", 0, "fixture", "test", description = "fixture", quote = "none"))
         store.recover()

@@ -38,8 +38,8 @@ import net.pocketnai.domain.model.Sampler
  */
 object NovelAiModelHashes {
 
-    /** V5 Full 的哈希；其余 V5 哈希按官方默认走 Curated。 */
-    private val V5_FULL = setOf("657484A5", "0ADF9AB7")
+    private val V5_FULL = setOf("81E2A1BD", "657484A5", "0ADF9AB7")
+    private val V5_CURATED = setOf("AD5A716B", "DB276663")
     /** Official frontend model metadata sources, checked 2026-11-06. */
     private val V5_FULL_MEDIUM = setOf("93F4BD30", "70AB5786")
 
@@ -60,7 +60,11 @@ object NovelAiModelHashes {
         val hash = hashOf(source)
 
         if (source.contains("NovelAI Diffusion V5")) {
-            return if (hash in V5_FULL || hash in V5_FULL_MEDIUM) ImageModel.V5_FULL else ImageModel.V5_CURATED
+            return when (hash) {
+                in V5_FULL, in V5_FULL_MEDIUM -> ImageModel.V5_FULL
+                in V5_CURATED -> ImageModel.V5_CURATED
+                else -> null
+            }
         }
 
         val isV4Family = source.contains("NovelAI Diffusion V4") ||
@@ -135,10 +139,13 @@ object NovelAiMetadataParser {
             return null
         }
 
-        val source = byKey[KEY_SOURCE]
-
         val commentText = byKey[KEY_COMMENT]
         val comment = commentText?.let { parseComment(it, json) }
+        val source = byKey[KEY_SOURCE]?.takeIf { it.isNotBlank() } ?: comment?.let {
+            val name = it.string("model_name") ?: return@let null
+            val hash = it.string("model_hash") ?: return@let null
+            "$name $hash"
+        }
 
         val description = byKey[KEY_DESCRIPTION]
 

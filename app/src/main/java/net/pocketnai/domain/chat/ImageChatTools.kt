@@ -8,7 +8,7 @@ object ImageChatTools {
     const val MAX_IMAGES = 12
     private fun text(description: String) = buildJsonObject { put("type", "string"); put("description", description) }
     private fun number(type: String, description: String) = buildJsonObject { put("type", type); put("description", description) }
-    private fun function(name: String, description: String, properties: JsonObject, required: List<String>) = buildJsonObject {
+    internal fun function(name: String, description: String, properties: JsonObject, required: List<String>) = buildJsonObject {
         put("type", "function"); put("function", buildJsonObject {
             put("name", name); put("description", description)
             put("parameters", buildJsonObject {
@@ -17,6 +17,33 @@ object ImageChatTools {
                 if (required.isNotEmpty()) put("required", JsonArray(required.map(::JsonPrimitive)))
             })
         })
+    }
+    val referenceFields = buildJsonObject {
+        put("img2img_ref", text("图生图底图 ID"))
+        put("img2img_strength", number("number", "重绘强度 0.01–0.99，默认 0.7"))
+        for (precise in listOf(true, false)) {
+            put(if (precise) "precise_refs" else "vibe_refs", buildJsonObject {
+                put("type", "array")
+                put("description", if (precise) "最多 6 张精确参考，不能与 Vibe 混用" else "仅 V4.5，最多 4 张 Vibe，不能与精确参考混用")
+                put("items", buildJsonObject {
+                    put("type", "object")
+                    put("required", buildJsonArray { add("ref_id") })
+                    put("properties", buildJsonObject {
+                        put("ref_id", text("已有图片的参考 ID"))
+                        put("strength", number("number", if (precise) "V5 0–5，V4.5 0–1，默认 1" else "0–1，默认 0.6"))
+                        put("information_extracted", number("number", "信息提取 0–1，V5 固定 1"))
+                        if (precise) {
+                            put("fidelity", number("number", "保真度 0–1，V5 固定 1"))
+                            put("kind", buildJsonObject {
+                                put("type", "string")
+                                put("enum", JsonArray(DirectorReferenceKind.entries.map { JsonPrimitive(it.apiValue) }))
+                                put("description", "角色、服装或风格；costume 等服装选项仅 V5")
+                            })
+                        }
+                    })
+                })
+            })
+        }
     }
     private val singleSchema = buildJsonArray {
         add(function("get_generation_settings", "读取当前图像模型和画布设置，不读取任何密钥。", buildJsonObject {}, emptyList()))
@@ -36,15 +63,10 @@ object ImageChatTools {
                     }); put("required", JsonArray(listOf(JsonPrimitive("prompt"))))
                 })
             })
-            put("img2img_ref", text("可选，对话中已有图片的 ref_id，作为图生图底图"))
-            put("img2img_strength", number("number", "可选，图生图重绘强度（0.01–0.99，默认 0.7）"))
-            put("precise_ref", text("可选，对话中已有图片的 ref_id，作为 Precise Reference（V4.5 / V5 均支持，不能与 vibe_ref 同时使用）"))
-            put("precise_kind", buildJsonObject {
-                put("type", "string")
-                put("enum", JsonArray(DirectorReferenceKind.entries.map { JsonPrimitive(it.apiValue) }))
-                put("description", "可选，Precise Reference 类型，默认 character&style；costume（仅服装）、character_mainoutfit、character&style_anyoutfit 仅 V5 支持")
-            })
-            put("vibe_ref", text("可选，对话中已有图片的 ref_id，作为 Vibe Transfer（仅 V4.5 支持，不能与 precise_ref 同时使用）"))
+            referenceFields.forEach { (key, value) -> put(key, value) }
+            put("precise_ref", text("兼容旧版单张精确参考，不能同时传 precise_refs"))
+            put("precise_kind", text("单图 precise_ref 类型"))
+            put("vibe_ref", text("兼容旧版单张 Vibe，不能同时传 vibe_refs"))
         }, listOf("prompt", "negative_prompt")))
     }
 
@@ -217,8 +239,8 @@ object ImageChatTools {
             ?: throw ChatFailure("模型提供的图片参数格式不正确")
         val allowedKeys = setOf(
             "prompt", "negative_prompt", "model", "width", "height", "seed", "characters", "use_coords",
-            "img2img_ref", "img2img_strength", "precise_ref", "precise_kind", "vibe_ref",
-        )
+            "precise_ref", "precise_kind", "vibe_ref",
+        ) + referenceFields.keys
         if (obj.keys.any { it !in allowedKeys })
             throw ChatFailure("模型提供了不支持的图片参数")
         val prompt = obj.string("prompt")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 16000 }
@@ -252,45 +274,7 @@ object ImageChatTools {
         } ?: false
         val useCoordinates = if ("use_coords" in obj) (obj["use_coords"] as? JsonPrimitive)?.booleanOrNull
             ?: throw ChatFailure("use_coords 必须为布尔值") else explicitCoordinates
-        val refs = mutableListOf<ChatReferenceSpec>()
-        val img2imgRefId = obj.string("img2img_ref")?.trim()?.takeIf { it.isNotEmpty() }
-        if (img2imgRefId != null) {
-            val path = availableRefs[img2imgRefId]
-                ?: throw ChatFailure("未找到参考图 $img2imgRefId，请先调用 get_generation_settings 查看可用图片")
-            val strength = if ("img2img_strength" !in obj) 0.7 else {
-                (obj["img2img_strength"] as? JsonPrimitive)?.doubleOrNull
-                    ?.takeIf { it.isFinite() && it in 0.01..0.99 }
-                    ?: throw ChatFailure("img2img_strength 必须在 0.01–0.99 之间")
-            }
-            refs += ChatReferenceSpec(img2imgRefId, path, ReferenceRole.IMG2IMG, strength = strength)
-        }
-        val preciseRefId = obj.string("precise_ref")?.trim()?.takeIf { it.isNotEmpty() }
-        val vibeRefId = obj.string("vibe_ref")?.trim()?.takeIf { it.isNotEmpty() }
-        if (preciseRefId != null && vibeRefId != null) {
-            throw ChatFailure("Precise Reference 与 Vibe Transfer 不能同时使用")
-        }
-        if (preciseRefId != null) {
-            if (!profile.supportsDirectorReference) {
-                throw ChatFailure("当前模型不支持 Precise Reference，请改用图生图")
-            }
-            val path = availableRefs[preciseRefId]
-                ?: throw ChatFailure("未找到参考图 $preciseRefId，请先调用 get_generation_settings 查看可用图片")
-            val rawKind = obj.string("precise_kind")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-                DirectorReferenceKind.entries.firstOrNull { it.apiValue == raw }
-                    ?: throw ChatFailure("不支持的 precise_kind：$raw")
-            } ?: DirectorReferenceKind.DEFAULT
-            val kind = rawKind.normalizeFor(profile)
-                ?: throw ChatFailure("当前模型不支持服装参考（costume），请切换 V5 模型或改用 character / style")
-            refs += ChatReferenceSpec(preciseRefId, path, ReferenceRole.DIRECTOR, directorKind = kind)
-        }
-        if (vibeRefId != null) {
-            if (!profile.supportsVibeTransfer) {
-                throw ChatFailure("当前模型不支持 Vibe Transfer，请切换 V4.5 或改用图生图")
-            }
-            val path = availableRefs[vibeRefId]
-                ?: throw ChatFailure("未找到参考图 $vibeRefId，请先调用 get_generation_settings 查看可用图片")
-            refs += ChatReferenceSpec(vibeRefId, path, ReferenceRole.VIBE)
-        }
+        val refs = parseReferences(obj, profile, availableRefs)
         val params = start.copy(prompt = prompt, negativePrompt = negative, size = size, outputSize = null,
             sampleCount = 1, qualityTags = QualityTagsOption.NONE, characters = characters,
             useCharacterCoordinates = useCoordinates,

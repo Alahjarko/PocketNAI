@@ -41,6 +41,7 @@ import net.pocketnai.domain.artistlab.ArtistCatalogEntry
 import net.pocketnai.domain.artistlab.ArtistLabConfig
 import net.pocketnai.domain.artistlab.ArtistLabForm
 import net.pocketnai.domain.artistlab.ArtistLabPlanner
+import net.pocketnai.domain.model.CharacterPrompt
 import net.pocketnai.domain.model.GenerationParams
 import net.pocketnai.domain.model.shortDisplayName
 import net.pocketnai.domain.prompt.ArtistPromptSplitter
@@ -466,8 +467,9 @@ fun ArtistLabScreen(
         error = message,
         onChange = vm::updateForm,
         onClose = { configOpen = false },
-    ) { prompt, negative, seed, count, artists, min, max, locked, tiered ->
-        vm.prepare(prompt, negative, seed, count, artists, min, max, locked, tiered)
+    ) { draft ->
+        vm.prepare(draft.prompt, draft.negative, draft.seed, draft.count, draft.artists, draft.minTicks,
+            draft.maxTicks, draft.lockedArtists, draft.tieredWeights, draft.characters, draft.useCoordinates)
     }
     approval?.let { a -> AlertDialog(onDismissRequest = vm::dismissApproval, title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -475,18 +477,8 @@ fun ArtistLabScreen(
             net.pocketnai.ui.common.InfoButton("每次只请求 1 张，完成后等待 1～2 秒。可切换应用或锁屏继续，通知栏可暂停。失败或费用变化会暂停，已发送的请求不会重试。")
         }
     },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("${a.remaining} 张 · 每张 ${a.config.artistCount} 位画师\n权重 ${a.config.minTicks / 20.0}～${a.config.maxTicks / 20.0}，步长 0.05" +
-                if (a.config.tieredWeights) "\n阶梯权重：主画师高权 + 辅画师低权" else "")
-            if (a.config.lockedArtists.isNotEmpty()) {
-                Text(
-                    "锁定基底画师：${a.config.lockedArtists.joinToString("、") { it.removePrefix("artist: ") }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text("${a.params.model.displayName} · ${a.params.size.label}\n${a.params.steps} Steps · Guidance ${"%.2f".format(Locale.ROOT, a.params.guidance)}\nSeed ${a.params.baseSeed}")
-            Text(a.quote.labDescription(a.remaining), color = MaterialTheme.colorScheme.primary)
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            LabApprovalDetails(a)
         } }, confirmButton = { TextButton(onClick = {
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -904,6 +896,50 @@ private fun formatRunTitle(item: ArtistLabRunEntity): String {
 
 private fun LabCard.statusVisible() = image != null || draw.status in listOf("RUNNING", "UNCERTAIN", "FAILED")
 
+@Composable
+internal fun LabApprovalDetails(approval: LabApproval) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val params = approval.params
+        val config = approval.config
+        Text("${approval.remaining} 张 · 每张 ${config.artistCount} 位画师 · ${config.minTicks / 20.0}–${config.maxTicks / 20.0}" +
+            if (config.tieredWeights) " · 阶梯权重" else "", style = MaterialTheme.typography.bodyMedium)
+        if (approval.config.lockedArtists.isNotEmpty()) {
+            Text(
+                "锁定基底画师：${approval.config.lockedArtists.joinToString("、") { it.removePrefix("artist: ") }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text("${params.model.shortDisplayName} · ${params.size.label} · ${params.steps} 步",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(approval.quote.labDescription(approval.remaining), color = MaterialTheme.colorScheme.primary)
+        val count = params.characters.size
+        var expanded by remember(approval) { mutableStateOf(false) }
+        Text(params.prompt, style = MaterialTheme.typography.bodyMedium,
+            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+        val roles = if (count == 0) "" else " · $count 个角色 · " + if (params.useCharacterCoordinates) "手动站位" else "自动布局"
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "收起详情" else "查看详情$roles")
+        }
+        net.pocketnai.ui.common.AnimatedDisclosure(expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Seed ${params.baseSeed} · CFG ${params.guidance}", style = MaterialTheme.typography.bodyMedium)
+                Text("${params.sampler.displayName} · ${params.noiseSchedule.displayName} · ${params.effort.label}", style = MaterialTheme.typography.bodySmall)
+                if (!params.isMediumEffort && params.negativePrompt.isNotBlank()) {
+                    Text("排除词：${params.negativePrompt}", style = MaterialTheme.typography.bodySmall)
+                }
+                params.characters.forEachIndexed { index, role ->
+                    HorizontalDivider()
+                    val position = if (params.useCharacterCoordinates) " · (${role.centerX}, ${role.centerY})" else ""
+                    Text("角色 ${index + 1}$position", style = MaterialTheme.typography.labelLarge)
+                    Text(role.prompt, style = MaterialTheme.typography.bodyMedium)
+                    if (role.negativePrompt.isNotBlank()) Text("排除词：${role.negativePrompt}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun LabConfigDialog(
@@ -914,7 +950,7 @@ private fun LabConfigDialog(
     error: String,
     onChange: (ArtistLabForm) -> Unit,
     onClose: () -> Unit,
-    onPrepare: (String, String, String, String, Int, Int, Int, List<String>, Boolean) -> Unit,
+    onPrepare: (ArtistLabForm) -> Unit,
 ) {
     var prompt by rememberSaveable {
         mutableStateOf(
@@ -933,9 +969,10 @@ private fun LabConfigDialog(
     var tieredWeights by rememberSaveable { mutableStateOf(form?.tieredWeights ?: false) }
     var lockPickerOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(prompt, negative, seed, count, artists, min, max, lockedArtists, tieredWeights) {
-        onChange(ArtistLabForm(prompt, negative, seed, count, artists, min, max, lockedArtists, tieredWeights))
-    }
+    var characters by remember { mutableStateOf(form?.characters ?: params.characters) }
+    var coordinates by rememberSaveable { mutableStateOf(form?.useCoordinates ?: params.useCharacterCoordinates) }
+    val draft = ArtistLabForm(prompt, negative, seed, count, artists, min, max, lockedArtists, tieredWeights, characters, coordinates)
+    LaunchedEffect(draft) { onChange(draft) }
     val (lowerMax, upperMin) = remember(min, max) { ArtistLabPlanner.tieredBounds(min, max) }
 
     val fieldShape = RoundedCornerShape(16.dp)
@@ -982,7 +1019,7 @@ private fun LabConfigDialog(
                                 style = MaterialTheme.typography.titleLarge,
                                 modifier = Modifier.weight(1f),
                             )
-                            net.pocketnai.ui.common.InfoButton("使用首页的模型与参数进行单张文生图，不携带首页参考图与独立角色。")
+                            net.pocketnai.ui.common.InfoButton("沿用首页模型与画布，不携带参考图。独立角色和站位在本批保持不变。")
                             FilledTonalIconButton(
                                 onClick = onClose,
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -1078,6 +1115,17 @@ private fun LabConfigDialog(
                                     trailingIcon = {
                                         net.pocketnai.ui.common.ClearPromptButton(negative, "固定负面提示词") { negative = it; 0 }
                                     },
+                                )
+                                net.pocketnai.ui.generate.MultiCharacterSection(
+                                    characters = characters,
+                                    onAddCharacter = { characters = characters + CharacterPrompt() },
+                                    onRemoveCharacter = { index -> characters = characters.filterIndexed { pos, _ -> pos != index } },
+                                    onUpdateCharacter = { index, role -> characters = characters.toMutableList().apply { this[index] = role } },
+                                    canvasSize = params.size,
+                                    maxCharacters = CharacterPrompt.limitFor(params.model),
+                                    useCoordinates = coordinates,
+                                    onCoordinateModeChange = { coordinates = it },
+                                    negativeEnabled = !params.isMediumEffort,
                                 )
                             }
                         }
@@ -1304,7 +1352,7 @@ private fun LabConfigDialog(
                             Text("取消")
                         }
                         Button(
-                            onClick = { onPrepare(prompt, negative, seed, count, artists, min, max, lockedArtists, tieredWeights) },
+                            onClick = { onPrepare(draft) },
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
                         ) {

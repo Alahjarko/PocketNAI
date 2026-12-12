@@ -20,6 +20,7 @@ import com.google.common.truth.Truth.assertThat
 
 /** Real ViewModel and Room, isolated preferences/files, fake APIs only. */
 internal class ChatAgentAcceptance(base: Context, val image: File,
+    private val lab: net.pocketnai.ui.artistlab.ArtistLabViewModel? = null,
     backgroundTasks: net.pocketnai.domain.task.BackgroundTasks = net.pocketnai.testing.FakeBackgroundTasks()) {
     private val id = UUID.randomUUID().toString()
     private val directory = File(base.cacheDir, "agent-$id").apply { mkdirs() }
@@ -30,7 +31,8 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
     }
     private val database = Room.inMemoryDatabaseBuilder(context, PocketNaiDatabase::class.java).build()
     private val settings = LlmSettingsStore(context).apply {
-        save(LlmConfig(model = "offline-agent", autoGenerate = true), "test-only-llm-placeholder")
+        save(LlmConfig(model = "offline-agent", autoGenerate = true,
+            toolPermission = if (lab == null) null else ChatToolPermission.FULL), "test-only-llm-placeholder")
         saveSearch(ChatSearchConfig(enabled = true), "test-only-search-placeholder")
     }
     private val store = ChatStore(database.chatConversationDao(), context.filesDir)
@@ -51,6 +53,20 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
             assertThat(tools.toString()).contains("propose_skill")
             val current = messages.drop(messages.indexOfLast { it.string("role") == "user" } + 1)
             val count = current.count { it.string("role") == "tool" }
+            if (lab != null) {
+                assertThat(tools.toString()).contains("propose_artist_lab")
+                if (count > 0) return wireMessage("assistant", "抽卡操作已处理")
+                return buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray { add(buildJsonObject {
+                        put("id", "lab-$id"); put("type", "function")
+                        put("function", buildJsonObject {
+                            put("name", "propose_artist_lab")
+                            put("arguments", """{"prompt":"sfw, blue sky","count":2,"artist_count":3,"seed":123456789,"characters":[{"prompt":"blue coat","negative_prompt":"hat","x":0.3,"y":0.7},{"prompt":"red coat","x":0.7}]}""")
+                        })
+                    }) })
+                }
+            }
             if (proposeSkillMode) return if (count > 0) wireMessage("assistant", "技能建议卡已生成，请预览并确认保存。") else buildJsonObject {
                 put("role", "assistant"); put("content", "我已为你起草了雨夜霓虹光影技能。")
                 put("tool_calls", buildJsonArray { add(buildJsonObject {
@@ -102,7 +118,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
             searches++
             return listOf(ChatSearchSource("角色官方设定（离线样本）", "https://example.org/character", "Travel outfit, blue coat"))
         }
-    }, backgroundTasks = backgroundTasks)
+    }, backgroundTasks = backgroundTasks, artistLab = lab)
     fun verifySaved(expectedImages: Int) = runBlocking {
         val current = viewModel.state.value.current!!
         val saved = store.load(current.id)!!

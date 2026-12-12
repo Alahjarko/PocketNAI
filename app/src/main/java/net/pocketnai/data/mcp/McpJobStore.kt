@@ -22,6 +22,7 @@ data class McpImageJob(
     val message: String = "请在 PocketNAI 确认生成",
     val imageIds: List<String> = emptyList(),
     val characterDetails: String = "",
+    val imageCount: Int = 1,
 ) {
     companion object {
         const val PENDING = "awaiting_confirmation"

@@ -22,7 +22,7 @@ import kotlin.random.Random
 data class LabCard(val draw: ArtistLabDrawEntity, val mix: ArtistMix, val image: GalleryItem?, val favorite: Boolean)
 data class LabApproval(val config: ArtistLabConfig, val params: GenerationParams, val quote: GenerationCostEstimate,
                        val account: String, val remaining: Int, val runId: String? = null,
-                       val artistPool: List<String> = emptyList())
+                       val artistPool: List<String> = emptyList(), val revision: Int? = null)
 
 fun GenerationCostEstimate.labDescription(count: Int): String = when (this) {
     is GenerationCostEstimate.Free -> "当前单张报价免费 · $count 次独立请求"
@@ -111,6 +111,7 @@ class ArtistLabViewModel(
             artists = 3,
             minTicks = 10,
             maxTicks = 30,
+            characters = params.characters, useCoordinates = params.useCharacterCoordinates,
         )
     }
 
@@ -283,49 +284,67 @@ class ArtistLabViewModel(
         maxTicks: Int,
         lockedArtists: List<String> = emptyList(),
         tieredWeights: Boolean = false,
+        characters: List<CharacterPrompt> = emptyList(),
+        useCoordinates: Boolean = false,
     ) {
-        if (_busy.value || _catalogImporting.value || !_ready.value || !enabled.value) return
         viewModelScope.launch {
             try {
-                val revision = catalogRevision
-                val fixedSeed = seed.toLongOrNull()?.takeIf { it in 0..GenerationParams.MAX_SEED }
-                    ?: throw IllegalArgumentException("Seed 请填写 0～4294967295 的整数")
-                val drawCount = count.toIntOrNull()?.takeIf { it in 1..10_000 }
-                    ?: throw IllegalArgumentException("抽卡次数请填写 1～10000")
-                require(basePrompt.isNotBlank()) { "请填写固定的基础提示词" }
-                val effectiveLocked = lockedArtists
-                    .map { it.trim() }
-                    .filter { it.startsWith("artist: ") }
-                    .distinct()
-                    .take(minOf(ArtistLabConfig.MAX_LOCKED_ARTISTS, artistCount))
-                val remainingPool = if (effectiveLocked.isEmpty()) pool else pool.filterNot { it in effectiveLocked.toSet() }
-                val remainingSlots = artistCount - effectiveLocked.size
-                require(remainingPool.size >= remainingSlots) {
-                    "当前可用 ${remainingPool.size} 位画师，请减少每张画师数量或重新启用画师"
-                }
-                require(!Regex("artist\\s*:", RegexOption.IGNORE_CASE).containsMatchIn(negative)) { "负面提示词中也请移除 artist:，保持画师对比一致" }
-                val base = repository.freezePromptTemplates(generate.state.value.params.copy(prompt = basePrompt.trim(), negativePrompt = negative.trim(),
-                    baseSeed = fixedSeed, seedMode = SeedMode.FIXED, sampleCount = 1, characters = emptyList(), useCharacterCoordinates = false))
-                ArtistLabPlanner.params(base, ArtistMix(emptyList()))
-                require(ModelCatalog.profileOf(base.model).normalize(base) == base) { "首页参数需要调整，请检查尺寸、采样器与步数" }
-                val config = ArtistLabConfig(
-                    paramsJson = GenerationDraftCodec.encode(GenerationDraft(base, base.prompt, base.negativePrompt)),
-                    artistCount = artistCount,
-                    minTicks = minTicks,
-                    maxTicks = maxTicks,
-                    drawCount = drawCount,
-                    catalogHash = hash,
-                    templatesResolved = true,
-                    lockedArtists = effectiveLocked,
-                    tieredWeights = tieredWeights,
-                )
-                val account = generate.artistLabAccount() ?: throw IllegalArgumentException("请先在设置中连接 NovelAI 账号")
-                val quote = generate.quoteForArtistLab(base)
-                if (revision != catalogRevision || _catalogImporting.value) return@launch
-                _approval.value = LabApproval(config, base, quote, account, drawCount, artistPool = pool.toList())
+                _approval.value = preview(ArtistLabForm(basePrompt, negative, seed, count, artistCount, minTicks, maxTicks,
+                    lockedArtists, tieredWeights, characters, useCoordinates))
                 _message.value = ""
-            } catch (e: IllegalArgumentException) { _message.value = e.message ?: "请检查参数" }
+            } catch (error: IllegalArgumentException) { _message.value = error.message ?: "请检查参数" }
         }
+    }
+
+    val available get() = enabled.value && _ready.value
+    fun activeArtists(): List<String> = if (available) pool.toList() else emptyList()
+
+    suspend fun preview(form: ArtistLabForm): LabApproval = with(form) {
+        require(available && !_busy.value && !_catalogImporting.value) { "抽卡实验室未开启或正忙" }
+        val basePrompt = prompt
+        val artistCount = artists
+        val revision = catalogRevision
+        val fixedSeed = seed.toLongOrNull()?.takeIf { it in 0..GenerationParams.MAX_SEED }
+            ?: throw IllegalArgumentException("Seed 请填写 0～4294967295 的整数")
+        val drawCount = count.toIntOrNull()?.takeIf { it in 1..10_000 }
+            ?: throw IllegalArgumentException("抽卡次数请填写 1～10000")
+        require(basePrompt.isNotBlank()) { "请填写固定的基础提示词" }
+        val effectiveLocked = lockedArtists
+            .map { it.trim() }
+            .filter { it.startsWith("artist: ") }
+            .distinct()
+            .take(minOf(ArtistLabConfig.MAX_LOCKED_ARTISTS, artistCount))
+        val remainingPool = if (effectiveLocked.isEmpty()) pool else pool.filterNot { it in effectiveLocked.toSet() }
+        val remainingSlots = artistCount - effectiveLocked.size
+        require(remainingPool.size >= remainingSlots) {
+            "当前可用 ${remainingPool.size} 位画师，请减少每张画师数量或重新启用画师"
+        }
+        require(!Regex("artist\\s*:", RegexOption.IGNORE_CASE).containsMatchIn(negative)) { "负面提示词中也请移除 artist:，保持画师对比一致" }
+        val current = generate.state.value.params
+        require(!current.isMediumEffort || characters.none { it.negativePrompt.isNotBlank() }) { "角色排除词需要 High 档位" }
+        val raw = repository.freezePromptTemplates(current.copy(prompt = basePrompt.trim(), negativePrompt = negative.trim(),
+            baseSeed = fixedSeed, seedMode = SeedMode.FIXED, sampleCount = 1, characters = characters.filterNot { it.isBlank }, useCharacterCoordinates = useCoordinates))
+        val profile = ModelCatalog.profileOf(raw.model)
+        require(raw.characters.size <= CharacterPrompt.limitFor(raw.model)) { "当前模型的角色数量超限" }
+        require(raw.characters.all { it.prompt.isNotBlank() }) { "请填写每个角色的正向提示词" }
+        val base = raw.copy(characters = profile.normalize(raw).characters)
+        ArtistLabPlanner.params(base, ArtistMix(emptyList()))
+        require(ModelCatalog.profileOf(base.model).normalize(base) == base) { "首页参数需要调整，请检查尺寸、采样器与步数" }
+        val config = ArtistLabConfig(
+            paramsJson = GenerationDraftCodec.encode(GenerationDraft(base, base.prompt, base.negativePrompt)),
+            artistCount = artistCount,
+            minTicks = minTicks,
+            maxTicks = maxTicks,
+            drawCount = drawCount,
+            catalogHash = hash,
+            templatesResolved = true,
+            lockedArtists = effectiveLocked,
+            tieredWeights = tieredWeights,
+        )
+        val account = generate.artistLabAccount() ?: throw IllegalArgumentException("请先在设置中连接 NovelAI 账号")
+        val quote = generate.quoteForArtistLab(base)
+        require(revision == catalogRevision && available && !_catalogImporting.value) { "画师库已改变，请重新确认" }
+        LabApproval(config, base, quote, account, drawCount, artistPool = pool.toList(), revision = revision)
     }
 
     fun prepareResume() {
@@ -348,13 +367,20 @@ class ArtistLabViewModel(
 
     fun confirm() {
         val approved = _approval.value ?: return
-        if (_busy.value || _catalogImporting.value || !enabled.value) return
         _approval.value = null
+        startApproved(approved)
+    }
+
+    internal fun startApproved(approved: LabApproval): Boolean {
+        if (_busy.value || _catalogImporting.value || !available) return false
+        if (approved.revision != null && approved.revision != catalogRevision) {
+            _message.value = "画师库已改变，请重新确认"; return false
+        }
         if (generate.artistLabAccount() != approved.account ||
             generate.quoteForArtistLab(approved.params).approvalKey() != approved.quote.approvalKey()) {
-            _message.value = "账号或费用已改变，请重新确认"; return
+            _message.value = "账号或费用已改变，请重新确认"; return false
         }
-        if (!generate.reserveArtistLab()) { _message.value = "另一个图片任务正在执行，请等待完成"; return }
+        if (!generate.reserveArtistLab()) { _message.value = "另一个图片任务正在执行，请等待完成"; return false }
         _busy.value = true; _pause.value = false
         _progress.value = ArtistLabProgress(0, approved.remaining)
         viewModelScope.launch {
@@ -415,6 +441,7 @@ class ArtistLabViewModel(
                 background.stop()
             }
         }
+        return true
     }
 
     fun favorite(card: LabCard) { viewModelScope.launch { runCatching { store.favorite(card.draw, card.mix.prompt, !card.favorite) }

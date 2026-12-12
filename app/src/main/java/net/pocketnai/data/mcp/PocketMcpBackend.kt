@@ -9,6 +9,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import net.pocketnai.di.AppContainer
 import net.pocketnai.domain.chat.ChatFailure
+import net.pocketnai.domain.chat.ImageChatTools
+import net.pocketnai.domain.chat.ToolCall
 import net.pocketnai.domain.mcp.McpNovelAiParams
 import net.pocketnai.domain.model.*
 import net.pocketnai.domain.openai.*
@@ -23,8 +25,11 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
         override val provider: String, override val prompt: String, override val negative: String,
         override val description: String, override val quote: String,
         override val characterDetails: String,
+        val references: List<ReferenceImage>, val sources: Map<String, String>,
         val nai: GenerationParams? = null, val openai: OpenAiImageParams? = null, val account: String,
-    ) : McpImagePlan
+    ) : McpImagePlan {
+        override val galleryRefs = sources.keys.filter { it.startsWith("gallery_") }.toSet()
+    }
     override suspend fun capabilities() = buildJsonObject {
         put("providers", buildJsonArray {
             add(buildJsonObject {
@@ -42,17 +47,25 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
                 put("sizes", JsonArray(OpenAiImageParams.SIZE_PRESETS.filter { it != "auto" }.map(::JsonPrimitive)))
                 put("qualities", JsonArray(OpenAiImageParams.QUALITIES.map(::JsonPrimitive))) })
         })
-        put("mode", "single text-to-image; current draft references are never attached")
+        put("mode", "submit_image_task or submit_image_batch (2–12, always confirm). Current draft references are never attached.")
+        put("references", "Use ref_id from available_images (user-selected gallery images, in selection order) or get_image_result. NovelAI: img2img_ref and up to 6 precise_refs (V5 strength 0–5, V4.5 0–1) OR up to 4 vibe_refs (V4.5). OpenAI: up to 16 reference_refs.")
         put("workflow", "submit_image_task once -> get_image_task -> get_image_result; confirmation in PocketNAI unless explicitly allowed for this connection")
         put("result", "MCP image plus image_url and markdown for a large picture in the final reply. Copy the returned markdown exactly. Preview up to 1536px; full original remains in PocketNAI gallery.")
     }
     private fun secrets() = listOfNotNull(container.credentialStore.load()?.token, container.openAiImageSettings.apiKey()).filter { it.isNotBlank() }
     private fun rejectSecrets(text: String) { if (secrets().any { text.contains(it) }) throw McpToolFailure("生成内容不能包含账户凭据") }
-    override suspend fun prepare(arguments: JsonObject): McpImagePlan = withContext(Dispatchers.Main.immediate) {
+    private suspend fun referencePath(imageId: String): String {
+        val detail = container.generationRepository.loadDetail(imageId) ?: throw McpToolFailure("参考图已被删除")
+        if (container.settingsStore.sfwMode.value && SfwPolicy.isSensitive(detail.generation))
+            throw McpToolFailure("当前 SFW 模式下无法引用该图片")
+        return detail.image.privateFilePath
+    }
+    override suspend fun prepare(arguments: JsonObject, sourceIds: Map<String, String>): McpImagePlan = withContext(Dispatchers.Main.immediate) {
         fun string(name: String): String? = arguments[name]?.let {
             (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: throw McpToolFailure("参数类型不正确")
         }
         rejectSecrets(arguments.toString())
+        val available = sourceIds.mapValues { referencePath(it.value) }
         val provider = string("provider")
         val prompt = string("prompt")?.trim()?.takeIf { it.isNotBlank() } ?: throw McpToolFailure("图片描述不能为空")
         if (SfwPolicy.blocks(container.settingsStore.sfwMode.value, prompt)) throw McpToolFailure(SfwPolicy.BLOCK_MESSAGE)
@@ -60,19 +73,26 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
             if (arguments.keys.any { it in setOf("size", "quality") }) throw McpToolFailure("NovelAI 请使用 width、height，质量沿用当前生图设置")
             val account = container.generateViewModel.artistLabAccount() ?: throw McpToolFailure("请先连接 NovelAI 账户")
             val base = container.generateViewModel.state.value.params
-            val parsed = try { McpNovelAiParams.parse(arguments, base) }
+            val parsed = try { McpNovelAiParams.parseWithReferences(arguments, base, available) }
                 catch (e: ChatFailure) { throw McpToolFailure(e.message ?: "NovelAI 参数不合法") }
-            val params = ModelCatalog.profileOf(parsed.model).normalize(net.pocketnai.domain.prompt.PromptTemplates.resolve(
-                parsed, container.promptFavoriteRepository.snapshot(), kotlin.random.Random.Default))
-            if (params.isMediumEffort && params.characters.any { it.negativePrompt.isNotBlank() })
-                throw McpToolFailure("V5 Medium 不支持角色排除词，请在 PocketNAI 生图面板切换 High 后提交")
+            val params = ModelCatalog.profileOf(parsed.params.model).normalize(net.pocketnai.domain.prompt.PromptTemplates.resolve(
+                parsed.params, container.promptFavoriteRepository.snapshot(), kotlin.random.Random.Default))
+            if (parsed.params.isMediumEffort && parsed.params.characters.any { it.negativePrompt.isNotBlank() })
+                throw McpToolFailure("V5 Medium 不支持角色排除词，请切换 High")
             rejectSecrets(naiTexts(params))
             if (SfwPolicy.blocks(container.settingsStore.sfwMode.value, params)) throw McpToolFailure(SfwPolicy.BLOCK_MESSAGE)
-            val quote = container.generateViewModel.quoteForChat(params).label
+            val references = container.prepareImageReferences(parsed.references, params.model)
+            val quote = container.generateViewModel.quoteForChat(params, references).label
+            val referenceLabel = references.joinToString("、") { ref ->
+                "${ref.directorKind?.apiValue ?: ref.role.name} ×${ref.strength}" +
+                    (ref.secondaryStrength?.let { " 保真 $it" } ?: "") +
+                    (ref.informationExtracted?.let { " 信息 $it" } ?: "")
+            }
             Plan(provider, params.prompt, params.negativePrompt,
                 "${params.model.displayName} · ${params.size.width} × ${params.size.height} · ${params.steps} 步 · Guidance ${params.guidance} · Seed ${if (params.seedMode == SeedMode.FIXED) params.baseSeed.toString() else "随机"}" +
+                    (if (referenceLabel.isBlank()) "" else " · 参考：$referenceLabel") +
                     if (params.characters.isEmpty()) "" else " · ${params.characters.size} 个独立角色 · ${if (params.useCharacterCoordinates) "手动站位" else "AI 布局"}",
-                quote, McpNovelAiParams.characterDetails(params), nai = params, account = account)
+                quote, McpNovelAiParams.characterDetails(params), references, sourceIds, nai = params, account = account)
         } else if (provider == "openai") {
             if (arguments.keys.any { it in setOf("negative_prompt", "width", "height", "seed", "characters", "use_coords") })
                 throw McpToolFailure("OpenAI 请使用 size 和 quality；独立角色、排除词和 Seed 仅适用于 NovelAI")
@@ -81,9 +101,12 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
             val params = base.copy(prompt = prompt, model = string("model") ?: base.model,
                 size = string("size") ?: base.size.takeIf { it != "auto" } ?: "1024x1024",
                 quality = string("quality") ?: base.quality, count = 1, outputFormat = "png")
-            params.validate()?.let { throw McpToolFailure(it) }
-            Plan(provider, prompt, "", "${params.modelLabel} · ${params.size} · ${params.quality} · PNG · 1 张",
-                openAiQuote(), "", openai = params, account = McpJobStore.digest(key))
+            val payload = JsonObject(arguments - "request_id" - "provider" - "size")
+            val parsed = ImageChatTools.parseOpenAiWithReferences(ToolCall("mcp", "generate_image", payload.toString()), params, available)
+            val references = container.prepareImageReferences(parsed.references, null)
+            params.validate(references.size)?.let { throw McpToolFailure(it) }
+            Plan(provider, prompt, "", "${params.modelLabel} · ${params.size} · ${params.quality} · PNG · 1 张 · 参考 ${references.size} 张",
+                openAiQuote(), "", references, sourceIds, openai = params, account = McpJobStore.digest(key))
         } else throw McpToolFailure("请选择 novelai 或 openai")
     }
     private fun openAiQuote() = "OpenAI 按实际用量计费（USD），生成前金额无法确定"
@@ -91,12 +114,13 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
         params.characters.flatMap { listOf(it.prompt, it.negativePrompt) }).joinToString("\n")
     override suspend fun quote(plan: McpImagePlan): String = withContext(Dispatchers.Main.immediate) {
         val p = plan as Plan
+        p.sources.values.forEach { referencePath(it) }
         rejectSecrets(p.nai?.let(::naiTexts) ?: p.prompt)
         if (p.nai?.let { SfwPolicy.blocks(container.settingsStore.sfwMode.value, it) }
                 ?: SfwPolicy.blocks(container.settingsStore.sfwMode.value, p.prompt)) throw McpToolFailure(SfwPolicy.BLOCK_MESSAGE)
         if (p.nai != null) {
             if (container.generateViewModel.artistLabAccount() != p.account) throw McpToolFailure("账户已改变，请重新提交新任务")
-            container.generateViewModel.quoteForChat(p.nai).label
+            container.generateViewModel.quoteForChat(p.nai, p.references).label
         } else {
             val key = container.openAiImageSettings.apiKey() ?: throw McpToolFailure("生图密钥已移除")
             if (McpJobStore.digest(key) != p.account) throw McpToolFailure("生图密钥已改变，请重新提交新任务")
@@ -107,13 +131,14 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
         beforeSend: suspend () -> Unit, onImage: suspend (String) -> Unit) = withContext(Dispatchers.Main.immediate) {
         val p = plan as Plan
         if (p.nai != null) {
-            container.generateViewModel.generateForMcp(p.nai, p.account, protection, beforeSend) { onImage(it.imageId) }
+            container.generateViewModel.generateForMcp(p.nai, p.account, protection, beforeSend, p.references) { onImage(it.imageId) }
         } else {
             if (!container.generateViewModel.reserveExternalGeneration()) throw McpToolFailure("另一项图片任务正在执行，请等待完成")
             try {
                 container.awaitStartup()
                 beforeSend()
-                container.openAiImageRepository.generate(OpenAiImageDraft(p.openai!!), beforeSend = {
+                container.openAiImageRepository.generate(OpenAiImageDraft(p.openai!!, p.references), beforeSend = {
+                    beforeSend()
                     protection.ensureRunning()
                     if (McpJobStore.digest(container.openAiImageSettings.apiKey().orEmpty()) != p.account) throw McpToolFailure("生图密钥已改变")
                 }).collect { event -> when (event) {

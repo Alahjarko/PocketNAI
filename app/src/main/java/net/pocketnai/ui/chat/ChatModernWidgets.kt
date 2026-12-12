@@ -222,6 +222,9 @@ internal fun describeToolStep(
             val label = entry.notice ?: "已加载创作技能 ${id.ifBlank { "" }}".trim()
             ToolStepDescriptor(name, label, Icons.Outlined.Extension, connectTop, connectBottom)
         }
+        "list_lab_artists", "propose_artist_lab" -> ToolStepDescriptor(
+            name, entry.notice ?: "抽卡实验室", Icons.Outlined.Extension, connectTop, connectBottom,
+        )
         "propose_skill" -> ToolStepDescriptor(
             name,
             entry.notice ?: "已生成创作技能建议",

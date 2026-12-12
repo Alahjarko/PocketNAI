@@ -712,6 +712,23 @@ class ChatProtocolTest {
 
         // V5 accepts precise_ref (including costume) while rejecting vibe_ref; V4.5 rejects costume & precise+vibe together
         val naiV5Base = GenerationParams.defaultsFor(ModelCatalog.profileOf(ImageModel.V5_FULL))
+        fun references(json: String, base: GenerationParams = naiV5Base) = ImageChatTools.parseWithReferences(
+            ToolCall("refs", "generate_image", """{"prompt":"sky","negative_prompt":"",$json}"""), base, availMap
+        ).references
+        val multiple = references(""""precise_refs":[{"ref_id":"ref_2","kind":"costume","strength":4.25},{"ref_id":"ref_1","kind":"style","strength":0.25}]""")
+        assertThat(multiple.map { it.relativePath }).containsExactly("generations/g1.png", "chat-attachments/a1.jpg").inOrder()
+        assertThat(multiple.map { it.strength }).containsExactly(4.25, 0.25).inOrder()
+        val vibes = references(""""vibe_refs":[{"ref_id":"ref_1","strength":0.1},{"ref_id":"ref_2","information_extracted":0.4}]""", naiV45Base)
+        assertThat(vibes.last().information).isEqualTo(0.4)
+        val manyRefs = List(7) { """{"ref_id":"ref_1"}""" }.joinToString(",")
+        for (invalid in listOf(
+            """"precise_refs":[$manyRefs]""",
+            """"precise_refs":[{"ref_id":"ref_2","strength":5.01}]""",
+            """"precise_refs":[{"ref_id":"ref_2","fidelity":0.8}]""",
+            """"precise_refs":[{"ref_id":"ref_2"}],"vibe_ref":"ref_1"""",
+            """"precise_ref":"ref_2","precise_refs":[]""",
+            """"img2img_ref":"file:///private"""",
+        )) assertThat(runCatching { references(invalid) }.exceptionOrNull()).isInstanceOf(ChatFailure::class.java)
         val parsedV5Outfit = ImageChatTools.parseWithReferences(
             ToolCall("r2", "generate_image", """{"prompt":"1girl","negative_prompt":"","precise_ref":"ref_1","precise_kind":"costume"}"""),
             naiV5Base,

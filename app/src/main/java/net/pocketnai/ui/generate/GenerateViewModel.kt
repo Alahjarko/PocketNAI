@@ -1992,9 +1992,10 @@ class GenerateViewModel(
         account: String?,
         protection: net.pocketnai.domain.task.BackgroundTasks.Task,
         beforeSend: suspend () -> Unit,
+        references: List<ReferenceImage> = emptyList(),
         onImage: suspend (net.pocketnai.domain.chat.ChatImage) -> Unit,
     ) = generateIsolated(params, onImage, "本机助手生成", expectedAccountFingerprint = account,
-        templatesResolved = true, verifySend = beforeSend, externalProtection = protection)
+        templatesResolved = true, verifySend = beforeSend, externalProtection = protection, references = references)
 
     private suspend fun generateIsolated(
         params: GenerationParams,

@@ -163,9 +163,9 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         )
     }
     val timelineMeta = remember(entries) { computeTimelineMetadata(entries) }
-    val anchorSpacerVisible = anchorTurnRequested && state.busy && state.pending == null && entries.size >= 3
-    LaunchedEffect(state.busy, state.pending) {
-        if (!state.busy || state.pending != null) anchorTurnRequested = false
+    val anchorSpacerVisible = anchorTurnRequested && state.busy && state.pending == null && state.pendingLab == null && entries.size >= 3
+    LaunchedEffect(state.busy, state.pending, state.pendingLab) {
+        if (!state.busy || state.pending != null || state.pendingLab != null) anchorTurnRequested = false
     }
     val lastUserEntryId = entries.lastOrNull { it.role == "user" }?.id
     LaunchedEffect(lastUserEntryId, anchorSpacerVisible) {
@@ -548,7 +548,21 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                 { viewModel.confirmImage(pending.callId, false) }, { title, text -> reading = title to text },
                                 resolveImage = resolveImage)
                         } }
-                        if (state.busy && state.pending == null) item(key = "activity", contentType = "activity") { ChatReplyIndicator(state.phase) }
+                        state.pendingLab?.let { pending -> item(key = pending.id) {
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("抽卡实验室", style = MaterialTheme.typography.titleMedium)
+                                    net.pocketnai.ui.artistlab.LabApprovalDetails(pending.approval)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        TextButton(onClick = { viewModel.confirmLab(pending.id, false) }) { Text("取消") }
+                                        Button(onClick = { viewModel.confirmLab(pending.id, true) }) {
+                                            Text("确认抽卡 ${pending.approval.remaining} 次")
+                                        }
+                                    }
+                                }
+                            }
+                        } }
+                        if (state.busy && state.pending == null && state.pendingLab == null) item(key = "activity", contentType = "activity") { ChatReplyIndicator(state.phase) }
                         if (state.stoppingImages) item(key = "stopping") { Text("将在当前图片完成后停止，剩余图片不会发送", style = MaterialTheme.typography.bodySmall) }
                         state.error?.let { error -> item(key = "error-banner") {
                             Row(verticalAlignment = Alignment.CenterVertically) {

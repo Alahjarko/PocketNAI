@@ -64,42 +64,62 @@ class McpProtocol(private val tools: McpTools) {
             })
             put("annotations", buildJsonObject { put("readOnlyHint", readOnly); put("idempotentHint", true); put("openWorldHint", !readOnly) })
         }
-        val schema = buildJsonArray {
-            add(tool("get_image_capabilities", "Read supported image providers, models and task workflow. No keys or draft prompts.", emptyList(), buildJsonObject {}))
-            add(tool("submit_image_task", "Submit ONE text-to-image task. May incur fees. NovelAI supports independent characters with per-character positive/negative prompts and x/y positions; use characters, not a guessed pipe separator. Use a unique request_id for each deliberate user request; reuse the SAME request_id on retries. Returns immediately; the user may need to confirm in PocketNAI. Does not attach existing reference images.", listOf("request_id", "provider", "prompt"), buildJsonObject {
-                put("request_id", field("string", "Unique stable request identifier, 8–128 ASCII letters/digits/underscore/hyphen. Reuse only for retries of the same task."))
-                put("provider", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("novelai", "openai").map(::JsonPrimitive))) })
-                put("prompt", field("string", "Complete image description / positive prompt."))
-                put("negative_prompt", field("string", "NovelAI negative prompt; omit for OpenAI."))
-                put("model", field("string", "A model ID returned by get_image_capabilities."))
-                put("width", field("integer", "NovelAI canvas width; multiples of 64."))
-                put("height", field("integer", "NovelAI canvas height; multiples of 64."))
-                put("seed", field("integer", "Optional NovelAI fixed seed."))
-                put("use_coords", field("boolean", "NovelAI only: false lets AI arrange roles; true uses x/y. Defaults to true when any role supplies x/y, otherwise false."))
-                put("characters", buildJsonObject {
-                    put("type", "array"); put("maxItems", net.pocketnai.domain.model.CharacterPrompt.MAX_COUNT)
-                    put("description", "NovelAI only: ordered independent characters, V4.5 max 6, V5 max 32. Omit or [] to use none. Each role has its own positive/negative tags and normalized center. Prompt weights use NovelAI syntax within prompt, e.g. 1.2::blue hair::.")
-                    put("items", buildJsonObject {
-                        put("type", "object"); put("additionalProperties", false)
-                        put("required", buildJsonArray { add("prompt") })
-                        put("properties", buildJsonObject {
-                            put("prompt", field("string", "This character's positive tags, appearance, pose and emphasis weights. Required, nonblank, at most 8000 characters."))
-                            put("negative_prompt", field("string", "Only this character's negative tags; default empty, at most 8000 characters."))
-                            for (axis in listOf("x", "y")) put(axis, buildJsonObject {
-                                put("type", "number"); put("minimum", 0); put("maximum", 1)
-                                put("description", "Normalized center $axis, default 0.5. x: left=0, right=1; y: top=0, bottom=1. V4.5 snaps to its 5x5 grid; V5 keeps free coordinates.")
-                            })
+        val imageFields = buildJsonObject {
+            put("request_id", field("string", "Unique stable request identifier, 8–128 ASCII letters/digits/underscore/hyphen. Reuse only for retries of the same task."))
+            put("provider", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("novelai", "openai").map(::JsonPrimitive))) })
+            put("prompt", field("string", "Complete image description / positive prompt."))
+            put("negative_prompt", field("string", "NovelAI negative prompt; omit for OpenAI."))
+            put("model", field("string", "A model ID returned by get_image_capabilities."))
+            put("width", field("integer", "NovelAI canvas width; multiples of 64."))
+            put("height", field("integer", "NovelAI canvas height; multiples of 64."))
+            put("seed", field("integer", "Optional NovelAI fixed seed."))
+            put("use_coords", field("boolean", "NovelAI only: false lets AI arrange roles; true uses x/y. Defaults to true when any role supplies x/y, otherwise false."))
+            put("characters", buildJsonObject {
+                put("type", "array"); put("maxItems", net.pocketnai.domain.model.CharacterPrompt.MAX_COUNT)
+                put("description", "NovelAI only: ordered independent characters, V4.5 max 6, V5 max 32. Omit or [] to use none. Each role has its own positive/negative tags and normalized center. Prompt weights use NovelAI syntax within prompt, e.g. 1.2::blue hair::.")
+                put("items", buildJsonObject {
+                    put("type", "object"); put("additionalProperties", false)
+                    put("required", buildJsonArray { add("prompt") })
+                    put("properties", buildJsonObject {
+                        put("prompt", field("string", "This character's positive tags, appearance, pose and emphasis weights. Required, nonblank, at most 8000 characters."))
+                        put("negative_prompt", field("string", "Only this character's negative tags; default empty, at most 8000 characters."))
+                        for (axis in listOf("x", "y")) put(axis, buildJsonObject {
+                            put("type", "number"); put("minimum", 0); put("maximum", 1)
+                            put("description", "Normalized center $axis, default 0.5. x: left=0, right=1; y: top=0, bottom=1. V4.5 snaps to its 5x5 grid; V5 keeps free coordinates.")
                         })
                     })
                 })
-                put("size", field("string", "OpenAI size: 1024x1024, 1536x1024 or 1024x1536."))
-                put("quality", field("string", "OpenAI quality: low, medium, high or auto."))
+            })
+            put("size", field("string", "OpenAI size: 1024x1024, 1536x1024 or 1024x1536."))
+            put("quality", field("string", "OpenAI quality: low, medium, high or auto."))
+            net.pocketnai.domain.chat.ImageChatTools.referenceFields.forEach { (key, value) -> put(key, value) }
+            put("precise_ref", field("string", "Legacy single NovelAI reference ID. For multiple use precise_refs."))
+            put("precise_kind", field("string", "Kind for legacy precise_ref."))
+            put("vibe_ref", field("string", "Legacy V4.5 Vibe reference ID."))
+            put("reference_refs", buildJsonObject {
+                put("type", "array"); put("items", field("string", "OpenAI image reference ID")); put("maxItems", 16)
+            })
+        }
+        val schema = buildJsonArray {
+            add(tool("get_image_capabilities", "Read supported providers, models, references and task workflow. No keys or draft prompts.", emptyList(), buildJsonObject {}))
+            add(tool("submit_image_task", "Submit ONE image. May incur fees. Use characters for independent roles. Use ref_id values from get_image_capabilities.available_images or get_image_result, never paths or URLs. NovelAI img2img_ref plus precise_refs or V4.5 vibe_refs; OpenAI reference_refs. Use a unique request_id and reuse it on retries. May require confirmation.", listOf("request_id", "provider", "prompt"), imageFields, false))
+            add(tool("submit_image_batch", "Plan 2–12 independent images for one provider. Always requires a confirmation card. No automatic retries. Poll the single job_id then get_image_result with image_index starting at 1.", listOf("request_id", "provider", "images"), buildJsonObject {
+                put("request_id", imageFields.getValue("request_id"))
+                put("provider", imageFields.getValue("provider"))
+                put("images", buildJsonObject {
+                    put("type", "array"); put("minItems", 2); put("maxItems", net.pocketnai.domain.chat.ImageChatTools.MAX_IMAGES)
+                    put("items", buildJsonObject {
+                        put("type", "object"); put("additionalProperties", false)
+                        put("properties", JsonObject(imageFields - "request_id" - "provider"))
+                        put("required", buildJsonArray { add("prompt") })
+                    })
+                })
             }, false))
             add(tool("get_image_task", "Query an existing task. Never submit again while awaiting confirmation or generation. Optional wait_seconds waits at most 20 seconds for a change.", listOf("job_id"), buildJsonObject {
                 put("job_id", field("string", "Task ID from submit_image_task.")); put("wait_seconds", field("integer", "Optional 0–20 seconds."))
             }))
-            add(tool("get_image_result", "Retrieve an existing task image as ImageContent plus image_url and ready-to-use markdown. IMPORTANT: copy markdown exactly into your final reply, outside code fences, for a large inline picture instead of only a tool thumbnail. URL loads locally while PocketNAI connection is on. Query again after reconnect; never regenerate for a display problem. Original stays in PocketNAI gallery.", listOf("job_id"), buildJsonObject { put("job_id", field("string", "Completed task ID.")) }))
-            add(tool("cancel_image_task", "Cancel a task that has not been sent. An already sent image request cannot be cancelled or retried.", listOf("job_id"), buildJsonObject { put("job_id", field("string", "Task ID.")) }, false))
+            add(tool("get_image_result", "Retrieve an existing task image as ImageContent plus image_url and ready-to-use markdown. IMPORTANT: copy markdown exactly into your final reply, outside code fences, for a large inline picture instead of only a tool thumbnail. URL loads locally while PocketNAI connection is on. Query again after reconnect; never regenerate for a display problem. Original stays in PocketNAI gallery.", listOf("job_id"), buildJsonObject { put("job_id", field("string", "Completed task ID.")); put("image_index", field("integer", "1-based output index. Defaults to 1.")) }))
+            add(tool("cancel_image_task", "Cancel a pending task or stop future batch items. Already sent images cannot be cancelled or retried.", listOf("job_id"), buildJsonObject { put("job_id", field("string", "Task ID.")) }, false))
         }
     }
 }

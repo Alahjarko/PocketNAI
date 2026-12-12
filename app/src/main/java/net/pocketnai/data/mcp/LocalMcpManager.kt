@@ -21,10 +21,11 @@ interface McpImagePlan {
     val description: String
     val quote: String
     val characterDetails: String
+    val galleryRefs: Set<String> get() = emptySet()
 }
 interface McpImageBackend {
     suspend fun capabilities(): JsonObject
-    suspend fun prepare(arguments: JsonObject): McpImagePlan
+    suspend fun prepare(arguments: JsonObject, sourceIds: Map<String, String>): McpImagePlan
     suspend fun quote(plan: McpImagePlan): String
     suspend fun generate(plan: McpImagePlan, protection: BackgroundTasks.Task,
         beforeSend: suspend () -> Unit, onImage: suspend (String) -> Unit)
@@ -43,6 +44,7 @@ class LocalMcpManager(
 ) : McpProtocol.McpTools {
     data class State(
         val running: Boolean = false, val starting: Boolean = false, val stopping: Boolean = false,
+        val references: Map<String, net.pocketnai.domain.model.GalleryItem> = emptyMap(),
         val directGeneration: Boolean = false, val jobs: List<McpImageJob> = emptyList(),
         val message: String? = null, val executing: Boolean = false,
     ) { val active get() = if (executing) 1 else 0
@@ -58,7 +60,9 @@ class LocalMcpManager(
     private var attached = false
     @Volatile private var serial = 0L
     @Volatile private var lastActivity = SystemClock.elapsedRealtime()
-    private val plans = mutableMapOf<String, McpImagePlan>()
+    private val plans = mutableMapOf<String, List<McpImagePlan>>()
+    @Volatile private var stoppingBatch: String? = null
+    private val preparing = Mutex()
     private val imageLinks = McpImageLinks()
     private val ready = scope.async {
         val recovered = withContext(Dispatchers.IO) { store.recover() }
@@ -98,11 +102,23 @@ class LocalMcpManager(
             _state.update { it.copy(starting = false, directGeneration = false, message = "本机服务启动失败，端口可能已被占用") }
         }
     }
+    fun shareReference(item: net.pocketnai.domain.model.GalleryItem) {
+        val refId = "gallery_" + java.util.UUID.randomUUID()
+        _state.update { current ->
+            if (!current.running || current.references.size >= 16 || current.references.values.any { it.imageId == item.imageId }) current
+            else current.copy(references = current.references + (refId to item))
+        }
+    }
+
+    fun removeReference(refId: String) {
+        _state.update { it.copy(references = it.references - refId) }
+    }
+
     fun stop() { scope.launch { stopListening() } }
     private fun operationFailed() { _state.update { it.copy(message = "本机操作未完成，请检查存储和任务状态；没有自动重试") } }
     private suspend fun stopListening() = mutex.withLock {
         serial++
-        _state.update { it.copy(running = false, starting = false, stopping = attached, directGeneration = false) }
+        _state.update { it.copy(running = false, starting = false, stopping = attached, directGeneration = false, references = emptyMap()) }
         imageLinks.clear()
         withContext(Dispatchers.IO) { server?.stop() }; server = null
         _state.value.jobs.filter { it.state == McpImageJob.PENDING }.forEach { job ->
@@ -126,15 +142,31 @@ class LocalMcpManager(
         if (!_state.value.running) return McpProtocol.failure("本机服务已关闭，请先在 PocketNAI 开启")
         return try {
             val allowed = when (name) {
-                "submit_image_task" -> setOf("request_id", "provider", "prompt", "negative_prompt", "model", "width", "height", "seed", "size", "quality", "characters", "use_coords")
+                "submit_image_task" -> McpProtocol.imageFields.keys
+                "submit_image_batch" -> setOf("request_id", "provider", "images")
                 "get_image_task" -> setOf("job_id", "wait_seconds")
-                "get_image_result", "cancel_image_task" -> setOf("job_id")
+                "get_image_result" -> setOf("job_id", "image_index")
+                "cancel_image_task" -> setOf("job_id")
                 else -> emptySet()
             }
             if (arguments.keys.any { it !in allowed }) throw McpToolFailure("工具参数包含不支持的字段")
             when (name) {
-                "get_image_capabilities" -> McpProtocol.text(backend.capabilities())
-                "submit_image_task" -> McpProtocol.text(submit(arguments).publicInfo())
+                "get_image_capabilities" -> McpProtocol.text(buildJsonObject {
+                    backend.capabilities().forEach { (key, value) -> put(key, value) }
+                    put("available_images", buildJsonArray {
+                        _state.value.references.entries.forEachIndexed { index, (ref, item) ->
+                            add(buildJsonObject {
+                                put("ref_id", ref); put("position", index + 1)
+                                put("width", item.width); put("height", item.height)
+                            })
+                        }
+                    })
+                })
+                "submit_image_task", "submit_image_batch" -> {
+                    val session = serial
+                    if ((name == "submit_image_batch") != ("images" in arguments)) throw McpToolFailure("批次必须提供 images")
+                    McpProtocol.text(preparing.withLock { submit(arguments, session) }.publicInfo())
+                }
                 "get_image_task" -> {
                     val id = jobId(arguments)
                     val seconds = arguments["wait_seconds"]?.let { (it as? JsonPrimitive)?.intOrNull?.takeIf { n -> n in 0..20 }
@@ -147,7 +179,11 @@ class LocalMcpManager(
                 }
                 "get_image_result" -> {
                     val job = read(jobId(arguments))
-                    val imageId = job.imageIds.firstOrNull() ?: throw McpToolFailure("还没有可取回的图片，请查询任务状态，不要重复提交")
+                    val index = arguments["image_index"]?.let {
+                        (it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.intOrNull?.takeIf { position -> position in 1..job.imageCount }
+                            ?: throw McpToolFailure("image_index 从 1 开始，不能超过任务张数")
+                    } ?: 1
+                    val imageId = job.imageIds.getOrNull(index - 1) ?: throw McpToolFailure("还没有可取回的图片，请查询任务状态，不要重复提交")
                     val session = serial
                     val image = backend.image(imageId)
                     mutex.withLock {
@@ -160,6 +196,7 @@ class LocalMcpManager(
                                     put("data", Base64.encodeToString(image.bytes, Base64.NO_WRAP))
                                 })
                                 add(buildJsonObject { put("type", "text"); put("text", buildJsonObject {
+                                    put("ref_id", "${job.id}:$index")
                                     put("image_url", url)
                                     put("markdown", "![生成的图片]($url)")
                                     put("display_instructions", "Copy markdown exactly into your final answer, outside code fences, to display the large image in the conversation. Do not only describe the image or refer to the small tool thumbnail. The URL is local to this phone; first loading requires PocketNAI's connection to remain on. If unavailable, query this same job again; never generate a replacement just to display it.")
@@ -174,6 +211,7 @@ class LocalMcpManager(
                 else -> McpProtocol.failure("未知工具")
             }
         } catch (e: McpToolFailure) { McpProtocol.failure(e.message ?: "任务未完成") }
+        catch (failure: net.pocketnai.domain.chat.ChatFailure) { McpProtocol.failure(failure.userMessage) }
         catch (_: Exception) { McpProtocol.failure("操作未完成，请核对任务状态；没有自动重试") }
     }
     private suspend fun sharedImage(path: String): McpImageData? {
@@ -183,7 +221,35 @@ class LocalMcpManager(
         val image = backend.image(id) // Rechecks existence and current SFW policy on every fresh fetch.
         return image.takeIf { _state.value.running && session == serial && imageLinks.resolve(path) == id }
     }
-    private suspend fun submit(args: JsonObject): McpImageJob {
+    private suspend fun resolveSources(args: JsonObject): Map<String, String> {
+        val ids = buildSet {
+            fun collectId(value: JsonElement) {
+                val id = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: throw McpToolFailure("请使用取图结果中的 ref_id")
+                add(id)
+            }
+            for (key in listOf("img2img_ref", "precise_ref", "vibe_ref")) args[key]?.let(::collectId)
+            for (key in listOf("precise_refs", "vibe_refs", "reference_refs")) {
+                val array = args[key] as? JsonArray ?: continue
+                if (array.size > 16) throw McpToolFailure("参考图数量超过限制")
+                array.forEach { row ->
+                    if (key == "reference_refs") collectId(row)
+                    else (row as? JsonObject)?.get("ref_id")?.let(::collectId)
+                }
+            }
+        }
+        return ids.associateWith { id ->
+            _state.value.references[id]?.let { return@associateWith it.imageId }
+            if (!Regex("[0-9a-f]{64}:([1-9]|1[0-2])").matches(id)) throw McpToolFailure("只接受已有 MCP 结果的 ref_id")
+            read(id.substringBefore(':')).imageIds.getOrNull(id.substringAfter(':').toInt() - 1)
+                ?: throw McpToolFailure("尚无该参考图")
+        }
+    }
+
+    private fun List<String>.numbered() = if (size == 1) single() else
+        mapIndexed { index, text -> "${index + 1}. $text" }.joinToString("\n")
+
+    private suspend fun submit(args: JsonObject, session: Long): McpImageJob {
         val requestId = (args["request_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?.takeIf { Regex("[A-Za-z0-9_-]{8,128}").matches(it) } ?: throw McpToolFailure("请提供唯一且可复用的 request_id")
         val id = McpJobStore.digest(requestId)
@@ -193,54 +259,87 @@ class LocalMcpManager(
         }
         mutex.withLock { previous()?.let { return it } }
         if (args.toString().contains(connectionToken())) throw McpToolFailure("生成参数不能包含连接令牌")
-        val plan = backend.prepare(args)
+        val rows = if ("images" !in args) listOf(args) else {
+            val items = args["images"] as? JsonArray ?: throw McpToolFailure("images 必须是数组")
+            if (items.size !in 2..net.pocketnai.domain.chat.ImageChatTools.MAX_IMAGES) throw McpToolFailure("每批 2–12 张")
+            val provider = args["provider"] ?: throw McpToolFailure("请选择生图服务")
+            items.map { value ->
+                val row = value as? JsonObject ?: throw McpToolFailure("批次每一项必须为对象")
+                if (row.keys.any { it !in McpProtocol.imageFields || it == "provider" || it == "request_id" })
+                    throw McpToolFailure("批次包含不支持的参数")
+                JsonObject(row + ("provider" to provider))
+            }
+        }
+        val items = rows.map { row ->
+            if (!_state.value.running || session != serial) throw McpToolFailure("连接已结束，未发送")
+            backend.prepare(row, resolveSources(row))
+        }
         val job = mutex.withLock {
             previous()?.let { return it }
-            if (!_state.value.running) throw McpToolFailure("连接已结束，未发送")
+            if (!_state.value.running || session != serial) throw McpToolFailure("连接已结束，未发送")
             if (_state.value.pending + _state.value.active >= 4) throw McpToolFailure("待处理任务较多，请先完成或取消已有任务")
-            McpImageJob(id, fingerprint, System.currentTimeMillis(), plan.provider, plan.prompt, plan.negative,
-                plan.description, plan.quote, characterDetails = plan.characterDetails).also { save(it); plans[id] = plan }
+            val single = items.singleOrNull()
+            val details = items.map { item ->
+                listOf(item.description, item.prompt, item.negative.takeIf { it.isNotBlank() }?.let { "排除词：$it" },
+                    item.characterDetails).filterNotNull().joinToString("\n")
+            }
+            McpImageJob(id, fingerprint, System.currentTimeMillis(), items.first().provider,
+                single?.prompt ?: details.numbered(), single?.negative.orEmpty(),
+                single?.description ?: "批量生成 · ${items.size} 张 · 逐张执行",
+                items.map { it.quote }.numbered(), characterDetails = single?.characterDetails.orEmpty(),
+                imageCount = items.size).also { save(it); plans[id] = items }
         }
-        if (_state.value.directGeneration) scope.launch { approveNow(id, true) }
+        if (items.size == 1 && _state.value.directGeneration) scope.launch { approveNow(id, true) }
         return job
     }
     private suspend fun approveNow(id: String, automatic: Boolean) {
         ready.await()
-        data class Approved(val plan: McpImagePlan, val quote: String)
+        data class Approved(val items: List<McpImagePlan>, val quotes: List<String>, val session: Long)
         val work = mutex.withLock {
             val job = read(id)
             if (job.state != McpImageJob.PENDING || !_state.value.running || !attached) return
-            if (automatic && !_state.value.directGeneration) return
+            if (automatic && (!_state.value.directGeneration || job.imageCount != 1)) return
             if (_state.value.active > 0) { _state.update { it.copy(message = "请等待正在生成的任务完成") }; return }
             val plan = plans[id] ?: return
             try {
-                val quote = backend.quote(plan)
+                if (plan.any { !_state.value.references.keys.containsAll(it.galleryRefs) })
+                    throw McpToolFailure("参考图已撤回")
+                val quotes = plan.map { backend.quote(it) }
+                val quote = quotes.numbered()
                 if (quote != job.quote && !automatic) { save(job.copy(quote = quote, message = "报价已变化，请核对后再次确认")); return }
                 save(job.copy(state = McpImageJob.RUNNING, quote = quote, message = "正在生成；已发送后不会重试"))
                 _state.update { it.copy(executing = true) }
-                Approved(plan, quote)
+                Approved(plan, quotes, serial)
             } catch (_: Exception) { save(job.copy(state = McpImageJob.FAILED, message = "参数、账号或费用校验未通过，未自动重试")); plans.remove(id); return }
         }
-        val executionSerial = serial
+        val executionSerial = work.session
         var changedQuote: String? = null
         val protection = object : BackgroundTasks.Task {
             override suspend fun awaitReady() { ensureRunning() }
-            override fun ensureRunning() { if (!attached || !_state.value.running || serial != executionSerial) throw McpToolFailure("连接已结束，未再发送请求") }
+            override fun ensureRunning() { if (stoppingBatch == id || !attached || !_state.value.running || serial != executionSerial) throw McpToolFailure("连接已结束，未再发送请求") }
             override fun waitingForUser(waiting: Boolean) = Unit
             override fun close() = Unit
         }
         try {
             withContext(NonCancellable) {
-                backend.generate(work.plan, protection, beforeSend = {
-                    val latestQuote = backend.quote(work.plan)
-                    if (!automatic && latestQuote != work.quote) {
-                        changedQuote = latestQuote
-                        throw McpToolFailure("报价已变化，未发送")
-                    }
+                for ((index, item) in work.items.withIndex()) {
+                    if (index > 0) delay(1000)
                     protection.ensureRunning()
-                }) { imageId -> mutex.withLock {
-                    val latest = read(id); save(latest.copy(imageIds = (latest.imageIds + imageId).distinct()))
-                } }
+                    backend.generate(item, protection, beforeSend = {
+                        val latestQuote = backend.quote(item)
+                        if (!_state.value.references.keys.containsAll(item.galleryRefs)) throw McpToolFailure("参考图已撤回")
+                        if (!automatic && latestQuote != work.quotes[index]) {
+                            changedQuote = latestQuote
+                            throw McpToolFailure("报价已变化，未发送")
+                        }
+                        protection.ensureRunning()
+                    }) { imageId -> mutex.withLock {
+                        val latest = read(id)
+                        check(latest.imageIds.size == index)
+                        save(latest.copy(imageIds = latest.imageIds + imageId, message = "已保存 ${index + 1}/${work.items.size} 张"))
+                    } }
+                    check(read(id).imageIds.size == index + 1)
+                }
                 mutex.withLock {
                     val latest = read(id)
                     if (latest.imageIds.isEmpty()) throw McpToolFailure("没有最终图片")
@@ -250,20 +349,27 @@ class LocalMcpManager(
         } catch (_: Exception) {
             mutex.withLock {
                 val latest = read(id)
-                save(if (changedQuote != null) latest.copy(state = McpImageJob.PENDING, quote = changedQuote!!,
+                save(if (changedQuote != null && work.items.size == 1 && latest.imageIds.isEmpty() && serial == executionSerial) latest.copy(state = McpImageJob.PENDING, quote = changedQuote!!,
                     message = "发送前报价已变化，图片请求未发送；请重新核对确认")
+                else if (stoppingBatch == id && latest.imageIds.isNotEmpty()) latest.copy(state = McpImageJob.CANCELLED, message = "已停止后续图片；已发送的请求请核对画廊与费用")
+                else if (changedQuote != null) latest.copy(state = McpImageJob.FAILED, message = "报价变化，已停止后续请求，已保存图片可取回")
                 else latest.copy(state = McpImageJob.UNCERTAIN, message = "任务未完成，请核对画廊与费用；没有重试"))
             }
         } finally {
+            stoppingBatch = null
             _state.update { it.copy(executing = false) }
             mutex.withLock { if (read(id).state != McpImageJob.PENDING) plans.remove(id) }
             if (_state.value.running && _state.value.directGeneration) {
-                _state.value.jobs.lastOrNull { it.state == McpImageJob.PENDING }?.let { scope.launch { approveNow(it.id, true) } }
+                _state.value.jobs.lastOrNull { it.state == McpImageJob.PENDING && it.imageCount == 1 }?.let { scope.launch { approveNow(it.id, true) } }
             }
         }
     }
     private suspend fun cancel(id: String): McpImageJob = mutex.withLock {
         val job = read(id)
+        if (job.state == McpImageJob.RUNNING && job.imageCount > 1) {
+            stoppingBatch = id
+            return job.copy(message = "正在停止后续图片，已发送的请求继续保存").also { save(it) }
+        }
         if (job.state == McpImageJob.RUNNING) throw McpToolFailure("请求可能已发送，不能取消；请等待并核对结果，不要重试")
         if (job.state != McpImageJob.PENDING) return job
         job.copy(state = McpImageJob.CANCELLED, message = "已取消，未发送").also { save(it); plans.remove(id) }
@@ -281,6 +387,7 @@ class LocalMcpManager(
     }
     private fun McpImageJob.publicInfo() = buildJsonObject {
         put("job_id", id); put("state", state); put("provider", provider); put("parameters", description)
+        put("image_count", imageCount); put("completed", imageIds.size)
         put("quote", quote); put("message", message); put("has_image", imageIds.isNotEmpty())
         if (characterDetails.isNotBlank()) put("character_details", characterDetails)
     }

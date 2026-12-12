@@ -8,7 +8,10 @@ import net.pocketnai.domain.model.GenerationParams
 
 /** External structured characters use the same generation path as the drawing assistant. */
 object McpNovelAiParams {
-    fun parse(arguments: JsonObject, base: GenerationParams): GenerationParams {
+    fun parse(arguments: JsonObject, base: GenerationParams): GenerationParams =
+        parseWithReferences(arguments, base, emptyMap()).params
+
+    fun parseWithReferences(arguments: JsonObject, base: GenerationParams, available: Map<String, String>): ImageChatTools.ParsedNovelAiItem {
         arguments["characters"]?.let { value ->
             val roles = value as? JsonArray ?: throw ChatFailure("characters 必须为数组")
             roles.forEach { value ->
@@ -31,11 +34,11 @@ object McpNovelAiParams {
                 throw ChatFailure("use_coords 必须为布尔值")
         }
         val payload = buildJsonObject {
-            arguments.filterKeys { it in setOf("prompt", "negative_prompt", "model", "width", "height", "seed", "characters", "use_coords") }
+            arguments.filterKeys { it !in setOf("provider", "request_id") }
                 .forEach { (k, v) -> put(k, v) }
             if ("negative_prompt" !in arguments) put("negative_prompt", base.negativePrompt)
         }
-        return ImageChatTools.parse(ToolCall("mcp", "generate_image", payload.toString()), base)
+        return ImageChatTools.parseWithReferences(ToolCall("mcp", "generate_image", payload.toString()), base, available)
     }
 
     fun characterDetails(params: GenerationParams): String = if (params.characters.isEmpty()) "" else buildString {

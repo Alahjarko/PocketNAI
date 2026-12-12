@@ -91,6 +91,19 @@ class MetadataImportPlannerTest {
         val manual = "comic, says \"你好\", Text: 手写文字"
         assertThat(net.pocketnai.domain.prompt.NovelAiTextPrompt.removeAutomatic(manual, emptyList(), false)).isEqualTo(manual)
         assertThat(plan.effort).isEqualTo(net.pocketnai.domain.model.NovelAiEffort.HIGH)
+        val reference = """{"model_name":"NovelAI Diffusion V5","model_hash":"81E2A1BD","director_reference_strengths":[1.0],"steps":28,"prompt":"sky"}"""
+        for (source in listOf("NovelAI Diffusion V5 81E2A1BD", "")) {
+            val restored = MetadataImportPlanner.plan(metadata(reference, source = source), currentParams(), MetadataImportSelection())
+            assertThat(restored.model).isEqualTo(ImageModel.V5_FULL)
+            assertThat(restored.effort).isEqualTo(net.pocketnai.domain.model.NovelAiEffort.HIGH)
+        }
+        for (hash in listOf("AD5A716B", "DB276663")) {
+            assertThat(metadata(reference, source = "NovelAI Diffusion V5 $hash").settings.model).isEqualTo(ImageModel.V5_CURATED)
+        }
+        val unknown = metadata(reference, source = "NovelAI Diffusion V5 ABCD1234")
+        val unchanged = MetadataImportPlanner.plan(unknown, currentParams(ImageModel.V5_FULL), MetadataImportSelection())
+        assertThat(unchanged.model).isNull()
+        assertThat(unchanged.notes.any { it is MetadataImportNote.ModelUnsupported }).isTrue()
         listOf("93F4BD30", "70AB5786").forEach { hash ->
             val imported = metadata(comment, source = "NovelAI Diffusion V5 $hash")
             val mediumPlan = MetadataImportPlanner.plan(imported, currentParams(), MetadataImportSelection())

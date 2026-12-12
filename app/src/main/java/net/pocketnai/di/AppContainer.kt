@@ -87,74 +87,7 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                     override suspend fun prepareReferences(
                         specs: List<net.pocketnai.domain.chat.ChatReferenceSpec>,
                         model: net.pocketnai.domain.model.ImageModel?,
-                    ): List<net.pocketnai.domain.model.ReferenceImage> {
-                        if (specs.isEmpty()) return emptyList()
-                        val profile = model?.let(net.pocketnai.domain.model.ModelCatalog::profileOf)
-                        val result = mutableListOf<net.pocketnai.domain.model.ReferenceImage>()
-                        var directorOrdinal = 0
-                        var vibeOrdinal = 0
-                        var openAiOrdinal = 0
-                        for (spec in specs) {
-                            if (!fileStore.resolve(spec.relativePath).isFile) {
-                                throw net.pocketnai.domain.chat.ChatFailure("参考图 ${spec.refId} 的本地文件不存在，可能已被删除")
-                            }
-                            val outcome = referenceImageProcessor.import(
-                                source = net.pocketnai.domain.image.ReferenceSource.LocalPath(spec.relativePath),
-                                transform = null,
-                            )
-                            val prepared = when (outcome) {
-                                is net.pocketnai.core.Outcome.Success -> outcome.value
-                                is net.pocketnai.core.Outcome.Failure ->
-                                    throw net.pocketnai.domain.chat.ChatFailure("无法读取参考图 ${spec.refId}")
-                            }
-                            val id = java.util.UUID.randomUUID().toString()
-                            val now = System.currentTimeMillis()
-                            if (model == null) {
-                                result += net.pocketnai.domain.model.ReferenceImage.img2imgSource(prepared, 1.0, id, now)
-                                    .copy(ordinal = openAiOrdinal++)
-                            } else {
-                                result += when (spec.role) {
-                                    net.pocketnai.domain.model.ReferenceRole.IMG2IMG ->
-                                        net.pocketnai.domain.model.ReferenceImage.img2imgSource(prepared, spec.strength ?: 0.7, id, now)
-                                    net.pocketnai.domain.model.ReferenceRole.DIRECTOR ->
-                                        net.pocketnai.domain.model.ReferenceImage(
-                                            id = id,
-                                            role = net.pocketnai.domain.model.ReferenceRole.DIRECTOR,
-                                            ordinal = directorOrdinal++,
-                                            relativePath = prepared.relativePath,
-                                            width = prepared.width,
-                                            height = prepared.height,
-                                            byteSize = prepared.byteSize,
-                                            sha256 = prepared.sha256,
-                                            sourceImageId = prepared.sourceImageId,
-                                            createdAt = now,
-                                            strength = profile?.defaultDirectorStrength ?: 0.6,
-                                            secondaryStrength = profile?.defaultDirectorFidelity ?: 1.0,
-                                            informationExtracted = profile?.defaultDirectorInfoExtracted ?: 1.0,
-                                            directorKind = spec.directorKind ?: net.pocketnai.domain.model.DirectorReferenceKind.DEFAULT,
-                                        )
-                                    net.pocketnai.domain.model.ReferenceRole.VIBE ->
-                                        net.pocketnai.domain.model.ReferenceImage(
-                                            id = id,
-                                            role = net.pocketnai.domain.model.ReferenceRole.VIBE,
-                                            ordinal = vibeOrdinal++,
-                                            relativePath = prepared.relativePath,
-                                            width = prepared.width,
-                                            height = prepared.height,
-                                            byteSize = prepared.byteSize,
-                                            sha256 = prepared.sha256,
-                                            sourceImageId = prepared.sourceImageId,
-                                            createdAt = now,
-                                            strength = 0.6,
-                                            informationExtracted = 1.0,
-                                        )
-                                    net.pocketnai.domain.model.ReferenceRole.INPAINT_MASK ->
-                                        throw net.pocketnai.domain.chat.ChatFailure("不支持在对话中直接使用蒙版参考")
-                                }
-                            }
-                        }
-                        return result
-                    }
+                    ): List<net.pocketnai.domain.model.ReferenceImage> = prepareImageReferences(specs, model)
                     override fun authorizationKey() = if (openAiImageSettings.provider.value == net.pocketnai.domain.openai.ImageProvider.OPEN_AI) {
                         "openai:${openAiImageSettings.hasKey.value}:${openAiImageSettings.apiKey()?.hashCode() ?: 0}:${openAiImageSettings.gifEnabled.value}"
                     } else generateViewModel.artistLabAccount()
@@ -236,7 +169,8 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                             generateViewModel.releaseExternalGeneration()
                         }
                     }
-                }, settingsStore.chatEnabled, chatAttachmentStore, backgroundTasks = backgroundTasks)
+                }, settingsStore.chatEnabled, chatAttachmentStore, backgroundTasks = backgroundTasks,
+                artistLab = artistLabViewModel)
     }
     private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val startupPreparation by lazy {
@@ -252,6 +186,78 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
     val openAiImageViewModel by lazy {
         net.pocketnai.ui.openai.OpenAiImageViewModel(openAiImageSettings, openAiImageRepository,
             referenceImageProcessor, generateViewModel, draftStore, awaitStartup = ::awaitStartup, backgroundTasks = backgroundTasks)
+    }
+
+    suspend fun prepareImageReferences(
+        specs: List<net.pocketnai.domain.chat.ChatReferenceSpec>,
+        model: net.pocketnai.domain.model.ImageModel?,
+    ): List<net.pocketnai.domain.model.ReferenceImage> {
+        if (specs.isEmpty()) return emptyList()
+        val profile = model?.let(net.pocketnai.domain.model.ModelCatalog::profileOf)
+        val result = mutableListOf<net.pocketnai.domain.model.ReferenceImage>()
+        var directorOrdinal = 0
+        var vibeOrdinal = 0
+        var openAiOrdinal = 0
+        for (spec in specs) {
+            if (!fileStore.resolve(spec.relativePath).isFile) {
+                throw net.pocketnai.domain.chat.ChatFailure("参考图 ${spec.refId} 的本地文件不存在，可能已被删除")
+            }
+            val outcome = referenceImageProcessor.import(
+                source = net.pocketnai.domain.image.ReferenceSource.LocalPath(spec.relativePath),
+                transform = null,
+            )
+            val prepared = when (outcome) {
+                is net.pocketnai.core.Outcome.Success -> outcome.value
+                is net.pocketnai.core.Outcome.Failure ->
+                    throw net.pocketnai.domain.chat.ChatFailure("无法读取参考图 ${spec.refId}")
+            }
+            val id = java.util.UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            if (model == null) {
+                result += net.pocketnai.domain.model.ReferenceImage.img2imgSource(prepared, 1.0, id, now)
+                    .copy(ordinal = openAiOrdinal++)
+            } else {
+                result += when (spec.role) {
+                    net.pocketnai.domain.model.ReferenceRole.IMG2IMG ->
+                        net.pocketnai.domain.model.ReferenceImage.img2imgSource(prepared, spec.strength ?: 0.7, id, now)
+                    net.pocketnai.domain.model.ReferenceRole.DIRECTOR ->
+                        net.pocketnai.domain.model.ReferenceImage(
+                            id = id,
+                            role = net.pocketnai.domain.model.ReferenceRole.DIRECTOR,
+                            ordinal = directorOrdinal++,
+                            relativePath = prepared.relativePath,
+                            width = prepared.width,
+                            height = prepared.height,
+                            byteSize = prepared.byteSize,
+                            sha256 = prepared.sha256,
+                            sourceImageId = prepared.sourceImageId,
+                            createdAt = now,
+                            strength = spec.strength ?: profile?.defaultDirectorStrength ?: 0.6,
+                            secondaryStrength = spec.fidelity ?: profile?.defaultDirectorFidelity ?: 1.0,
+                            informationExtracted = spec.information ?: profile?.defaultDirectorInfoExtracted ?: 1.0,
+                            directorKind = spec.directorKind ?: net.pocketnai.domain.model.DirectorReferenceKind.DEFAULT,
+                        )
+                    net.pocketnai.domain.model.ReferenceRole.VIBE ->
+                        net.pocketnai.domain.model.ReferenceImage(
+                            id = id,
+                            role = net.pocketnai.domain.model.ReferenceRole.VIBE,
+                            ordinal = vibeOrdinal++,
+                            relativePath = prepared.relativePath,
+                            width = prepared.width,
+                            height = prepared.height,
+                            byteSize = prepared.byteSize,
+                            sha256 = prepared.sha256,
+                            sourceImageId = prepared.sourceImageId,
+                            createdAt = now,
+                            strength = spec.strength ?: 0.6,
+                            informationExtracted = spec.information ?: 1.0,
+                        )
+                    net.pocketnai.domain.model.ReferenceRole.INPAINT_MASK ->
+                        throw net.pocketnai.domain.chat.ChatFailure("不支持在对话中直接使用蒙版参考")
+                }
+            }
+        }
+        return result
     }
 
     val artistLabStore by lazy { net.pocketnai.data.artistlab.ArtistLabStore(application, database) }

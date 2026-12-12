@@ -122,7 +122,7 @@
 - **字段白名单**，只取我们认识的：`prompt/uc/width/height/steps/scale/cfg_rescale/
   sampler/noise_schedule/seed`。不认识的值留空 + 逐项说明，**绝不反射进请求**。
 - 模型靠 `Source` 的哈希查表（`NovelAiModelHashes`，已用本机数据验证）——
-  `Source` 的可读名字分不出 Curated/Full。认不出的 `Source` 保持当前模型不变。
+  `Source` 的可读名字分不出 Curated/Full。2026-12-12 用用户原图和公开前端交叉确认：V5 Full High 新增 `81E2A1BD`，Curated 为 `AD5A716B` / `DB276663`。缺少 Source 时尝试 Comment 中的 model_name + model_hash；未知 V5 哈希保持当前模型并提示，不根据步数或有无参考猜测。
 - **尺寸不是内置预设时不改成"最接近的"**：尺寸一变，同 Seed 也复现不出原图。
 - **质量标签去重**：先验证并还原自动文字段，再只识别基础块的完整模型后缀（兼容旧App后缀），保留官方随机块、后续角色块和手写Text。不匹配就保留原文并设None。
 - 负向 `tag_hint_uc_preset` 有效且完整前缀匹配时恢复预设与用户自定义部分；未知负向文本完整保留并设None，不能再叠加默认Heavy。

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -39,6 +40,11 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
     val context = LocalContext.current
     var direct by rememberSaveable { mutableStateOf(false) }
     var reset by remember { mutableStateOf(false) }
+    var picking by remember(state.running) { mutableStateOf(false) }
+    if (picking && state.running) net.pocketnai.ui.generate.HistoryImagePickerDialog(
+        onPick = { picking = false }, onDismiss = { picking = false },
+        onPickItem = { item -> manager.shareReference(item); picking = false },
+    )
     var copied by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.running, state.starting) { if (!state.running && !state.starting) direct = false }
     LaunchedEffect(copied) { if (copied != null) { kotlinx.coroutines.delay(1600); copied = null } }
@@ -70,7 +76,7 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("本次连接直接生成", style = MaterialTheme.typography.bodyLarge)
-                                Text("开启后，已配对的助手可直接生图并产生费用", style = MaterialTheme.typography.bodySmall,
+                                Text("单张直接计费，批量仍需确认", style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(direct, { direct = it }, enabled = !state.stopping || state.active > 0,
@@ -108,6 +114,38 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                     }
                 }
             }
+            if (state.running) item(key = "reference-images") {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("本次参考图 · ${state.references.size}/16", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            TextButton(onClick = { picking = true }, enabled = state.references.size < 16) {
+                                Icon(Icons.Default.Add, null)
+                                Text("从画廊选")
+                            }
+                        }
+                        if (state.references.isNotEmpty()) {
+                            val container = net.pocketnai.ui.LocalAppContainer.current
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(state.references.entries.toList(), key = { it.key }) { (ref, item) ->
+                                    Surface(onClick = { manager.removeReference(ref) }, shape = MaterialTheme.shapes.medium) {
+                                        Box(Modifier.size(80.dp)) {
+                                            net.pocketnai.ui.safety.SfwAsyncImage(
+                                                container.fileStore.resolve(item.relativePath), null, Modifier.fillMaxSize(),
+                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop, sensitive = item.sensitivePrompt,
+                                            )
+                                            Surface(Modifier.align(Alignment.TopEnd), shape = MaterialTheme.shapes.small) {
+                                                Icon(Icons.Default.Close, "移除参考图", Modifier.padding(4.dp).size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Text("助手可按选择顺序引用，断开后清空。", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
             if (currentJobs.isNotEmpty()) item(key = "current-jobs-header") { SettingsSection("当前任务") }
             items(currentJobs, key = { it.id }) { job ->
                 SettingsCard {
@@ -117,8 +155,11 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                         Text(job.message, style = MaterialTheme.typography.bodySmall)
                         if (job.state == McpImageJob.PENDING) {
                             MotionButton(onClick = { manager.approve(job.id) }, enabled = state.running && state.active == 0,
-                                modifier = Modifier.fillMaxWidth().testTag("mcp-approve-${job.id}")) { Text("确认生成 1 张") }
+                                modifier = Modifier.fillMaxWidth().testTag("mcp-approve-${job.id}")) { Text("确认生成 ${job.imageCount} 张") }
                             TextButton(onClick = { manager.reject(job.id) }, modifier = Modifier.fillMaxWidth()) { Text("取消此任务") }
+                        }
+                        if (job.state == McpImageJob.RUNNING && job.imageCount > 1) {
+                            TextButton(onClick = { manager.reject(job.id) }) { Text("停止后续图片") }
                         }
                         var expanded by rememberSaveable(job.id) { mutableStateOf(false) }
                         TextButton(onClick = { expanded = !expanded }) {

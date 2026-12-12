@@ -44,6 +44,8 @@ data class ArtistLabForm(
     val maxTicks: Int,
     val lockedArtists: List<String> = emptyList(),
     val tieredWeights: Boolean = false,
+    val characters: List<net.pocketnai.domain.model.CharacterPrompt> = emptyList(),
+    val useCoordinates: Boolean = false,
 )
 
 @Serializable
@@ -124,7 +126,7 @@ object ArtistLabPlanner {
         require(!Regex("artist\\s*:", RegexOption.IGNORE_CASE).containsMatchIn(base.prompt)) {
             "基础提示词中请移除 artist: 标签，让每张只改变抽取的画师串"
         }
-        return base.copy(prompt = PromptComposition.append(mix.prompt, base.prompt), sampleCount = 1, characters = emptyList())
+        return base.copy(prompt = PromptComposition.append(mix.prompt, base.prompt), sampleCount = 1)
     }
 }
 
