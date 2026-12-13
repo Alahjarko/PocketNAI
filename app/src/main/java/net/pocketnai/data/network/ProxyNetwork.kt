@@ -70,7 +70,7 @@ class RotatingProxySelector(
         val settings = store.settings.value
         val endpoint = currentEndpoint() ?: return NO_PROXY
         if (BuildConfig.DEBUG) {
-            // 只记结构：模式与"是否走代理"，不记端点地址（AGENTS.md 日志纪律）。
+            // 省略代理端点地址。
             Log.d(TAG, "select mode=${settings.mode} proxied=true")
         }
 

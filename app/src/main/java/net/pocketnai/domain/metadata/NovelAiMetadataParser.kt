@@ -105,8 +105,7 @@ object NovelAiModelHashes {
  * ## 纪律
  * - 只认已核对的字段名，**不做模糊猜测**；
  * - 任何类型不符都当作缺失（`as? JsonPrimitive` + `xxxOrNull`），不抛异常；
- * - **不保留 `Comment` 原文**，也不把它写进日志（AGENTS.md 的安全约束：
- *   元数据里可能有用户不想外泄的内容，日志只允许记长度/哈希）。
+ * - 元数据可能包含私密内容，解析后不保存或记录 `Comment` 原文。
  */
 object NovelAiMetadataParser {
 

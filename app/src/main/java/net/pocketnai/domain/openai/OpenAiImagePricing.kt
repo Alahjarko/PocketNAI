@@ -41,7 +41,7 @@ object OpenAiImagePricing {
     const val REFERENCE_ALLOWANCE_USD = 0.05
     private val qualityGrid = mapOf("low" to 16, "medium" to 24, "high" to 48, "xhigh" to 64, "max" to 96)
 
-    /** Official 2.5/2.6 calculator, checked 2026-11-05; see docs/openai-image-26-2026-11-05.md. */
+    /** Official 2.5/2.6 calculator, checked 2026-11-05. */
     fun outputTokens(params: OpenAiImageParams): Long? {
         if (params.model !in OpenAiImageParams.MODELS || !OpenAiImageParams.validSize(params.size)) return null
         val grid = qualityGrid[params.quality] ?: return null
