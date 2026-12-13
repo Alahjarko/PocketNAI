@@ -33,10 +33,7 @@ import net.pocketnai.domain.model.GenerationSummary
  * 删除采用规划书 4.4 的两步语义：先标记删除（界面立刻消失、可撤销），
  * 撤销窗口结束后才真正清理文件与数据库记录。
  *
- * 筛选与收藏都在这里汇合：收藏来自另一张表（`favorite_images`），
- * 与画廊列表 `combine` 后再套一层纯函数过滤（[GallerySearch]）。
- * 三个来源任意一个变化都会重新产出列表，因此"收藏后立刻出现在'仅看收藏'里"
- * 不需要任何手工刷新。
+ * 普通翻页沿用游标，数据库失效后从头重新建立窗口。收藏状态单独合并。
  */
 class GalleryViewModel(
     private val repository: GenerationRepository,
@@ -48,15 +45,21 @@ class GalleryViewModel(
     /** 当前筛选条件。界面用它决定筛选控件的高亮状态与"无结果"的措辞。 */
     val filter: StateFlow<GalleryFilter> = _filter.asStateFlow()
     private val limit = MutableStateFlow(120)
-    internal fun observePage(filter: GalleryFilter, limit: Int) = combine(
-        repository.observeGalleryWindow(filter, limit),
+    internal fun observePage(filter: GalleryFilter, limit: Int) =
+        observePages(filter, kotlinx.coroutines.flow.flowOf(limit))
+
+    internal fun observePages(filter: GalleryFilter, limits: kotlinx.coroutines.flow.Flow<Int>) = combine(
+        repository.observeGalleryPages(filter, limits),
         favorites.observeFavoriteIds(),
-    ) { page, ids -> page.copy(items = page.items.map { it.copy(favorite = it.imageId in ids) }) }
+    ) { page, ids -> page.copy(items = page.items.map {
+        val favorite = it.imageId in ids
+        if (favorite == it.favorite) it else it.copy(favorite = favorite)
+    }) }
         .flowOn(Dispatchers.Default)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    internal val filteredPage = combine(_filter, limit) { f, n -> f to n }
-        .flatMapLatest { (f, n) -> observePage(f, n) }
+    internal val filteredPage = _filter
+        .flatMapLatest { filter -> observePages(filter, limit) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SUBSCRIPTION_TIMEOUT_MS), null)
     val hasMore = filteredPage.filterNotNull().map { it.hasMore }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SUBSCRIPTION_TIMEOUT_MS), false)

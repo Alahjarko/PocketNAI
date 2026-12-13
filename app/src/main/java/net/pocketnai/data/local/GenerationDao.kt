@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.Flow
 interface GenerationDao {
     @androidx.room.RawQuery(observedEntities = [GenerationEntity::class, GeneratedImageEntity::class, FavoriteImageEntity::class])
     fun observeGalleryWindow(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<List<GalleryImageRow>>
+
+    @androidx.room.RawQuery
+    suspend fun galleryChunk(query: androidx.sqlite.db.SupportSQLiteQuery): List<GalleryImageRow>
     @androidx.room.RawQuery
     suspend fun galleryIds(query: androidx.sqlite.db.SupportSQLiteQuery): List<String>
     @Query("""

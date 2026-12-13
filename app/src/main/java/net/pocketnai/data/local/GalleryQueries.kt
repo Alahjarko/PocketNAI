@@ -10,7 +10,7 @@ data class GalleryTarget(val imageId: String, val generationId: String)
 internal object GalleryQueries {
     fun build(
         filter: GalleryFilter, limit: Int, idsOnly: Boolean = false,
-        selected: List<String>? = null,
+        selected: List<String>? = null, after: net.pocketnai.domain.model.GalleryItem? = null,
     ): SimpleSQLiteQuery {
         val fields = if (selected != null) "i.id AS imageId, i.generationId" else if (idsOnly) "i.id" else """i.id AS imageId, i.generationId, i.ordinal,
             i.relativePath AS relative_path, i.width, i.height, i.byteSize AS byte_size, i.seed,
@@ -19,6 +19,11 @@ internal object GalleryQueries {
             g.sampleCount AS sample_count, g.charactersJson"""
         val args = mutableListOf<Any>()
         val sql = StringBuilder("SELECT $fields FROM generated_images i JOIN generations g ON g.id=i.generationId WHERE g.deletedAt IS NULL")
+        if (after != null) {
+            // The leading range lets SQLite seek to the timestamp. Ties run in ascending order.
+            sql.append(" AND i.createdAt <= ? AND (i.createdAt < ? OR i.ordinal > ? OR (i.ordinal = ? AND i.id > ?))")
+            args.addAll(listOf(after.createdAt, after.createdAt, after.ordinal, after.ordinal, after.imageId))
+        }
         if (selected != null) {
             require(selected.size in 1..500)
             sql.append(" AND i.id IN (${selected.joinToString { "?" }})")

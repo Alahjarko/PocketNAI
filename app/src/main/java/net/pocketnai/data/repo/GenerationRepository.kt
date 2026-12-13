@@ -129,19 +129,14 @@ class GenerationRepository(
         dao.observeGalleryImages().map { rows -> rows.map(Mappers::toDomain) }.flowOn(Dispatchers.Default)
 
     data class GalleryPage(val filter: net.pocketnai.domain.model.GalleryFilter, val limit: Int, val items: List<GalleryItem>, val hasMore: Boolean)
-    fun observeGalleryWindow(filter: net.pocketnai.domain.model.GalleryFilter, limit: Int): Flow<GalleryPage> {
-        // Pasted long prompts can exceed SQLite's expression/parameter limits. Keep exact
-        // matching in this rare path, while ordinary queries stay bounded in the database.
-        val fallback = net.pocketnai.domain.model.GallerySearch.terms(filter.query).distinct().size > 128
-        val sqlFilter = if (fallback) filter.copy(query = "") else filter
-        val sqlLimit = if (fallback || limit == Int.MAX_VALUE) Int.MAX_VALUE else limit + 1
-        return dao.observeGalleryWindow(net.pocketnai.data.local.GalleryQueries.build(sqlFilter, sqlLimit)).map { rows ->
-            val data = rows.asSequence().map(Mappers::toDomain).filter { item ->
-                !fallback || net.pocketnai.domain.model.GallerySearch.matches(item.copy(favorite = filter.favoritesOnly), filter)
-            }.take(if (limit == Int.MAX_VALUE) limit else limit + 1).toList()
-            GalleryPage(filter, limit, data.take(limit), data.size > limit)
-        }.flowOn(Dispatchers.Default)
-    }
+    private val galleryPager = GalleryPager(dao)
+
+    fun observeGalleryPages(filter: net.pocketnai.domain.model.GalleryFilter, limits: Flow<Int>) =
+        galleryPager.pages(filter, limits)
+
+    fun observeGalleryWindow(filter: net.pocketnai.domain.model.GalleryFilter, limit: Int) =
+        observeGalleryPages(filter, kotlinx.coroutines.flow.flowOf(limit))
+
     suspend fun galleryOrder(filter: net.pocketnai.domain.model.GalleryFilter): List<String> = withContext(Dispatchers.IO) {
         if (net.pocketnai.domain.model.GallerySearch.terms(filter.query).distinct().size > 128)
             observeGalleryWindow(filter, Int.MAX_VALUE).first().items.map { it.imageId }

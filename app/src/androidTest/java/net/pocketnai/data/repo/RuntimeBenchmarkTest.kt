@@ -3,7 +3,7 @@ package net.pocketnai.data.repo
 import android.os.Bundle
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.runBlocking
 import net.pocketnai.data.chat.ChatStore
 import net.pocketnai.data.local.*
@@ -43,12 +43,27 @@ class RuntimeBenchmarkTest {
             val filter = GalleryFilter.None
             val order = dao.galleryIds(GalleryQueries.build(filter, Int.MAX_VALUE, true))
             measure("gallery10") {
-                var ids = emptyList<String>()
-                for (page in 1..10) {
-                    val rows = dao.observeGalleryWindow(GalleryQueries.build(filter, page * 120 + 1)).first()
-                    ids = rows.map(Mappers::toDomain).take(page * 120).map { it.imageId }
+                val pages = GalleryPager(dao).pages(filter, (1..10).asFlow().map { it * 120 }).take(10).toList()
+                pages.forEachIndexed { i, page ->
+                    check(page.items.map { it.imageId } == order.take((i + 1) * 120))
+                    check(page.hasMore == (i < 9))
                 }
-                check(ids == order)
+            }
+            val irregular = listOf(3, 5, 121, 239, 500, 120, Int.MAX_VALUE, 120)
+            GalleryPager(dao).pages(filter, irregular.asFlow()).take(irregular.size).toList().forEachIndexed { i, page ->
+                check(page.items.map { it.imageId } == order.take(irregular[i]))
+            }
+            // A deeper change must reset the cursor even when the first 120 rows are identical.
+            kotlinx.coroutines.withTimeout(10_000) {
+                var changed = false
+                GalleryPager(dao).pages(filter, flowOf(1200)).first { page ->
+                    if (!changed) {
+                        changed = true
+                        dao.setDeleted(setOf("g0"), true, 99)
+                        false
+                    } else page.items.size == 1196 && page.items.none { it.generationId == "g0" }
+                }
+                dao.setDeleted(setOf("g0"), false, 100)
             }
             val favorites = FavoriteImageRepository(db.favoriteImageDao())
             val targets = order.take(200)

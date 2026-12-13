@@ -205,9 +205,9 @@ fun HomeWorkbenchPane(
     val undoGenerationIds by galleryViewModel.undoGenerationIds.collectAsStateWithLifecycle()
 
     var unfilteredLimit by rememberSaveable { mutableIntStateOf(120) }
-    val source = remember(galleryViewModel, syncFilter, unfilteredLimit) {
+    val source = remember(galleryViewModel, syncFilter) {
         if (syncFilter) galleryViewModel.filteredPage.filterNotNull()
-        else galleryViewModel.observePage(GalleryFilter.None, unfilteredLimit)
+        else galleryViewModel.observePages(GalleryFilter.None, snapshotFlow { unfilteredLimit })
     }
     val entryImageId = remember {
         imageMotion?.returning?.takeIf { it.source == Routes.HOME }?.imageId ?: selectedImageId
