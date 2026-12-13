@@ -1,5 +1,8 @@
 package net.pocketnai.ui
 
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -175,7 +178,9 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
     // 生成状态提升到这一层：底部固定栏和悬浮层必须操作同一个 ViewModel，
     // 否则按钮改了参数、悬浮层却看不到。
     val generateViewModel = remember(container) { container.generateViewModel }
-    val generateState by generateViewModel.state.collectAsStateWithLifecycle()
+    val referenceBusy by remember(generateViewModel) {
+        generateViewModel.state.map { it.referenceBusy }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = generateViewModel.state.value.referenceBusy)
     val openAiViewModel = remember(container) { container.openAiImageViewModel }
     val provider by container.openAiImageSettings.provider.collectAsStateWithLifecycle()
     val openAiMode = provider == net.pocketnai.domain.openai.ImageProvider.OPEN_AI
@@ -184,8 +189,8 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
     val artistLabConfigured by container.settingsStore.artistLabEnabled.collectAsStateWithLifecycle()
     val artistLabEnabled = artistLabConfigured && !openAiMode
     val artistLabViewModel = remember(container) { container.artistLabViewModel }
-    LaunchedEffect(sharedImageUri, generateState.referenceBusy) {
-        if (sharedImageUri != null && !generateState.referenceBusy) {
+    LaunchedEffect(sharedImageUri, referenceBusy) {
+        if (sharedImageUri != null && !referenceBusy) {
             container.settingsStore.completeWelcome()
             navController.navigate(Routes.HOME) {
                 if (navController.currentDestination?.route == Routes.WELCOME) {
@@ -381,7 +386,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                     PocketNaiPageFrame(navController, Routes.HOME, chatEnabled, artistLabEnabled) {
                         HomeScreen(
                             generateViewModel = generateViewModel,
-                            state = generateState,
+                            state = generateViewModel.state.collectAsStateWithLifecycle().value,
                             connected = connected,
                             credentialType = credentialType,
                             onOpenImage = { imageId -> imageMotion.open(Routes.HOME, imageId); navController.navigate(Routes.detail(imageId)) },
@@ -469,9 +474,12 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
             composable(Routes.ARTIST_LAB) {
                 ImageMotionRoute(this, Routes.ARTIST_LAB) {
                     PocketNaiPageFrame(navController, Routes.ARTIST_LAB, chatEnabled, artistLabEnabled) {
+                        val currentParams by remember(generateViewModel) {
+                            generateViewModel.state.map { it.params }.distinctUntilChanged()
+                        }.collectAsStateWithLifecycle(initialValue = generateViewModel.state.value.params)
                         ArtistLabScreen(
                             vm = artistLabViewModel,
-                            currentParams = generateState.params,
+                            currentParams = currentParams,
                             resolve = container.fileStore::resolve,
                             onOpen = { imageId ->
                                 imageMotion.open(Routes.ARTIST_LAB, imageId)
@@ -497,6 +505,12 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                 CompositionLocalProvider(LocalImageMotion provides detailMotion) {
                 ImageMotionRoute(this, detailMotion.source ?: detailRoute) {
                     PocketNaiPageFrame(navController, Routes.DETAIL, chatEnabled, artistLabEnabled) {
+                        val capabilities by remember(generateViewModel) {
+                            generateViewModel.state.map { it.supportsDirectorReference to it.supportsVibeTransfer }
+                                .distinctUntilChanged()
+                        }.collectAsStateWithLifecycle(initialValue = generateViewModel.state.value.let {
+                            it.supportsDirectorReference to it.supportsVibeTransfer
+                        })
                         DetailScreen(
                             imageId = entry.arguments?.getString("imageId").orEmpty(),
                             initialOrder = entry.savedStateHandle.get<ArrayList<String>>("detail-image-order"),
@@ -525,8 +539,8 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                                     launchSingleTop = true
                                 }
                             },
-                            supportsDirectorReference = !openAiMode && generateState.supportsDirectorReference,
-                            supportsVibeTransfer = !openAiMode && generateState.supportsVibeTransfer,
+                            supportsDirectorReference = !openAiMode && capabilities.first,
+                            supportsVibeTransfer = !openAiMode && capabilities.second,
                             onUseAsReference = { relativePath, role ->
                                 detailMotion.clearForRedirect(Routes.HOME)
                                 if (openAiMode) {
@@ -552,6 +566,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                         // 底图是**异步导入**的：进入这个路由时它可能还在处理中，
                         // 因此要显式区分"正在准备 / 失败 / 就绪"三种状态，
                         // 不能因为一次读不到就弹回首页（真机验证时正是这么错的）。
+                        val generateState by generateViewModel.state.collectAsStateWithLifecycle()
                         val base = generateState.referenceSource
                         when {
                             base != null -> InpaintEditorScreen(

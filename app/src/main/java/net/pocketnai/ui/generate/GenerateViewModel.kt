@@ -31,9 +31,7 @@ import net.pocketnai.data.security.CredentialStore
 import net.pocketnai.data.settings.GenerationDraftPreferences
 import net.pocketnai.data.settings.SettingsStore
 import net.pocketnai.domain.billing.AnlasCostCalculator
-import net.pocketnai.domain.billing.AnlasPricingContext
 import net.pocketnai.domain.billing.GenerationCostEstimate
-import net.pocketnai.domain.billing.GenerationKind
 import net.pocketnai.domain.billing.ObservedBalanceChange
 import net.pocketnai.domain.billing.SubscriptionBalance
 import net.pocketnai.domain.billing.SubscriptionStatus
@@ -321,6 +319,10 @@ class GenerateViewModel(
      */
     private val naiGenerationGate = net.pocketnai.domain.model.SerialGenerationGate()
     private val _state = MutableStateFlow(restoreDraft())
+    private val editor = GenerationParameterEditor(
+        _state, { settingsStore.opusV5PresetEnabled.value && isOpusV5Normal(it) },
+        ::opusMinimumConflict, ::applyOpusV5Preset,
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
     val opusV5PresetEnabled: StateFlow<Boolean> = settingsStore.opusV5PresetEnabled
     val artistPromptSplitEnabled: StateFlow<Boolean> = settingsStore.artistPromptSplitEnabled
@@ -397,6 +399,7 @@ class GenerateViewModel(
      * 防抖是"这个输入流怎么处理"的问题，放在这里比散在界面里更容易看清。
      */
     private data class SuggestionRequest(val fragment: String = "", val target: String = "")
+    private val pricing = GenerationPricing(clock, costCalculator.policyVersion, repository::isVibeEncoded)
     private val suggestionInput = MutableStateFlow(SuggestionRequest())
 
     /**
@@ -418,7 +421,7 @@ class GenerateViewModel(
     ) { state, balance, override, _, _ ->
         // Vibe 是否已编码要查磁盘，挪到 IO 上做；一次最多查 4 个文件。
         withContext(Dispatchers.IO) {
-            costCalculator.estimate(pricingContextOf(state, balance, override))
+            costCalculator.estimate(pricing.context(state, balance, override))
         }
     }
         .distinctUntilChanged()
@@ -426,7 +429,7 @@ class GenerateViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(COST_SUBSCRIPTION_TIMEOUT_MS),
             initialValue = costCalculator.estimate(
-                pricingContextOf(
+                pricing.context(
                     _state.value,
                     accountBalanceRepository.state.value,
                     settingsStore.subscriptionOverride.value,
@@ -449,56 +452,6 @@ class GenerateViewModel(
             expiresAtEpochSeconds = known?.expiresAtEpochSeconds,
             nowEpochSeconds = clock() / 1000L,
             override = settingsStore.subscriptionOverride.value,
-        )
-    }
-
-    private fun pricingContextOf(
-        state: UiState,
-        balance: BalanceState,
-        override: net.pocketnai.domain.billing.SubscriptionOverride,
-    ): AnlasPricingContext {
-        val known = balance.knownBalance
-        val status = SubscriptionStatusResolver.resolve(
-            rawTier = known?.rawTier,
-            accountType = known?.accountType,
-            expiresAtEpochSeconds = known?.expiresAtEpochSeconds,
-            nowEpochSeconds = clock() / 1000L,
-            override = override,
-        )
-        val active = state.activeReferences
-        val vibes = active.filter { it.role == ReferenceRole.VIBE }
-        val uncachedVibes = vibes.count { !repository.isVibeEncoded(it, state.params.model) }
-        return AnlasPricingContext(
-            params = state.params,
-            subscriptionTier = status.tier,
-            hasSubscription = status.subscribed,
-            v5UsageLimit = known?.v5UsageLimit,
-            generationKind = when {
-                vibes.isNotEmpty() -> GenerationKind.VIBE_TRANSFER
-                else -> when (state.mode) {
-                    GenerationMode.TXT2IMG -> GenerationKind.TEXT_TO_IMAGE
-                    GenerationMode.IMG2IMG -> GenerationKind.IMAGE_TO_IMAGE
-                    GenerationMode.PRECISE_REFERENCE -> GenerationKind.PRECISE_REFERENCE
-                    GenerationMode.INPAINT -> GenerationKind.INPAINT
-                    GenerationMode.UPSCALE -> GenerationKind.TEXT_TO_IMAGE
-                }
-            },
-            hasBaseImage = state.referenceSource != null,
-            // 只有 Precise Reference 的参考图按张收费；图生图的起点图不额外收费。
-            referenceImageCount = active.count { it.role == ReferenceRole.DIRECTOR },
-            vibeCount = vibes.size,
-            uncachedVibeCount = uncachedVibes,
-            // 官方式子把 Strength 当作基础费用的乘数；图生图/重绘用的是请求里真正发出去的那个值：
-            // 图生图是顶层 strength（默认 0.7），重绘是 inpaintImg2ImgStrength（默认 1.0）。
-            strengthMultiplier = if (state.referenceSource != null) {
-                state.referenceSource?.strength ?: when (state.mode) {
-                    GenerationMode.INPAINT -> state.profile.defaultInpaintStrength
-                    else -> state.profile.defaultImg2ImgStrength
-                }
-            } else {
-                1.0
-            },
-            pricingPolicyVersion = costCalculator.policyVersion,
         )
     }
 
@@ -773,38 +726,10 @@ class GenerateViewModel(
         }
     }
 
-    fun addCharacter() {
-        _state.update { current ->
-            if (current.params.characters.size >= CharacterPrompt.limitFor(current.params.model)) return@update current
-            current.copy(params = current.params.copy(characters = current.params.characters + CharacterPrompt()))
-        }
-    }
-
-    fun removeCharacter(index: Int) {
-        _state.update { current ->
-            val list = current.params.characters.toMutableList()
-            if (index in list.indices) {
-                list.removeAt(index)
-                current.copy(params = current.params.copy(characters = list))
-            } else current
-        }
-    }
-
-    fun updateCharacter(index: Int, character: CharacterPrompt) {
-        _state.update { current ->
-            val list = current.params.characters.toMutableList()
-            if (index in list.indices) {
-                val moved = list[index].centerX != character.centerX || list[index].centerY != character.centerY
-                list[index] = character
-                current.copy(params = current.profile.normalize(current.params.copy(characters = list,
-                    useCharacterCoordinates = current.params.useCharacterCoordinates || moved)))
-            } else current
-        }
-    }
-
-    fun onCharacterCoordinateModeChange(enabled: Boolean) {
-        _state.update { it.copy(params = it.profile.normalize(it.params.copy(useCharacterCoordinates = enabled))) }
-    }
+    fun addCharacter() = editor.addCharacter()
+    fun removeCharacter(index: Int) = editor.removeCharacter(index)
+    fun updateCharacter(index: Int, character: CharacterPrompt) = editor.updateCharacter(index, character)
+    fun onCharacterCoordinateModeChange(enabled: Boolean) = editor.onCharacterCoordinateModeChange(enabled)
 
     /**
      * 由输入框之外的来源整体替换某一侧的提示词（目前是收藏夹填充）。
@@ -904,275 +829,27 @@ class GenerateViewModel(
         return true
     }
 
-    /**
-     * 切换模型。
-     *
-     * 规划书 8.4 的要求是“不静默替换后立即生成”，因此这里的处理是：
-     * 保留仍然合法的参数，只把目标模型不支持的采样器/调度组合换回目标模型默认值，
-     * 并把这次替换明确告知用户。
-     */
-    fun onModelSelected(model: ImageModel) {
-        _state.update { current ->
-            if (current.params.model == model) return@update current
-            val target = ModelCatalog.profileOf(model)
-            val migrated = GenerationParams.migrateTo(target, current.params)
-            val notice = when {
-                migrated.sampler != current.params.sampler ->
-                    "已切换到 ${target.displayName}：原采样器不适用，已改用 ${target.defaultSampler.displayName}"
-
-                migrated.noiseSchedule != current.params.noiseSchedule ->
-                    "已切换到 ${target.displayName}：原 Noise Schedule 不适用，已改用 ${target.defaultNoiseSchedule.displayName}"
-
-                migrated.size != current.params.size ->
-                    "已切换到 ${target.displayName}：原尺寸不适用，已改用 ${target.defaultSize.label}"
-
-                else -> null
-            }
-            applyOpusV5Preset(current.copy(params = target.normalize(migrated), modelSwitchNotice = notice,
-                error = null, referenceError = null))
-        }
-    }
-
-    /** 切换 Resolution 档位；优先保持方向，无该方向时使用档位首项。 */
-    fun onResolutionTierChange(tier: ResolutionTier) {
-        _state.update { current ->
-            val next = current.profile.sizeInTier(tier, current.params.size)
-                ?: return@update current
-            // 选档位即退出自定义模式：同一时刻只能有一套尺寸是"生效的"。
-            val candidate = current.copy(
-                params = current.params.copy(size = next, outputSize = null),
-                customResolution = null,
-                customResolutionError = null,
-            )
-            if (candidate.params.isMediumEffort && settingsStore.opusV5PresetEnabled.value && isOpusV5Normal(candidate))
-                opusMinimumConflict(current) else applyOpusV5Preset(candidate)
-        }
-    }
-
-    /** 切换横竖方方向，保持当前档位不变。 */
-    fun onOrientationChange(orientation: ImageOrientation) {
-        _state.update { current ->
-            val tier = current.profile.tierOf(current.params.size) ?: ResolutionTier.NORMAL
-            val next = current.profile.sizeFor(tier, orientation) ?: return@update current
-            val candidate = current.copy(
-                params = current.params.copy(size = next, outputSize = null),
-                customResolution = null,
-                customResolutionError = null,
-            )
-            if (candidate.params.isMediumEffort && settingsStore.opusV5PresetEnabled.value && isOpusV5Normal(candidate))
-                opusMinimumConflict(current) else applyOpusV5Preset(candidate)
-        }
-    }
-
-    /**
-     * 进入自定义分辨率模式。
-     *
-     * 输入框用当前生效的**最终尺寸**做初值（而不是画布尺寸）：用户刚在预设里选了
-     * 1216×832，切到自定义时看到的应该是 1216×832，而不是被对齐过的别的值。
-     */
-    fun onCustomResolutionEnabled() {
-        _state.update { current ->
-            val target = current.params.targetSize
-            applyCustomResolution(
-                current.copy(
-                    customResolution = CustomResolution(
-                        width = target.width,
-                        height = target.height,
-                        // 已经处于裁切状态时保持"精确"勾选，避免切一下模式就丢了意图。
-                        exactOutput = current.params.needsCrop,
-                    ),
-                    customResolutionError = null,
-                ),
-            )
-        }
-    }
-
-    /** 退出自定义模式，回到面积最接近的预设。 */
-    fun onCustomResolutionDisabled() {
-        _state.update { current ->
-            val profile = current.profile
-            val area = current.params.targetSize.totalPixels
-            val nearest = profile.sizeOptions
-                .minByOrNull { kotlin.math.abs(it.size.totalPixels - area) }
-                ?.size
-                ?: profile.defaultSize
-            val candidate = current.copy(
-                customResolution = null,
-                customResolutionError = null,
-                params = current.params.copy(size = nearest, outputSize = null),
-            )
-            if (candidate.params.isMediumEffort && settingsStore.opusV5PresetEnabled.value && isOpusV5Normal(candidate))
-                opusMinimumConflict(current) else applyOpusV5Preset(candidate)
-        }
-    }
-
-    fun onCustomWidthChange(width: Int) {
-        _state.update { current ->
-            val custom = current.customResolution ?: return@update current
-            applyCustomResolution(current.copy(customResolution = custom.copy(width = width)))
-        }
-    }
-
-    fun onCustomHeightChange(height: Int) {
-        _state.update { current ->
-            val custom = current.customResolution ?: return@update current
-            applyCustomResolution(current.copy(customResolution = custom.copy(height = height)))
-        }
-    }
-
-    /** 交换宽高：竖屏 ↔ 横屏。 */
-    fun onCustomSwapDimensions() {
-        _state.update { current ->
-            val custom = current.customResolution ?: return@update current
-            applyCustomResolution(
-                current.copy(
-                    customResolution = custom.copy(width = custom.height, height = custom.width),
-                ),
-            )
-        }
-    }
-
-    /** 切换"精确最终尺寸"。 */
-    fun onCustomExactOutputChange(exactOutput: Boolean) {
-        _state.update { current ->
-            val custom = current.customResolution ?: return@update current
-            applyCustomResolution(
-                current.copy(customResolution = custom.copy(exactOutput = exactOutput)),
-            )
-        }
-    }
-
-    /**
-     * 把自定义目标尺寸换算成画布尺寸与最终尺寸，写进 `params`。
-     *
-     * **唯一的写入点**：`params.size` 永远是 64 对齐的合法画布（请求与计费都用它），
-     * `params.outputSize` 只在需要裁切时才有值。算不出来时**保留上一次的合法尺寸**
-     * 并把原因记下来显示 —— 输入框被清空或敲成 12 时不该发非法请求，
-     * 也不该把用户正在输入的数值重置掉。
-     */
-    private fun applyCustomResolution(current: UiState): UiState {
-        val custom = current.customResolution ?: return current
-        return when (
-            val result = ResolutionPlanner.plan(
-                PixelSize(custom.width, custom.height),
-                exactOutput = custom.exactOutput,
-            )
-        ) {
-            is ResolutionPlanner.Result.Success -> {
-                val plan = result.plan
-                current.copy(
-                    params = current.params.copy(
-                        size = ImageSizePreset(plan.generationSize.width, plan.generationSize.height),
-                        outputSize = if (plan.needsCrop) {
-                            ImageSizePreset(plan.targetSize.width, plan.targetSize.height)
-                        } else {
-                            null
-                        },
-                    ),
-                    customResolutionError = null,
-                )
-            }
-
-            is ResolutionPlanner.Result.Failure -> current.copy(customResolutionError = result.reason)
-        }
-    }
-
-    fun onSampleCountChange(count: Int) {
-        _state.update { current ->
-            val max = current.profile.maxSampleCount
-            current.copy(params = current.params.copy(sampleCount = count.coerceIn(1, max)))
-        }
-    }
-
-    fun onStepsChange(steps: Int) {
-        _state.update { current ->
-            if (current.params.isMediumEffort) current
-            else applyOpusV5Preset(current.copy(params = current.params.copy(steps = steps.coerceIn(1, 50))))
-        }
-    }
-
-    fun onGuidanceChange(guidance: Double) {
-        _state.update { current ->
-            current.copy(
-                params = current.params.copy(guidance = current.profile.guidanceRange.clamp(guidance)),
-            )
-        }
-    }
-
-    fun onCfgRescaleChange(value: Double) {
-        _state.update { current ->
-            current.copy(
-                params = current.params.copy(
-                    cfgRescale = current.profile.cfgRescaleRange.clamp(value),
-                ),
-            )
-        }
-    }
-
-    /** 采样器变化时必须同时收敛 Noise Schedule，避免留下无效组合（规划书 3.1）。 */
-    fun onSamplerSelected(sampler: Sampler) {
-        _state.update { current ->
-            val schedules = current.profile.availableSchedulesFor(sampler)
-            if (schedules.isEmpty()) return@update current
-            val schedule = when {
-                current.params.noiseSchedule in schedules -> current.params.noiseSchedule
-                else -> current.profile.defaultScheduleFor(sampler) ?: schedules.first()
-            }
-            current.copy(params = current.params.copy(sampler = sampler, noiseSchedule = schedule))
-        }
-    }
-
-    fun onNoiseScheduleSelected(schedule: NoiseSchedule) {
-        _state.update { current ->
-            if (schedule !in current.profile.availableSchedulesFor(current.params.sampler)) {
-                return@update current
-            }
-            current.copy(params = current.params.copy(noiseSchedule = schedule))
-        }
-    }
-
-    fun onSeedModeChange(mode: SeedMode) {
-        _state.update { it.copy(params = it.params.copy(seedMode = mode)) }
-    }
-
-    fun onSeedChange(value: String) {
-        // 只接受数字，空串按 0 处理；超出 uint32 时夹取，不静默丢弃用户输入。
-        val parsed = value.filter { it.isDigit() }.take(10).toLongOrNull() ?: 0L
-        _state.update {
-            it.copy(
-                params = it.params.copy(
-                    baseSeed = parsed.coerceIn(0L, GenerationParams.MAX_SEED),
-                ),
-            )
-        }
-    }
-
-    fun onRandomizeSeed() {
-        _state.update {
-            it.copy(params = it.params.copy(baseSeed = kotlin.random.Random.nextLong(0L, GenerationParams.MAX_SEED + 1)))
-        }
-    }
-
-    fun onQualityTagsChange(option: QualityTagsOption) {
-        _state.update { it.copy(params = it.params.copy(qualityTags = option)) }
-    }
-
-    fun onUndesiredContentPresetChange(index: Int) {
-        _state.update { it.copy(params = it.params.copy(undesiredContentPresetIndex = index)) }
-    }
-
-    /** 规划书 3.2：恢复模型默认值只影响当前新建任务，不动历史。 */
-    fun restoreModelDefaults() {
-        _state.update { current ->
-            current.copy(
-                params = GenerationParams.defaultsFor(current.profile).copy(
-                    prompt = current.promptTemplate,
-                    negativePrompt = current.negativeTemplate,
-                ),
-                modelSwitchNotice = null,
-            )
-        }
-    }
+    fun onModelSelected(model: ImageModel) = editor.onModelSelected(model)
+    fun onResolutionTierChange(tier: ResolutionTier) = editor.onResolutionTierChange(tier)
+    fun onOrientationChange(orientation: ImageOrientation) = editor.onOrientationChange(orientation)
+    fun onCustomResolutionEnabled() = editor.onCustomResolutionEnabled()
+    fun onCustomResolutionDisabled() = editor.onCustomResolutionDisabled()
+    fun onCustomWidthChange(width: Int) = editor.onCustomWidthChange(width)
+    fun onCustomHeightChange(height: Int) = editor.onCustomHeightChange(height)
+    fun onCustomSwapDimensions() = editor.onCustomSwapDimensions()
+    fun onCustomExactOutputChange(exactOutput: Boolean) = editor.onCustomExactOutputChange(exactOutput)
+    fun onSampleCountChange(count: Int) = editor.onSampleCountChange(count)
+    fun onStepsChange(steps: Int) = editor.onStepsChange(steps)
+    fun onGuidanceChange(guidance: Double) = editor.onGuidanceChange(guidance)
+    fun onCfgRescaleChange(value: Double) = editor.onCfgRescaleChange(value)
+    fun onSamplerSelected(sampler: Sampler) = editor.onSamplerSelected(sampler)
+    fun onNoiseScheduleSelected(schedule: NoiseSchedule) = editor.onNoiseScheduleSelected(schedule)
+    fun onSeedModeChange(mode: SeedMode) = editor.onSeedModeChange(mode)
+    fun onSeedChange(value: String) = editor.onSeedChange(value)
+    fun onRandomizeSeed() = editor.onRandomizeSeed()
+    fun onQualityTagsChange(option: QualityTagsOption) = editor.onQualityTagsChange(option)
+    fun onUndesiredContentPresetChange(index: Int) = editor.onUndesiredContentPresetChange(index)
+    fun restoreModelDefaults() = editor.restoreModelDefaults()
 
     fun dismissError() {
         _state.update { it.copy(error = null) }
@@ -1938,7 +1615,7 @@ class GenerateViewModel(
             directorReferences = references.filter { it.role == ReferenceRole.DIRECTOR },
             vibeReferences = references.filter { it.role == ReferenceRole.VIBE },
         )
-        val estimate = costCalculator.estimate(pricingContextOf(
+        val estimate = costCalculator.estimate(pricing.context(
             fakeState, accountBalanceRepository.state.value, settingsStore.subscriptionOverride.value,
         ))
         return net.pocketnai.domain.chat.ChatImageQuote.from(estimate)
@@ -1964,7 +1641,7 @@ class GenerateViewModel(
     fun artistLabAccount(): String? = credentialStore?.hint()?.fingerprint
 
     fun quoteForArtistLab(params: GenerationParams): GenerationCostEstimate = costCalculator.estimate(
-        pricingContextOf(UiState(params = params), accountBalanceRepository.state.value, settingsStore.subscriptionOverride.value),
+        pricing.context(UiState(params = params), accountBalanceRepository.state.value, settingsStore.subscriptionOverride.value),
     )
 
     suspend fun generateForArtistLab(
