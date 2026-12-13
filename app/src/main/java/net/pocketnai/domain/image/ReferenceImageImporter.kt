@@ -18,6 +18,7 @@ sealed interface ReferenceSource {
 }
 
 /** 一张已经归一化并落盘的参考图。 */
+@kotlinx.serialization.Serializable
 data class PreparedReference(
     val relativePath: String,
     val width: Int,

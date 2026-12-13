@@ -191,6 +191,8 @@ data class ReferenceImage(
     val vibeRelativePath: String? = null,
     /** 本机画廊原图身份；删除原图只使入口失效，不影响参考图副本。 */
     val sourceImageId: String? = null,
+    val ownerCharacterId: String? = null,
+    val sensitiveSource: Boolean = false,
 ) {
     companion object {
         /**

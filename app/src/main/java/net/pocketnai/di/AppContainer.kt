@@ -418,7 +418,7 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
             fileStore = fileStore,
             referenceEncoder = referenceImageProcessor,
             liveReferencePaths = net.pocketnai.domain.image.LiveReferencePathsProvider {
-                DraftReferencePathsProvider(generationDraftPreferences).provide() +
+                DraftReferencePathsProvider(generationDraftPreferences).provide() + characterLibrary.liveReferencePaths() +
                     openAiImageSettings.loadDraft().references.map { it.relativePath }
             },
             // 流式预览的开关与失败计数都归设置层：连续失败 3 次会自动关闭，

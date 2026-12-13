@@ -126,6 +126,7 @@ fun GenerateSheet(
     modifier: Modifier = Modifier,
     headerDragModifier: Modifier = Modifier,
     onOpenStatistics: (() -> Unit)? = null,
+    characterLibrary: net.pocketnai.data.settings.CharacterLibraryStore = LocalAppContainer.current.characterLibrary,
 ) {
     val profile = state.profile
 
@@ -522,12 +523,13 @@ fun GenerateSheet(
                     CostDetailLine(costEstimate)
                 }
                 GenerationPage.Characters -> {
-                    val library = container.characterLibrary
+                    val library = characterLibrary
                     val presets by library.entries.collectAsStateWithLifecycle()
                     CharacterLibrary(
                         entries = presets,
+                        directors = state.directorReferences,
                         canAdd = state.params.characters.size < CharacterPrompt.limitFor(state.params.model),
-                        onPick = viewModel::addSavedCharacter,
+                        onPick = rememberCharacterPick(viewModel),
                         onSave = library::save,
                         onDelete = library::delete,
                     )

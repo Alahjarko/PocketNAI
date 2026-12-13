@@ -43,6 +43,7 @@ import net.pocketnai.domain.image.toPixelSize
 import net.pocketnai.domain.inpaint.MaskStroke
 import net.pocketnai.data.image.MaskImageProcessor
 import net.pocketnai.domain.image.PreparedReference
+import net.pocketnai.data.settings.SavedCharacter
 import net.pocketnai.domain.image.ReferenceImageImporter
 import net.pocketnai.domain.image.ReferenceSource
 import net.pocketnai.domain.metadata.ImageMetadataInspector
@@ -727,7 +728,44 @@ class GenerateViewModel(
     }
 
     fun addCharacter() = editor.addCharacter()
-    fun addSavedCharacter(item: net.pocketnai.data.settings.SavedCharacter) = editor.addCharacter(item.instantiate())
+    /** A library pick either changes both lists together or leaves the draft untouched. */
+    fun addSavedCharacter(item: SavedCharacter): String? {
+        val character = item.instantiate()
+        val photo = item.photo?.takeIf { it.precise }
+        while (true) {
+            val current = _state.value
+            if (current.params.characters.size >= CharacterPrompt.limitFor(current.params.model)) return "当前模型的角色已满"
+            val next = current.copy(params = current.params.copy(characters = current.params.characters + character))
+            val result = if (photo == null) next else {
+                when {
+                    current.referenceBusy -> return "正在导入其他参考图"
+                    !current.supportsDirectorReference -> return "当前模型不支持 Precise"
+                    current.vibeReferences.isNotEmpty() -> return "当前画面已有 Vibe，不能同时使用 Precise"
+                    current.remainingDirectorSlots == 0 -> return "Precise 参考图已满"
+                    current.directorReferences.any { it.sha256 == photo.image.sha256 &&
+                        it.directorKind == DirectorReferenceKind.CHARACTER } -> return "画面中已有相同的角色参考图"
+                }
+                val ref = directorReference(current, photo.image, DirectorReferenceKind.CHARACTER)
+                    .copy(ownerCharacterId = character.id, sensitiveSource = photo.sensitive)
+                val withPhoto = next.copy(directorReferences = next.directorReferences + ref, referenceError = null)
+                if (withPhoto.activeReferences.none { it.id == ref.id }) return "当前模式无法使用角色参考图"
+                withPhoto
+            }
+            if (_state.compareAndSet(current, result)) return null
+        }
+    }
+
+    private fun directorReference(
+        state: UiState, prepared: PreparedReference, kind: DirectorReferenceKind = DirectorReferenceKind.DEFAULT,
+    ) = ReferenceImage(
+        id = idGenerator(), role = ReferenceRole.DIRECTOR, ordinal = state.directorReferences.size,
+        relativePath = prepared.relativePath, width = prepared.width, height = prepared.height,
+        byteSize = prepared.byteSize, sha256 = prepared.sha256, sourceImageId = prepared.sourceImageId,
+        createdAt = clock(), strength = state.profile.defaultDirectorStrength,
+        secondaryStrength = state.profile.defaultDirectorFidelity,
+        informationExtracted = state.profile.defaultDirectorInfoExtracted, directorKind = kind,
+    )
+
     fun removeCharacter(index: Int) = editor.removeCharacter(index)
     fun updateCharacter(index: Int, character: CharacterPrompt) = editor.updateCharacter(index, character)
     fun onCharacterCoordinateModeChange(enabled: Boolean) = editor.onCharacterCoordinateModeChange(enabled)
@@ -1200,24 +1238,7 @@ class GenerateViewModel(
                 is Outcome.Success -> {
                     val prepared = outcome.value
                     _state.update { state ->
-                        val profile = state.profile
-                        val ordinal = state.directorReferences.size
-                        val reference = ReferenceImage(
-                            id = idGenerator(),
-                            role = ReferenceRole.DIRECTOR,
-                            ordinal = ordinal,
-                            relativePath = prepared.relativePath,
-                            width = prepared.width,
-                            height = prepared.height,
-                            byteSize = prepared.byteSize,
-                            sha256 = prepared.sha256,
-                            sourceImageId = prepared.sourceImageId,
-                            createdAt = clock(),
-                            strength = profile.defaultDirectorStrength,
-                            secondaryStrength = profile.defaultDirectorFidelity,
-                            informationExtracted = profile.defaultDirectorInfoExtracted,
-                            directorKind = DirectorReferenceKind.DEFAULT,
-                        )
+                        val reference = directorReference(state, prepared)
                         state.copy(
                             referenceBusy = false,
                             // Precise 是附加条件，保留起点图及蒙版；仅与 Vibe 互斥。

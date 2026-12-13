@@ -109,6 +109,8 @@ object GenerationDraftCodec {
         val directorKind: String? = null,
         val vibeRelativePath: String? = null,
         val sourceImageId: String? = null,
+        val ownerCharacterId: String? = null,
+        val sensitiveSource: Boolean = false,
     )
 
     fun encode(draft: GenerationDraft): String {
@@ -171,6 +173,8 @@ object GenerationDraftCodec {
         directorKind = directorKind?.apiValue,
         vibeRelativePath = vibeRelativePath,
         sourceImageId = sourceImageId,
+        ownerCharacterId = ownerCharacterId,
+        sensitiveSource = sensitiveSource,
     )
 
     /** 解码失败或输入为空时返回 null，由调用方使用 [GenerationDraft.defaults]。 */
@@ -270,6 +274,8 @@ object GenerationDraftCodec {
             directorKind = directorKind?.let { DirectorReferenceKind.fromApiValueOrDefault(it) },
             vibeRelativePath = vibeRelativePath,
             sourceImageId = sourceImageId,
+            ownerCharacterId = ownerCharacterId,
+            sensitiveSource = sensitiveSource,
         )
     }
 }

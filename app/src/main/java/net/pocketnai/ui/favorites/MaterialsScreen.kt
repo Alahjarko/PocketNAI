@@ -27,6 +27,8 @@ import net.pocketnai.domain.model.PromptFavoriteKind
 import net.pocketnai.domain.model.PromptTarget
 import net.pocketnai.ui.LocalAppContainer
 import net.pocketnai.ui.generate.CharacterEditor
+import net.pocketnai.ui.generate.CharacterAvatar
+import net.pocketnai.ui.generate.rememberCharacterPick
 import net.pocketnai.ui.generate.GenerateViewModel
 import net.pocketnai.ui.generate.applyFavorite
 
@@ -56,6 +58,7 @@ internal fun MaterialsScreen(
     var remove by remember { mutableStateOf<PromptFavorite?>(null) }
     val full = draft.params.characters.size >= CharacterPrompt.limitFor(draft.params.model)
     val keyword = query.trim()
+    val pick = rememberCharacterPick(generate, onUse)
 
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -113,9 +116,10 @@ internal fun MaterialsScreen(
                     }
                 } else if (selected == MaterialKind.Characters) {
                     items(roles, key = { it.id }) { role ->
-                        MaterialRow(role.name, role.prompt, "添加到画面", !openAi && !full,
-                            onEdit = { editing = role },
-                            onApply = { generate.addSavedCharacter(role); onUse() })
+                        val action = if (role.photo?.precise == true) "带 Precise 添加" else "添加到画面"
+                        MaterialRow(role.name, role.prompt, action, !openAi && !full,
+                            avatar = { CharacterAvatar(role.photo, Modifier.size(46.dp), "${role.name}的头像") },
+                            onEdit = { editing = role }, onApply = { pick(role) })
                     }
                 } else {
                     items(entries, key = { it.id }) { item ->
@@ -137,7 +141,8 @@ internal fun MaterialsScreen(
         }
     }
     editing?.let { item ->
-        CharacterEditor(item, library::save, library::delete.takeIf { characters.any { it.id == item.id } }) { editing = null }
+        CharacterEditor(item, library::save, library::delete.takeIf { characters.any { it.id == item.id } },
+            directors = if (openAi) emptyList() else draft.directorReferences) { editing = null }
     }
     if (create || editFavorite != null) {
         val current = editFavorite
@@ -163,16 +168,25 @@ internal fun MaterialsScreen(
 @Composable
 private fun MaterialRow(
     name: String, description: String, action: String, enabled: Boolean,
+    avatar: (@Composable () -> Unit)? = null,
     onEdit: () -> Unit, onRemove: (() -> Unit)? = null, onApply: () -> Unit,
 ) {
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (avatar != null) {
+                    avatar()
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (avatar != null) Text(description, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 IconButton(onClick = onEdit) { Icon(Icons.Outlined.Edit, "编辑$name", Modifier.size(20.dp)) }
                 if (onRemove != null) IconButton(onClick = onRemove) { Icon(Icons.Outlined.Delete, "移除$name", Modifier.size(20.dp)) }
             }
-            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (avatar == null) Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
             TextButton(onClick = onApply, enabled = enabled, modifier = Modifier.align(Alignment.End).testTag("apply-material")) {
                 Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))

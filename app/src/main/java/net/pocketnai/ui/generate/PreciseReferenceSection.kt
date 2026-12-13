@@ -42,7 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import net.pocketnai.ui.safety.SfwAsyncImage
 import net.pocketnai.R
 import net.pocketnai.domain.image.ImageGeometry
 import net.pocketnai.domain.image.PixelSize
@@ -220,8 +220,9 @@ private fun DirectorEntry(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            AsyncImage(
-                model = container.fileStore.resolve(reference.relativePath),
+            SfwAsyncImage(
+                file = container.fileStore.resolve(reference.relativePath),
+                sensitive = reference.sensitiveSource,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier

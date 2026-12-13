@@ -24,8 +24,12 @@ internal class GenerationParameterEditor(
         state.update { current ->
             val list = current.params.characters.toMutableList()
             if (index in list.indices) {
-                list.removeAt(index)
-                current.copy(params = current.params.copy(characters = list))
+                val removed = list.removeAt(index)
+                current.copy(
+                    params = current.params.copy(characters = list),
+                    directorReferences = current.directorReferences.filterNot { it.ownerCharacterId == removed.id }
+                        .mapIndexed { ordinal, ref -> ref.copy(ordinal = ordinal) },
+                )
             } else current
         }
     }

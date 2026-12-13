@@ -23,6 +23,15 @@ import net.pocketnai.PocketNaiApplication
 import net.pocketnai.data.openai.OpenAiImageSettings
 import net.pocketnai.data.settings.*
 import net.pocketnai.domain.model.CharacterPrompt
+import net.pocketnai.domain.model.GenerationDraft
+import net.pocketnai.domain.model.ImageModel
+import net.pocketnai.domain.image.PreparedReference
+import net.pocketnai.domain.model.DirectorReferenceKind
+import net.pocketnai.domain.model.ReferenceRole
+import net.pocketnai.domain.model.AvatarCrop
+import net.pocketnai.domain.image.ReferenceSource
+import net.pocketnai.core.Outcome
+import androidx.compose.ui.semantics.SemanticsActions
 import net.pocketnai.domain.prompt.TagSuggestionSource
 import net.pocketnai.testing.FakeBackgroundTasks
 import net.pocketnai.ui.LocalAppContainer
@@ -80,9 +89,9 @@ class GenerationPagesTest {
             CompositionLocalProvider(LocalAppContainer provides container) {
                 MaterialTheme(colorScheme = androidx.compose.material3.lightColorScheme()) {
                     val nav = rememberNavController()
+                    val library = remember { CharacterLibraryStore(isolated) }
                     NavHost(nav, Routes.HOME) {
                         composable(Routes.MATERIALS) {
-                            val library = remember { CharacterLibraryStore(isolated) }
                             PocketNaiPageFrame(nav, Routes.MATERIALS, true, false) {
                                 MaterialsScreen(nai, false, onUse = {
                                     nai.requestExpandSheet()
@@ -96,7 +105,7 @@ class GenerationPagesTest {
                                 GenerationSheetScaffold(false, expandSignal = referenceSignal + state.expandSheetSignal, sheetContent = { expanded, drag ->
                                     if (openAi) OpenAiImageSheet(images, expanded, {}, drag)
                                     else GenerateSheet(nai, state.copy(referenceTabSignal = referenceSignal),
-                                        expanded, true, null, {}, {}, headerDragModifier = drag)
+                                        expanded, true, null, {}, {}, headerDragModifier = drag, characterLibrary = library)
                                 }) { Text("画廊占位") }
                             }
                         }
@@ -114,9 +123,9 @@ class GenerationPagesTest {
         compose.onNodeWithTag("bottom-navigation").assertIsNotDisplayed()
     }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, target: SemanticsNodeInteraction = compose.onRoot()) {
         if (InstrumentationRegistry.getArguments().getString("drawerScreens") != "true") return
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val bitmap = target.captureToImage().asAndroidBitmap()
         File(base.getExternalFilesDir(null), "drawer-$name.png").outputStream().use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
@@ -191,6 +200,160 @@ class GenerationPagesTest {
             val draft = nai.state.value
             assertThat(draft.params.characters.single().negativePrompt).isEqualTo("glasses")
             assertThat(draft.submissionRevision).isEqualTo(0)
+        }
+    }
+
+    private fun fixturePhoto(asset: String): CharacterPhoto = kotlinx.coroutines.runBlocking {
+        val container = (base.applicationContext as PocketNaiApplication).container
+        val input = File(base.cacheDir, "$prefix.webp")
+        try {
+            base.assets.open("artist-lab/previews/$asset.webp").use { source ->
+                input.outputStream().use { source.copyTo(it) }
+            }
+            val result = container.referenceImageProcessor.import(
+                ReferenceSource.PickedUri(android.net.Uri.fromFile(input).toString()), null,
+            )
+            CharacterPhoto((result as Outcome.Success).value)
+        } finally { input.delete() }
+    }
+
+    @Test fun portraitEditorKeepsTheWholeReferenceAndBindsItToTheRole() {
+        val store = CharacterLibraryStore(isolated)
+        val photo = fixturePhoto("06f779af7edf7fd0-0")
+        val entry = SavedCharacter("月见", "long hair, white ribbon", "glasses", photo = photo)
+        store.save(entry)
+        store.save(SavedCharacter("风铃", "silver hair, blue ribbon",
+            photo = fixturePhoto("062f563e29926b94-0").copy(crop = AvatarCrop(.53f, .2f, 2.7f), precise = false)))
+        open(showMaterials = true)
+        compose.onNodeWithContentDescription("编辑月见").performClick()
+        compose.onNodeWithText("调整头像").performScrollTo().performClick()
+        compose.onNodeWithTag("avatar-zoom").performSemanticsAction(SemanticsActions.SetProgress) { it(2.4f) }
+        compose.onNodeWithTag("avatar-viewport").performTouchInput {
+            swipe(center, center.copy(x = center.x * .68f, y = center.y * 1.27f))
+        }
+        capture("crop", compose.onNode(hasAnyDescendant(hasTestTag("avatar-viewport")) and isDialog()))
+        compose.onNodeWithText("使用头像").performClick()
+        capture("photo-editor", compose.onNode(isDialog()))
+        compose.onNodeWithText("保存").performClick()
+        val saved = CharacterLibraryStore(isolated)
+        val edited = saved.entries.value.single { it.id == entry.id }
+        val portrait = requireNotNull(edited.photo)
+        assertThat(portrait.image).isEqualTo(photo.image)
+        assertThat(portrait.crop.zoom).isWithin(.01f).of(2.4f)
+        assertThat(portrait.crop.x).isGreaterThan(.5f)
+        assertThat(portrait.crop.y).isLessThan(.5f)
+        assertThat(saved.liveReferencePaths()).contains(photo.image.relativePath)
+        capture("portraits")
+        compose.onNodeWithText("带 Precise 添加").performClick()
+        compose.waitUntil(5_000) { nai.state.value.directorReferences.isNotEmpty() }
+        compose.onNodeWithTag("generation-Prompt").assertIsDisplayed()
+        visit("Characters")
+        capture("role-library")
+        back()
+        visit("References")
+        compose.onNodeWithText("Precise (1)").assertIsSelected()
+        capture("role-reference")
+        compose.runOnIdle {
+            val state = nai.state.value
+            val ref = state.activeReferences.single()
+            assertThat(state.referenceSource).isNull()
+            assertThat(state.vibeReferences).isEmpty()
+            assertThat(ref.role).isEqualTo(ReferenceRole.DIRECTOR)
+            assertThat(ref.directorKind).isEqualTo(DirectorReferenceKind.CHARACTER)
+            assertThat(ref.ownerCharacterId).isEqualTo(state.params.characters.single().id)
+            assertThat(ref.sha256).isEqualTo(photo.image.sha256)
+            assertThat(ref.relativePath).isEqualTo(photo.image.relativePath)
+            assertThat(ref.width).isEqualTo(photo.image.width)
+            assertThat(ref.height).isEqualTo(photo.image.height)
+            assertThat(state.submissionRevision).isEqualTo(0)
+            val draft = GenerationDraft(state.params, state.promptTemplate, state.negativeTemplate, state.allReferences)
+            val decoded = requireNotNull(GenerationDraftCodec.decode(GenerationDraftCodec.encode(draft)))
+            assertThat(decoded.references.single().ownerCharacterId).isEqualTo(decoded.params.characters.single().id)
+            assertThat(nai.addSavedCharacter(edited)).isNotNull()
+            assertThat(nai.state.value.params.characters).hasSize(1)
+            saved.delete(edited)
+            assertThat(saved.liveReferencePaths()).doesNotContain(photo.image.relativePath)
+            assertThat(nai.state.value.directorReferences.single()).isEqualTo(ref)
+            nai.removeCharacter(0)
+            assertThat(nai.state.value.directorReferences).isEmpty()
+            assertThat(nai.addSavedCharacter(saved.entries.value.single())).isNull()
+            assertThat(nai.state.value.params.characters).hasSize(1)
+            assertThat(nai.state.value.directorReferences).isEmpty()
+        }
+    }
+
+    @Test fun attachedPreciseDoesNotReplaceVibeAndMissingPhotoNeedsExplicitFallback() {
+        val photo = fixturePhoto("062f563e29926b94-0")
+        val entry = SavedCharacter("风铃", "silver hair", photo = photo)
+        CharacterLibraryStore(isolated).save(entry.copy(photo = photo.copy(
+            image = photo.image.copy(relativePath = "references/$prefix-missing.png"))))
+        open(showMaterials = true)
+        compose.onNodeWithText("带 Precise 添加").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("仅添加提示词").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { assertThat(nai.state.value.params.characters).isEmpty() }
+        compose.onNodeWithText("仅添加提示词").performClick()
+        compose.onNodeWithTag("generation-Prompt").assertIsDisplayed()
+        compose.runOnIdle {
+            assertThat(nai.state.value.params.characters).hasSize(1)
+            assertThat(nai.state.value.directorReferences).isEmpty()
+            nai.onVibeReferencePicked(ReferenceSource.LocalPath(photo.image.relativePath))
+        }
+        compose.waitUntil(5_000) { !nai.state.value.referenceBusy }
+        compose.runOnIdle {
+            val vibe = nai.state.value.vibeReferences.single()
+            assertThat(nai.addSavedCharacter(entry)).contains("Vibe")
+            assertThat(nai.state.value.vibeReferences.single()).isEqualTo(vibe)
+            assertThat(nai.state.value.params.characters).hasSize(1)
+        }
+    }
+
+    @Test fun currentPreciseCanBecomeOnlyAnAvatarWithoutAlteringTheDraft() {
+        val photo = fixturePhoto("062f563e29926b94-0")
+        val entry = SavedCharacter("风铃", "blue ribbons")
+        CharacterLibraryStore(isolated).save(entry)
+        open(showMaterials = true)
+        compose.runOnIdle { nai.addSavedCharacter(entry.copy(photo = photo)) }
+        compose.onNodeWithContentDescription("编辑风铃").performClick()
+        compose.onNodeWithContentDescription("选用参考图 1").performClick()
+        compose.onNodeWithText("使用头像").performClick()
+        compose.onNodeWithTag("role-precise").performScrollTo().performClick()
+        compose.onNodeWithText("仅用作头像").assertExists()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+        val updated = CharacterLibraryStore(isolated).entries.value.single()
+        assertThat(updated.photo).isEqualTo(photo.copy(precise = false))
+        compose.runOnIdle {
+            assertThat(nai.state.value.directorReferences.single().sha256).isEqualTo(photo.image.sha256)
+            assertThat(nai.state.value.params.characters).hasSize(1)
+        }
+    }
+
+    @Test fun v5RoleAndPreciseLimitsAreIndependentAndRemoveReindexesOnlyLinkedReferences() {
+        open()
+        compose.runOnIdle {
+            nai.onModelSelected(ImageModel.V5_FULL)
+            val slots = nai.state.value.remainingDirectorSlots
+            assertThat(slots).isGreaterThan(1)
+            assertThat(slots).isLessThan(CharacterPrompt.limitFor(ImageModel.V5_FULL))
+            fun role(n: Int) = SavedCharacter("角色 $n", "person $n", photo = CharacterPhoto(
+                PreparedReference("references/$n.png", 600, 900, 100L, "test-$n")))
+            repeat(slots) { assertThat(nai.addSavedCharacter(role(it))).isNull() }
+            val before = nai.state.value
+            assertThat(before.activeReferences).hasSize(slots)
+            assertThat(nai.addSavedCharacter(role(slots))).contains("Precise")
+            assertThat(nai.state.value).isEqualTo(before)
+            nai.removeCharacter(1)
+            val remaining = nai.state.value
+            assertThat(remaining.directorReferences.map { it.ordinal }).isEqualTo((0 until slots - 1).toList())
+            assertThat(remaining.directorReferences.map { it.ownerCharacterId })
+                .isEqualTo(remaining.params.characters.map { it.id })
+            assertThat(nai.addSavedCharacter(role(slots))).isNull()
+            val first = nai.state.value.directorReferences.first()
+            nai.onDirectorReferenceRemoved(first.id)
+            assertThat(nai.state.value.params.characters).hasSize(slots)
+            nai.removeCharacter(0)
+            assertThat(nai.state.value.directorReferences).hasSize(slots - 1)
+            assertThat(nai.state.value.submissionRevision).isEqualTo(0)
         }
     }
 

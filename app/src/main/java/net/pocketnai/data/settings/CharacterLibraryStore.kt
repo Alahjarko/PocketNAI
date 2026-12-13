@@ -9,6 +9,16 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import net.pocketnai.domain.model.CharacterPrompt
 import java.util.UUID
+import net.pocketnai.domain.image.PreparedReference
+import net.pocketnai.domain.model.AvatarCrop
+
+@Serializable
+data class CharacterPhoto(
+    val image: PreparedReference,
+    val crop: AvatarCrop = AvatarCrop(),
+    val precise: Boolean = true,
+    val sensitive: Boolean = false,
+)
 
 /** A reusable identity. Layout and instance IDs belong to the destination canvas. */
 @Serializable
@@ -17,6 +27,7 @@ data class SavedCharacter(
     val prompt: String,
     val negativePrompt: String = "",
     val id: String = UUID.randomUUID().toString(),
+    val photo: CharacterPhoto? = null,
 ) {
     fun instantiate() = CharacterPrompt(prompt = prompt, negativePrompt = negativePrompt)
 }
@@ -31,6 +42,8 @@ class CharacterLibraryStore(private val prefs: SharedPreferences) {
         }.sortedBy { it.name },
     )
     val entries = records.asStateFlow()
+
+    fun liveReferencePaths(): Set<String> = entries.value.mapNotNull { it.photo?.image?.relativePath }.toSet()
 
     fun save(item: SavedCharacter) {
         if (item.name.isBlank() || item.prompt.isBlank()) return

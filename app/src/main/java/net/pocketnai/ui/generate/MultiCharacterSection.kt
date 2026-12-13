@@ -68,7 +68,10 @@ fun MultiCharacterSection(
     var toSave by remember { mutableStateOf<SavedCharacter?>(null) }
     if (characterLibrary != null) {
         LaunchedEffect(characters.size) { if (characters.isNotEmpty()) expanded = true }
-        toSave?.let { CharacterEditor(it, characterLibrary::save, dismiss = { toSave = null }) }
+        toSave?.let {
+            CharacterEditor(it, characterLibrary::save, directors = suggestionState?.directorReferences.orEmpty(),
+                dismiss = { toSave = null })
+        }
     }
     var positionsOpen by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -145,7 +148,8 @@ fun MultiCharacterSection(
                         onUpdate = { onUpdateCharacter(index, it) },
                         onDelete = { onRemoveCharacter(index) },
                         onSave = if (characterLibrary != null) ({
-                            toSave = SavedCharacter("", character.prompt, character.negativePrompt)
+                            val linked = suggestionState?.directorReferences?.firstOrNull { it.ownerCharacterId == character.id }
+                            toSave = SavedCharacter("", character.prompt, character.negativePrompt, photo = linked?.asCharacterPhoto())
                         }) else null,
                         showPosition = useCoordinates,
                         macros = macros,
