@@ -176,6 +176,17 @@ interface GenerationDao {
     @Query("UPDATE generations SET deletedAt = :deletedAt, updatedAt = :deletedAt WHERE id = :generationId")
     suspend fun markDeleted(generationId: String, deletedAt: Long)
 
+    @androidx.room.RawQuery
+    suspend fun galleryTargets(query: androidx.sqlite.db.SupportSQLiteQuery): List<GalleryTarget>
+
+    @Query("UPDATE generations SET deletedAt = :deletedAt, updatedAt = :now WHERE id IN (:ids)")
+    suspend fun setDeletion(ids: List<String>, deletedAt: Long?, now: Long)
+
+    @Transaction
+    suspend fun setDeleted(ids: Set<String>, deleted: Boolean, now: Long) {
+        ids.chunked(500).forEach { setDeletion(it, if (deleted) now else null, now) }
+    }
+
     @Query("UPDATE generations SET deletedAt = NULL, updatedAt = :updatedAt WHERE id = :generationId")
     suspend fun restore(generationId: String, updatedAt: Long)
 

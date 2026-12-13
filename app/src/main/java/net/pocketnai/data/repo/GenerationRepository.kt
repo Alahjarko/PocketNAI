@@ -1,5 +1,7 @@
 package net.pocketnai.data.repo
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+
 import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -155,13 +157,25 @@ class GenerationRepository(
             }
         }.flowOn(Dispatchers.Default)
 
-    fun observeImageSafety(): Flow<List<Pair<net.pocketnai.data.local.ImageSafetyRow, Boolean>>> =
-        dao.observeImageSafetyRows().map { rows -> rows.map { row ->
-            row to (net.pocketnai.domain.safety.SfwPolicy.containsSensitivePrompt(row.prompt) ||
-                net.pocketnai.domain.metadata.HistoryCharacters.decode(row.charactersJson).any {
-                    net.pocketnai.domain.safety.SfwPolicy.containsSensitivePrompt(it.prompt)
-                })
-        } }.flowOn(Dispatchers.Default)
+    fun observeImageSafety() = kotlinx.coroutines.flow.flow {
+        val index = ImageSafetyIndex()
+        dao.observeImageSafetyRows().distinctUntilChanged().collect { emit(index.classify(it)) }
+    }.flowOn(Dispatchers.Default)
+
+    suspend fun selectedTargets(
+        filter: net.pocketnai.domain.model.GalleryFilter, ids: Set<String>,
+    ): List<net.pocketnai.data.local.GalleryTarget> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        if (net.pocketnai.domain.model.GallerySearch.terms(filter.query).distinct().size > 128) {
+            return@withContext observeGalleryWindow(filter, Int.MAX_VALUE).first().items
+                .filter { it.imageId in ids }.map { net.pocketnai.data.local.GalleryTarget(it.imageId, it.generationId) }
+        }
+        ids.chunked(500).flatMap { chunk ->
+            dao.galleryTargets(net.pocketnai.data.local.GalleryQueries.build(filter, chunk.size, selected = chunk))
+        }
+    }
+
+    suspend fun setDeleted(ids: Set<String>, deleted: Boolean) = dao.setDeleted(ids, deleted, clock())
 
     data class QueuedGeneration(val id: String, val submittedAt: Long, val request: GenerationRequest,
         val promptTemplate: String, val accountFingerprint: String,

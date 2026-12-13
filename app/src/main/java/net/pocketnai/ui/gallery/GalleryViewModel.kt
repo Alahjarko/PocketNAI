@@ -151,27 +151,25 @@ class GalleryViewModel(
         _selectedImageIds.value = emptySet()
     }
 
-    fun batchToggleFavorite(items: List<GalleryItem>) {
+    fun batchToggleFavorite() {
         val selectedIds = _selectedImageIds.value
         val filter = _filter.value
         viewModelScope.launch {
-            val targets = repository.galleryOrder(filter).filter { it in selectedIds }
+            val targets = repository.selectedTargets(filter, selectedIds).map { it.imageId }
             val favoriteIds = favorites.observeFavoriteIds().first()
             val targetFavoriteState = !targets.all { it in favoriteIds }
-            targets.forEach { id ->
-                favorites.setFavorite(id, favorite = targetFavoriteState)
-            }
+            favorites.setFavorites(targets, targetFavoriteState)
         }
     }
 
-    fun batchDelete(items: List<GalleryItem>) {
+    fun batchDelete() {
         val selectedIds = _selectedImageIds.value
         val filter = _filter.value
         exitSelectionMode()
         viewModelScope.launch {
-            val targets = repository.observeGalleryWindow(filter, Int.MAX_VALUE).first().items.filter { it.imageId in selectedIds }
+            val targets = repository.selectedTargets(filter, selectedIds)
             val generationIds = targets.map { it.generationId }.toSet()
-            generationIds.forEach { repository.markDeleted(it) }
+            repository.setDeleted(generationIds, true)
             _undoGenerationIds.value = generationIds
             purgeJob?.cancel()
             purgeJob = viewModelScope.launch {
@@ -236,7 +234,7 @@ class GalleryViewModel(
         if (ids.isEmpty()) return
         purgeJob?.cancel()
         viewModelScope.launch {
-            ids.forEach { repository.undoDelete(it) }
+            repository.setDeleted(ids, false)
             _undoGenerationIds.value = emptySet()
         }
     }

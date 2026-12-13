@@ -9,8 +9,6 @@ import net.pocketnai.data.chat.ChatStore
 import net.pocketnai.data.local.*
 import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.model.*
-import net.pocketnai.domain.safety.SfwPolicy
-import net.pocketnai.domain.metadata.HistoryCharacters
 import org.junit.Test
 import java.io.File
 import java.util.UUID
@@ -56,14 +54,26 @@ class RuntimeBenchmarkTest {
             val targets = order.take(200)
             measure("favorite200") { round ->
                 val add = round % 2 == 0
-                targets.forEach { favorites.setFavorite(it, add) }
+                favorites.setFavorites(targets, add)
                 check(db.favoriteImageDao().count() == if (add) 200 else 0)
             }
+            favorites.setFavorites(order, true)
+            favorites.setFavorites(order, true)
+            check(db.favoriteImageDao().count() == order.size)
+            val selected = dao.galleryTargets(GalleryQueries.build(
+                filter.copy(favoritesOnly = true, query = "sky"), 3, selected = listOf("i0", "i1", "missing")))
+            check(selected.size == 2 && selected.all { it.generationId == "g0" })
+            dao.setDeleted(setOf("g0"), true, 100)
+            check(dao.galleryIds(GalleryQueries.build(filter, Int.MAX_VALUE, true)).size == order.size - 4)
+            dao.setDeleted(setOf("g0"), false, 101)
+            check(dao.galleryIds(GalleryQueries.build(filter, Int.MAX_VALUE, true)) == order)
+            favorites.setFavorites(order, false)
+            check(db.favoriteImageDao().count() == 0)
+            val safety = ImageSafetyIndex()
             measure("safety1200") { round ->
                 dao.updateExportedUri("i0", "fixture:$round")
                 val rows = dao.observeImageSafetyRows().first()
-                val flags = rows.map { row -> SfwPolicy.containsSensitivePrompt(row.prompt) ||
-                    HistoryCharacters.decode(row.charactersJson).any { SfwPolicy.containsSensitivePrompt(it.prompt) } }
+                val flags = safety.classify(rows).map { it.second }
                 check(flags.size == 1200 && flags.none { it })
             }
             val store = ChatStore(db.chatConversationDao(), dir)

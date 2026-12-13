@@ -34,6 +34,12 @@ class FavoriteImageRepository(
     fun observeIsFavorite(imageId: String): Flow<Boolean> = dao.observeIsFavorite(imageId)
 
     /** 收藏与取消收藏共用一个入口，避免两处各写一遍"该插还是该删"。 */
+    suspend fun setFavorites(ids: Collection<String>, favorite: Boolean) {
+        if (ids.isEmpty()) return
+        val now = clock()
+        dao.setAll(ids.map { FavoriteImageEntity(imageId = it, createdAt = now) }, favorite)
+    }
+
     suspend fun setFavorite(imageId: String, favorite: Boolean) {
         if (favorite) {
             dao.add(FavoriteImageEntity(imageId = imageId, createdAt = clock()))

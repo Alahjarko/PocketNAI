@@ -496,7 +496,7 @@ internal fun GalleryPane(
                     },
                     onFavorite = {
                         haptics.confirm()
-                        viewModel.batchToggleFavorite(items)
+                        viewModel.batchToggleFavorite()
                     },
                     onShare = {
                         haptics.tick()
@@ -608,7 +608,7 @@ internal fun GalleryPane(
                 TextButton(
                     onClick = {
                         confirmBatchDelete = false
-                        viewModel.batchDelete(items)
+                        viewModel.batchDelete()
                     },
                 ) {
                     Text(

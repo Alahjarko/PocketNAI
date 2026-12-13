@@ -35,6 +35,18 @@ interface FavoriteImageDao {
     @Query("DELETE FROM favorite_images WHERE imageId = :imageId")
     suspend fun remove(imageId: String)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addAll(rows: List<FavoriteImageEntity>)
+
+    @Query("DELETE FROM favorite_images WHERE imageId IN (:ids)")
+    suspend fun removeAll(ids: List<String>)
+
+    @androidx.room.Transaction
+    suspend fun setAll(rows: List<FavoriteImageEntity>, favorite: Boolean) {
+        if (favorite) addAll(rows)
+        else rows.chunked(500).forEach { chunk -> removeAll(chunk.map { it.imageId }) }
+    }
+
     @Query("SELECT COUNT(*) FROM favorite_images")
     suspend fun count(): Int
 }
