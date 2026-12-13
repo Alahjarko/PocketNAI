@@ -992,6 +992,8 @@ class GenerationRepository(
      * 只有真的还需要编码的图才该计入本次费用。判定条件与 [vibeBase64For] 完全一致
      * （同一个缓存键），因此不会出现"按钮说免费、实际扣了 2"的偏差。
      */
+    val vibeRevision get() = fileStore.vibeRevision
+
     fun isVibeEncoded(reference: ReferenceImage, model: ImageModel): Boolean =
         fileStore.resolve(fileStore.vibeRelativePath(vibeCacheKey(reference, model))).isFile
 

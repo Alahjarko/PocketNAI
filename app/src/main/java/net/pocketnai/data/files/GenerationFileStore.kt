@@ -1,5 +1,7 @@
 package net.pocketnai.data.files
 
+import kotlinx.coroutines.flow.update
+
 import android.content.Context
 import android.os.StatFs
 import net.pocketnai.data.network.ZipImageExtractor
@@ -63,8 +65,11 @@ class GenerationFileStore(context: Context) {
     fun writeReference(sha256: String, bytes: ByteArray): File =
         writeContentAddressed(referencesRoot, sha256 + PNG_SUFFIX, bytes)
 
+    private val vibeChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val vibeRevision: kotlinx.coroutines.flow.StateFlow<Long> get() = vibeChanges
+
     fun writeVibe(cacheKey: String, bytes: ByteArray): File =
-        writeContentAddressed(vibesRoot, cacheKey + VIBE_SUFFIX, bytes)
+        writeContentAddressed(vibesRoot, cacheKey + VIBE_SUFFIX, bytes).also { vibeChanges.update { it + 1 } }
 
     private fun writeContentAddressed(root: File, fileName: String, bytes: ByteArray): File {
         val target = File(root, fileName)
@@ -210,7 +215,7 @@ class GenerationFileStore(context: Context) {
         }
 
         val removedReferences = removeUnreferenced(referencesRoot, referencedRelativePaths) +
-            removeUnreferenced(vibesRoot, referencedRelativePaths)
+            removeUnreferenced(vibesRoot, referencedRelativePaths).also { if (it > 0) vibeChanges.update { n -> n + 1 } }
 
         return CleanupReport(
             removedGenerationDirs = removedDirs,

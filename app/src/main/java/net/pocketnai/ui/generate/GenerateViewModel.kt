@@ -410,11 +410,12 @@ class GenerateViewModel(
      * 仅保留给隔离回归的内存注入。分钟时钟负责订阅到期后的本地报价重算。
      */
     val costEstimate: StateFlow<GenerationCostEstimate> = combine(
-        _state,
+        _state.distinctUntilChanged { previous, next -> previous.sameQuoteInputs(next) },
         accountBalanceRepository.state,
         settingsStore.subscriptionOverride,
         net.pocketnai.core.minuteTicks(clock),
-    ) { state, balance, override, _ ->
+        repository.vibeRevision,
+    ) { state, balance, override, _, _ ->
         // Vibe 是否已编码要查磁盘，挪到 IO 上做；一次最多查 4 个文件。
         withContext(Dispatchers.IO) {
             costCalculator.estimate(pricingContextOf(state, balance, override))
@@ -464,7 +465,8 @@ class GenerateViewModel(
             nowEpochSeconds = clock() / 1000L,
             override = override,
         )
-        val vibes = state.activeReferences.filter { it.role == ReferenceRole.VIBE }
+        val active = state.activeReferences
+        val vibes = active.filter { it.role == ReferenceRole.VIBE }
         val uncachedVibes = vibes.count { !repository.isVibeEncoded(it, state.params.model) }
         return AnlasPricingContext(
             params = state.params,
@@ -483,7 +485,7 @@ class GenerateViewModel(
             },
             hasBaseImage = state.referenceSource != null,
             // 只有 Precise Reference 的参考图按张收费；图生图的起点图不额外收费。
-            referenceImageCount = state.activeReferences.count { it.role == ReferenceRole.DIRECTOR },
+            referenceImageCount = active.count { it.role == ReferenceRole.DIRECTOR },
             vibeCount = vibes.size,
             uncachedVibeCount = uncachedVibes,
             // 官方式子把 Strength 当作基础费用的乘数；图生图/重绘用的是请求里真正发出去的那个值：
