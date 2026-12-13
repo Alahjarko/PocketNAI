@@ -71,6 +71,8 @@ def read_manifest(path):
 
 
 def verify(path, expected_code=None, xml_output=None):
+    if not __debug__:
+        raise RuntimeError("Manifest assertions require Python without -O")
     root = read_manifest(path)
     if xml_output:
         ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
