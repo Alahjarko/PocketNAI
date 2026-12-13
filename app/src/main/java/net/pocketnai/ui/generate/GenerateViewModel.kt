@@ -317,7 +317,7 @@ class GenerateViewModel(
      * 读取是同步的：草稿是一个很小的首选项文件，与 [net.pocketnai.data.security.CredentialStore]
      * 的做法一致；异步读会让表单先闪一下出厂默认值，反而更糟。
      */
-    private val naiGenerationGate = net.pocketnai.domain.model.SerialGenerationGate()
+    internal val generationCoordinator = GenerationCoordinator(repository)
     private val _state = MutableStateFlow(restoreDraft())
     private val editor = GenerationParameterEditor(
         _state, { settingsStore.opusV5PresetEnabled.value && isOpusV5Normal(it) },
@@ -1526,11 +1526,11 @@ class GenerateViewModel(
         )
 
         val submittedAt = clock()
-        val epoch = naiGenerationGate.epoch
+        val epoch = generationCoordinator.epoch
         // Preparation runs immediately even while another request owns the serial gate.
         val account = artistLabAccount()
         val background = try {
-            backgroundTasks.begin(net.pocketnai.domain.task.BackgroundTasks.Kind.NOVEL_AI_IMAGE) { naiGenerationGate.stopPending() }
+            backgroundTasks.begin(net.pocketnai.domain.task.BackgroundTasks.Kind.NOVEL_AI_IMAGE) { generationCoordinator.stopPending() }
         } catch (_: net.pocketnai.domain.task.BackgroundTaskUnavailable) {
             _state.update { it.copy(error = AppError.of(ErrorCode.UNKNOWN,
                 detail = net.pocketnai.domain.task.BackgroundTaskUnavailable.MESSAGE)) }
@@ -1544,20 +1544,18 @@ class GenerateViewModel(
             try {
                 withContext(kotlinx.coroutines.NonCancellable) {
                     background.awaitReady()
-                    naiGenerationGate.run(epoch) {
+                    generationCoordinator.runNovelAi(epoch) {
                         val task = prepared.await().also { queued = it }
-                        val before = accountBalanceRepository.latestOrNull()
-                        val billing = before?.let { BillingSession(it, clock() - it.fetchedAtMillis,
-                            ObservedBalanceChange.DEFAULT_MAX_PRE_SNAPSHOT_AGE_MS, task.request.params.sampleCount) }
+                        val billing = billingSession(task.request.params.sampleCount)
                         _state.update { it.copy(completedImages = 0) }
-                        repository.generate(task.request, task.promptTemplate, queued = task,
-                            beforeSend = { background.ensureRunning() }).collect { event ->
+                        GenerationCoordinator.NovelTask(task.request, task.promptTemplate, queued = task,
+                            beforeSend = { background.ensureRunning() }) { event ->
                             when (event) {
                                 is GenerationEvent.Started -> Unit
                                 is GenerationEvent.Final -> _state.update { it.copy(completedImages = it.completedImages + 1) }
                                 is GenerationEvent.ItemError -> _state.update { it.copy(error = event.error) }
                                 is GenerationEvent.FatalError -> {
-                                    naiGenerationGate.stopPending()
+                                    generationCoordinator.stopPending()
                                     repository.failQueued(task.id, event.error)
                                     previewStore.clear(event.generationId)
                                     _state.update { it.copy(error = event.error) }
@@ -1589,7 +1587,7 @@ class GenerateViewModel(
                         detail = "任务异常结束，结果及计费待确认；请核对画廊，未自动重试")
                         else AppError.of(ErrorCode.INVALID_PARAMS, detail = "任务准备未完成，图片请求未发送")
                 }
-                if (failure !is net.pocketnai.domain.model.SerialGenerationGate.Stopped) naiGenerationGate.stopPending()
+                if (failure !is net.pocketnai.domain.model.SerialGenerationGate.Stopped) generationCoordinator.stopPending()
                 withContext(kotlinx.coroutines.NonCancellable) {
                     val task = queued ?: runCatching { prepared.await() }.getOrNull()
                     task?.let { repository.failQueued(it.id, error) }
@@ -1636,6 +1634,16 @@ class GenerateViewModel(
         _state.update { it.copy(externalGenerationActive = true) }
         return true
     }
+    internal suspend fun <T> withExternalGeneration(busy: () -> Nothing, block: suspend () -> T): T {
+        if (!reserveExternalGeneration()) busy()
+        return try {
+            awaitStartup()
+            block()
+        } finally {
+            releaseExternalGeneration()
+        }
+    }
+
     fun releaseExternalGeneration() { _state.update { it.copy(externalGenerationActive = false) } }
 
     fun artistLabAccount(): String? = credentialStore?.hint()?.fingerprint
@@ -1690,9 +1698,7 @@ class GenerateViewModel(
     ): List<net.pocketnai.domain.chat.ChatImage> {
         if (_state.value.inFlight || _state.value.externalGenerationActive || _state.value.referenceBusy || (_state.value.artistLabActive && !fromArtistLab))
             throw net.pocketnai.domain.chat.ChatFailure("另一个图片任务正在执行，请等待完成")
-        val before = accountBalanceRepository.latestOrNull()
-        val billing = before?.let { BillingSession(it, clock() - it.fetchedAtMillis,
-            ObservedBalanceChange.DEFAULT_MAX_PRE_SNAPSHOT_AGE_MS, params.sampleCount) }
+        val billing = billingSession(params.sampleCount)
         val images = mutableListOf<net.pocketnai.domain.chat.ChatImage>()
         val background = externalProtection ?: if (fromArtistLab) null else backgroundTasks.begin(
             net.pocketnai.domain.task.BackgroundTasks.Kind.NOVEL_AI_IMAGE) { }
@@ -1701,7 +1707,7 @@ class GenerateViewModel(
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 background?.awaitReady()
                 awaitStartup()
-                naiGenerationGate.run {
+                generationCoordinator.runNovelAi {
                     val profile = ModelCatalog.profileOf(params.model)
                     val mode = when {
                         references.any { it.role == ReferenceRole.IMG2IMG } -> GenerationMode.IMG2IMG
@@ -1709,8 +1715,8 @@ class GenerateViewModel(
                         else -> GenerationMode.TXT2IMG
                     }
                     val request = GenerationRequest(params = params, mode = mode, references = references).withActiveReferences(profile)
-                    repository.generate(request, params.prompt, expectedAccountFingerprint,
-                        beforeSend = { background?.ensureRunning(); verifySend(); if (fromArtistLab) onStarted(it) }, templatesResolved = templatesResolved).collect { event ->
+                    GenerationCoordinator.NovelTask(request, params.prompt, expectedAccountFingerprint,
+                        beforeSend = { background?.ensureRunning(); verifySend(); if (fromArtistLab) onStarted(it) }, templatesResolved = templatesResolved) { event ->
                         when (event) {
                             is GenerationEvent.Final -> {
                                 val image = event.image
@@ -1748,6 +1754,10 @@ class GenerateViewModel(
         } finally { background?.close(); _state.update { it.copy(inFlight = it.homeOutstanding > 0) } }
         if (images.isEmpty()) throw net.pocketnai.domain.chat.ChatFailure("没有收到最终图片，未自动重试")
         return images
+    }
+
+    private fun billingSession(count: Int) = accountBalanceRepository.latestOrNull()?.let {
+        BillingSession(it, clock() - it.fetchedAtMillis, ObservedBalanceChange.DEFAULT_MAX_PRE_SNAPSHOT_AGE_MS, count)
     }
 
     private fun formatGenerationDescription(state: UiState): String {

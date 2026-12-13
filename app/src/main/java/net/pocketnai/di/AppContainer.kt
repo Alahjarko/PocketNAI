@@ -140,16 +140,14 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                         if (openAiImageSettings.provider.value != net.pocketnai.domain.openai.ImageProvider.OPEN_AI || authorizationKey() != account) {
                             throw net.pocketnai.domain.chat.ChatFailure("图片服务或密钥已改变，本张未发送")
                         }
-                        if (!generateViewModel.reserveExternalGeneration()) {
+                        return generateViewModel.withExternalGeneration({
                             throw net.pocketnai.domain.chat.ChatFailure("另一个图片任务正在执行，请等待完成")
-                        }
-                        try {
-                            awaitStartup()
+                        }) {
                             val saved = mutableListOf<net.pocketnai.domain.chat.ChatImage>()
-                            openAiImageRepository.generate(
+                            generateViewModel.generationCoordinator.runOpenAi(openAiImageRepository,
                                 net.pocketnai.domain.openai.OpenAiImageDraft(params, references),
                                 beforeSend = beforeSend,
-                            ).collect { event ->
+                            ) { event ->
                                 when (event) {
                                     is net.pocketnai.data.repo.GenerationEvent.Final -> {
                                         val img = net.pocketnai.domain.chat.ChatImage(
@@ -164,9 +162,7 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                                     else -> Unit
                                 }
                             }
-                            return saved
-                        } finally {
-                            generateViewModel.releaseExternalGeneration()
+                            saved
                         }
                     }
                 }, settingsStore.chatEnabled, chatAttachmentStore, backgroundTasks = backgroundTasks,

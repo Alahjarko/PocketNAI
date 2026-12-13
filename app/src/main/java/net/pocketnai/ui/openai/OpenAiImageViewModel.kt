@@ -123,7 +123,7 @@ class OpenAiImageViewModel(
                 withContext(NonCancellable) {
                     background.awaitReady()
                     awaitStartup()
-                    repository.generate(frozen, beforeSend = background::ensureRunning).collect { event -> when (event) {
+                    nai.generationCoordinator.runOpenAi(repository, frozen, beforeSend = background::ensureRunning) { event -> when (event) {
                         is GenerationEvent.Final -> _state.update { it.copy(completed = it.completed + 1) }
                         is GenerationEvent.FatalError -> _state.update { it.copy(message = event.error.detail ?: "OpenAI 生成未完成，未重试") }
                         is GenerationEvent.ItemError -> _state.update { it.copy(message = event.error.detail) }

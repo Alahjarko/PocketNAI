@@ -133,20 +133,20 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
         if (p.nai != null) {
             container.generateViewModel.generateForMcp(p.nai, p.account, protection, beforeSend, p.references) { onImage(it.imageId) }
         } else {
-            if (!container.generateViewModel.reserveExternalGeneration()) throw McpToolFailure("另一项图片任务正在执行，请等待完成")
-            try {
-                container.awaitStartup()
+            container.generateViewModel.withExternalGeneration({
+                throw McpToolFailure("另一项图片任务正在执行，请等待完成")
+            }) {
                 beforeSend()
-                container.openAiImageRepository.generate(OpenAiImageDraft(p.openai!!, p.references), beforeSend = {
+                container.generateViewModel.generationCoordinator.runOpenAi(container.openAiImageRepository, OpenAiImageDraft(p.openai!!, p.references), beforeSend = {
                     beforeSend()
                     protection.ensureRunning()
                     if (McpJobStore.digest(container.openAiImageSettings.apiKey().orEmpty()) != p.account) throw McpToolFailure("生图密钥已改变")
-                }).collect { event -> when (event) {
+                }) { event -> when (event) {
                     is GenerationEvent.Final -> onImage(event.image.id)
                     is GenerationEvent.FatalError, is GenerationEvent.ItemError -> throw McpToolFailure("生成未完成，请核对画廊；没有重试")
                     else -> Unit
                 } }
-            } finally { container.generateViewModel.releaseExternalGeneration() }
+            }
         }
         Unit
     }
