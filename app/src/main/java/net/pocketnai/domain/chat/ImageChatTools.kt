@@ -48,7 +48,7 @@ object ImageChatTools {
     private val singleSchema = buildJsonArray {
         add(function("get_generation_settings", "读取当前图像模型和画布设置，不读取任何密钥。", buildJsonObject {}, emptyList()))
         add(function("generate_image", "根据用户要求生成一张 NovelAI 图片；可能消耗 Anlas。", buildJsonObject {
-            put("prompt", text("English positive tags")); put("negative_prompt", text("English negative tags"))
+            put("prompt", text("English positive tags or V5 page layout, panel descriptions and quoted dialogue in the requested language")); put("negative_prompt", text("English negative tags"))
             put("model", buildJsonObject { put("type", "string"); put("enum", JsonArray(ImageModel.entries.map { JsonPrimitive(it.apiModelId) })) })
             put("width", number("integer", "画布宽度（256–2048，64 步长）")); put("height", number("integer", "画布高度（256–2048，64 步长）"))
             put("seed", number("integer", "固定随机种子（非负整数）"))

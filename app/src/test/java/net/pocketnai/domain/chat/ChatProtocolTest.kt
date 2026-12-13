@@ -539,7 +539,7 @@ class ChatProtocolTest {
 
         // 双模式内置与自定义创作 Skill 目录及工具解析
         assertThat(ChatSkillTool.BUILT_INS.map { it.id })
-            .containsExactly("tag-craft", "multi-character", "character-storyboard").inOrder()
+            .containsExactly("tag-craft", "multi-character", "character-storyboard", "v5-comic-page").inOrder()
         assertThat(ChatSkillTool.parseSkillId(ToolCall("sk1", "load_skill", """{"skill_id":"tag-craft"}""")))
             .isEqualTo("tag-craft")
         assertThat(runCatching { ChatSkillTool.parseSkillId(ToolCall("sk2", "load_skill", """{"skill_id":"../soul"}""")) }.isFailure).isTrue()

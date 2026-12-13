@@ -72,6 +72,13 @@ object ChatSkillTool {
             description = "针对特定作品角色或连续差分/漫画分镜：优先用 web_search 交叉核对官方外貌锚点，锁定统一角色与画风串后用 generate_images 规划多图。",
             fallbackBody = "# 角色考据与连续分镜\n不确定角色设定且搜索可用时先用 web_search 核实外貌服饰锚点；固定角色核心特征与画风串，通过景别与姿态变化调用 generate_images 规划连贯分镜。",
         ),
+        BuiltInSpec(
+            id = "v5-comic-page",
+            name = "V5 整页漫画",
+            shortLabel = "整页漫画",
+            description = "用 NovelAI V5 在一张图里完成多格漫画，安排阅读顺序、角色站位与气泡对白。一页一张，多页按页规划。",
+            fallbackBody = "# V5 整页漫画\n一页四格只调用一次 generate_image。先写格数与阅读顺序，再逐格写位置、动作与对白。多页才用 generate_images 按页提交。只要提示词时不要出图。",
+        ),
     )
 
     val schema: JsonObject = buildJsonObject {
@@ -84,7 +91,7 @@ object ChatSkillTool {
                 put("properties", buildJsonObject {
                     put("skill_id", buildJsonObject {
                         put("type", "string")
-                        put("description", "技能目录中列出的 skill_id，例如 tag-craft、multi-character、character-storyboard")
+                        put("description", "技能目录中列出的 skill_id，例如 tag-craft、multi-character、character-storyboard、v5-comic-page")
                     })
                 })
                 put("required", buildJsonArray { add(JsonPrimitive("skill_id")) })

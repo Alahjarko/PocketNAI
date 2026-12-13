@@ -688,6 +688,19 @@ internal fun ChatZeroStateStarters(
                 },
             )
             StarterSuggestionCard(
+                icon = Icons.Default.Dashboard,
+                title = "用 V5 画一页漫画",
+                subtitle = "在一张图里安排分格、人物动作和对白",
+                skillBadge = "整页漫画",
+                onClick = {
+                    onSelectStarter(
+                        "请帮我用 NovelAI V5 画一页四格漫画，从上往下阅读，故事是：",
+                        "v5-comic-page",
+                        false,
+                    )
+                },
+            )
+            StarterSuggestionCard(
                 icon = Icons.Default.BurstMode,
                 title = "角色设定考据与连续差分 / 分镜",
                 subtitle = "核实官方外貌服饰锚点，规划一组连贯动作或表情分镜",

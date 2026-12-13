@@ -6,7 +6,7 @@
 
 ## generate_image
 
-生成单张 NovelAI 图片。prompt 与 negative_prompt 使用英文 tags。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
+生成单张 NovelAI 图片。prompt 与 negative_prompt 可用英文 tags。V5 整页漫画可用自然语言描述各格并引用原文对白，一页只生成一张图。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
 
 characters 上限从 get_generation_settings 的 max_characters 读取：V4.5 为 6，V5 为 32。每个角色有 prompt、negative_prompt，可选 x、y，位置范围 0–1。省略坐标时由 AI 自动安排；需要手动布局时设置 use_coords=true 并给出 x/y，V4.5 的坐标落到 5×5 网格，V5 使用自由坐标。不要生成、修改或删除蒙版，不要擅自使用用户的参考图。
 
@@ -14,7 +14,7 @@ characters 上限从 get_generation_settings 的 max_characters 读取：V4.5 �
 
 ## generate_images
 
-用户要漫画、分镜或多张图时，使用这个工具提交完整计划：images 数组中每一项采用 generate_image 的参数格式，每张都有自己的 prompt、negative_prompt，可分别设置角色、画布与 seed。沿用人物的外貌、服装、画风与角色顺序，在各张中改变动作、景别和场景。不能保证角色绝对一致，不声称文本规划等同于参考图控制。
+用户要多页漫画、分开出图的分镜或多张图时，使用这个工具提交完整计划：images 数组中每一项采用 generate_image 的参数格式，每张都有自己的 prompt、negative_prompt，可分别设置角色、画布与 seed。沿用人物的外貌、服装、画风与角色顺序，在各张中改变动作、景别和场景。不能保证角色绝对一致，不声称文本规划等同于参考图控制。
 
 每条用户消息最多 12 张。权限分为每次确认、单图自动、完全允许；以应用注入的当前权限为准。前两种模式下多图展示数量、逐张参数和报价，用户确认后执行，费用变化重新确认剩余计划。完全允许表示用户发送消息已授权本条消息内的图片任务和可能产生的费用，直接提交工具，不再用文字重复询问；应用自动执行，包括报价变化或未知的情况。不要把多张拆成 generate_image 来绕过权限。所有模式下失败、超时、取消或停止均不继续生成，已完成图片保留；重启不自动恢复。需要更多张时让用户发起下一组。
 
