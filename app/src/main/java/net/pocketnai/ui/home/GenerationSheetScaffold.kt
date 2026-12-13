@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -45,6 +46,8 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -321,6 +324,17 @@ internal fun GenerationSheetScaffold(
         )
     }
 
+    val navigation = LocalSheetNavigation.current
+    val navHeight = navigation?.height ?: 0.dp
+    val navPx = with(density) { navHeight.toPx() }
+    val visualProgress = remember(progress, backProgress) {
+        { (progress.value * (1f - backProgress.value)).coerceIn(0f, 1f) }
+    }
+    DisposableEffect(navigation, visualProgress) {
+        navigation?.progress = visualProgress
+        onDispose { navigation?.progress = null }
+    }
+
     fun effectivePeekPx(): Float =
         if (measuredHeaderPx > 0f) handlePx + measuredHeaderPx else fallbackPeekPx
 
@@ -330,7 +344,7 @@ internal fun GenerationSheetScaffold(
 
     fun collapsedOffset(): Float =
         if (scaffoldHeight <= 0f) 0f
-        else (scaffoldHeight - effectivePeekPx()).coerceAtLeast(expandedOffset())
+        else (scaffoldHeight - navPx - effectivePeekPx()).coerceAtLeast(expandedOffset())
 
     fun sheetRange(): Float = (collapsedOffset() - expandedOffset()).coerceAtLeast(1f)
 
@@ -344,6 +358,7 @@ internal fun GenerationSheetScaffold(
     }
 
     val bodyCollapseController = remember(
+        navPx,
         bodyMinCollapsePx,
         bodyMinFlingDistPx,
         bodyFlingVelocityPx,
@@ -403,7 +418,7 @@ internal fun GenerationSheetScaffold(
         var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         return Modifier
             .onGloballyPositioned { coords = it }
-            .pointerInput(thresholdPx, flingVelocityPx) {
+            .pointerInput(navPx, thresholdPx, flingVelocityPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downRootY = coords?.localToRoot(down.position)?.y ?: down.position.y
@@ -496,7 +511,23 @@ internal fun GenerationSheetScaffold(
             .clipToBounds()
             .onSizeChanged { scaffoldHeight = it.height.toFloat() },
     ) {
-        content(PaddingValues(bottom = effectivePeekDp))
+        content(PaddingValues(bottom = effectivePeekDp + navHeight))
+
+        // Register after the gallery's handlers: the expanded foreground panel closes first.
+        // Includes an opening animation, so back cannot leave halfway through expanding.
+        PredictiveBackHandler(enabled = targetExpanded || progress.value > 0.01f) { events ->
+            try {
+                events.collect { event -> backProgress.snapTo(event.progress) }
+                backProgress.animateTo(1f, tween(120))
+                targetExpanded = false
+                progress.snapTo(0f)
+                backProgress.snapTo(0f)
+            } catch (cancelled: CancellationException) {
+                // A cancelled gesture preserves the expanded panel and its editor/scroll state.
+                withContext(NonCancellable) { backProgress.animateTo(0f, sheetSpring) }
+                throw cancelled
+            }
+        }
 
         // 绘制期背景遮罩：随面板展开连续压暗画廊背景，零重组开销且收起时不绘制、不拦截点击。
         Box(
@@ -530,6 +561,13 @@ internal fun GenerationSheetScaffold(
                     IntOffset(0, y.roundToInt())
                 }
                 .imageMotionChrome(zIndex = 2f)
+                // The shared-image overlay bypasses parent clips. Keep the panel inside
+                // the exposed area even when both the home bar and sheet are fading.
+                .drawWithContent {
+                    val peek = effectivePeekPx().coerceAtMost(size.height)
+                    val visible = peek + (size.height - peek) * visualProgress()
+                    clipRect(bottom = visible) { this@drawWithContent.drawContent() }
+                }
                 .clip(sheetShape)
                 .background(surfaceColor, sheetShape),
         ) {
@@ -567,26 +605,19 @@ internal fun GenerationSheetScaffold(
                 )
             }
             Box(Modifier.fillMaxWidth()) {
-                CompositionLocalProvider(LocalSheetBodyCollapse provides bodyCollapseController) {
+                CompositionLocalProvider(LocalSheetBodyCollapse provides bodyCollapseController, LocalSheetProgress provides visualProgress) {
                     sheetContent(contentExpanded, contentHeaderDrag)
                 }
             }
         }
     }
-
-    // Register after the gallery's handlers: the expanded foreground panel closes first.
-    // Includes an opening animation, so back cannot leave halfway through expanding.
-    PredictiveBackHandler(enabled = targetExpanded || progress.value > 0.01f) { events ->
-        try {
-            events.collect { event -> backProgress.snapTo(event.progress) }
-            backProgress.animateTo(1f, tween(120))
-            targetExpanded = false
-            progress.snapTo(0f)
-            backProgress.snapTo(0f)
-        } catch (cancelled: CancellationException) {
-            // A cancelled gesture preserves the expanded panel and its editor/scroll state.
-            withContext(NonCancellable) { backProgress.animateTo(0f, sheetSpring) }
-            throw cancelled
-        }
-    }
 }
+
+
+// The bottom bar follows the same gesture as the sheet without remeasuring the gallery.
+internal class SheetNavigation(val height: androidx.compose.ui.unit.Dp) {
+    var progress by mutableStateOf<(() -> Float)?>(null)
+}
+
+internal val LocalSheetNavigation = compositionLocalOf<SheetNavigation?> { null }
+internal val LocalSheetProgress = compositionLocalOf<() -> Float> { { 1f } }

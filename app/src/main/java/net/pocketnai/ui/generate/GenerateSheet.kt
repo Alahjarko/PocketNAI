@@ -17,10 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -34,7 +32,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -114,22 +111,9 @@ import net.pocketnai.ui.common.DropdownSelector
 import net.pocketnai.ui.common.InfoButton
 import net.pocketnai.ui.common.LabeledSlider
 import net.pocketnai.ui.common.ResolutionSelector
-import net.pocketnai.ui.common.SectionHeader
 import net.pocketnai.ui.common.WeightHighlightedTextField
 import net.pocketnai.ui.common.messageRes
-import net.pocketnai.ui.home.collapseSheetOnTopPullDown
 
-/**
- * 生成设置悬浮层的内容。
- *
- * 头部（含生成按钮与状态行）固定在可滚动表单之外，因此表单滚到哪个位置，
- * 按钮与当前状态都停在原地。
- *
- * [expanded] 为 false 时**禁用**内部滚动（而不是不挂载）；展开/收起手势仅由头部处理。
- * 但滚动位置必须一直生效 —— 展开动画期间 [expanded] 还是 false（`SheetState.currentValue`
- * 要等动画落定才翻转），此时若不挂载滚动，内容会先按顶部排版、动画结束才跳到上次的位置，
- * 用户看到的就是"先显示最上方、然后页面忽然跳一下"（2026-09-16 用户报告，见技术决策记录 §26）。
- */
 @Composable
 fun GenerateSheet(
     viewModel: GenerateViewModel,
@@ -143,7 +127,6 @@ fun GenerateSheet(
     headerDragModifier: Modifier = Modifier,
     onOpenStatistics: (() -> Unit)? = null,
 ) {
-    val scrollState = rememberScrollState()
     val profile = state.profile
 
     val artistPromptSplitEnabled by viewModel.artistPromptSplitEnabled.collectAsStateWithLifecycle()
@@ -185,17 +168,11 @@ fun GenerateSheet(
     // 费用预估由 ViewModel 从"参数 + 余额"派生，这里是纯展示。
     val costEstimate by viewModel.costEstimate.collectAsStateWithLifecycle()
     val subscriptionStatus by viewModel.subscriptionStatus.collectAsStateWithLifecycle()
-    val opusV5PresetEnabled by viewModel.opusV5PresetEnabled.collectAsStateWithLifecycle()
-    val opusNormalMinimum = opusV5PresetEnabled && subscriptionStatus.isOpus &&
-        state.params.model.family == net.pocketnai.domain.model.GenerationFamily.V5 && state.customResolution == null &&
-        profile.tierOf(state.params.size) == ResolutionTier.NORMAL
-
     var sheetDragOver by remember { mutableStateOf(false) }
     var refSectionDragOver by remember { mutableStateOf(false) }
     var hoveredDropRole by remember { mutableStateOf<ReferenceRole?>(null) }
     val showDropSlots = sheetDragOver || refSectionDragOver || hoveredDropRole != null
 
-    val headerScrolled by remember { androidx.compose.runtime.derivedStateOf { scrollState.value > 4 } }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -214,555 +191,27 @@ fun GenerateSheet(
                 },
             ),
     ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        SheetHeader(
-            state = state,
-            connected = connected,
-            credentialType = credentialType,
-            costEstimate = costEstimate,
-            subscriptionStatus = subscriptionStatus,
-            onGenerate = viewModel::generate,
-            onRequestConnect = onRequestConnect,
-            onOpenBalance = { balanceDialogOpen = true },
-            modifier = headerDragModifier,
-        )
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                alpha = if (headerScrolled) 0.9f else 0.35f,
-            ),
-        )
-
-        Column(
-            modifier = Modifier
-                // 收起态高度已由 GenerationSheetScaffold 精确贴合「把手 + SheetHeader」，
-                // 表单区在收起时完全处于视口裁剪线之下，因此顶部内边距回到滚动容器内部，
-                // 彻底消除向下滚动时表单控件在分割线下方 16dp 处悬空被切的现象。
-                .collapseSheetOnTopPullDown(scrollState)
-                .verticalScroll(scrollState, enabled = expanded)
-                .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (!connected) {
-                NotConnectedCard(onRequestConnect = onRequestConnect)
-            }
-
-            // 费用状态的展开态说明（按钮上只有短文案）。
-            CostDetailLine(costEstimate = costEstimate)
-
-            // 提示词在最上面：它是每次进来都要写的东西（用户明确要求）。
-            // 参考图区块因此挪到内容区最底部，见下方。
-            // V4.5 的多语言说明（规划书 3.4 的非阻断提示）收进标题旁的 ⓘ，不常年占行。
-            SectionHeader(
-                text = stringResource(R.string.generate_section_prompt),
-                infoText = if (!profile.supportsMultilingualPrompt) {
-                    "${profile.displayName} 对非英语提示词的理解弱于 V5，" +
-                        "可以继续输入，但英文标签通常更稳定。"
-                } else {
-                    null
-                },
-            )
-
-            if (artistPromptSplitEnabled) {
-                WeightHighlightedTextField(
-                    value = artistField,
-                    onFocusChanged = { artistFocused = it },
-                    onValueChange = { newValue ->
-                        artistField = newValue
-                        viewModel.onArtistPromptChange(newValue.text)
-                    },
-                    label = "画师提示词（artist:）",
-                    minLines = 2,
-                    trailingIcon = {
-                        Column {
-                            FavoriteSaveButton(
-                                field = artistField,
-                                target = PromptTarget.POSITIVE,
-                                onRequest = { saveRequest = it },
-                            )
-                            net.pocketnai.ui.common.ClearPromptButton(artistField.text, "画师提示词", state.artistTextRevision) {
-                                viewModel.replaceArtistPromptText(it)
-                                viewModel.state.value.artistTextRevision
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("artist-prompt-field")
-                        .promptWeightShortcuts(
-                            currentValue = { artistField },
-                            onAdjusted = { next ->
-                                artistField = next
-                                viewModel.onArtistPromptChange(next.text)
-                            },
-                        ),
-                )
-
-                PromptTagSuggestions(
-                    field = artistField,
-                    focused = artistFocused,
-                    target = "artist",
-                    macros = favoritesState.favorites,
+        GenerationPages(
+            expanded = expanded,
+            referenceSignal = state.referenceTabSignal,
+            referenceInfo = stringResource(R.string.generate_img2img_info) + "\n\n" +
+                stringResource(R.string.generate_director_hint) + "\n\n" +
+                stringResource(R.string.generate_vibe_hint),
+            actions = {
+                SheetHeader(
+                    expanded = expanded,
                     state = state,
-                    onQuery = viewModel::onSuggestionFragmentChange,
-                    onFieldChange = { next ->
-                        artistField = next
-                        viewModel.onArtistPromptChange(next.text)
-                    },
+                    connected = connected,
+                    credentialType = credentialType,
+                    costEstimate = costEstimate,
+                    subscriptionStatus = subscriptionStatus,
+                    onGenerate = viewModel::generate,
+                    onRequestConnect = onRequestConnect,
+                    onOpenBalance = { balanceDialogOpen = true },
+                    modifier = headerDragModifier,
                 )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            artistField = applyEmphasisTo(artistField, EmphasisSyntax::strengthen, viewModel::onArtistPromptChange)
-                        },
-                        enabled = !artistField.selection.collapsed,
-                    ) {
-                        Text(stringResource(R.string.generate_emphasis_strong))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            artistField = applyEmphasisTo(artistField, EmphasisSyntax::weaken, viewModel::onArtistPromptChange)
-                        },
-                        enabled = !artistField.selection.collapsed,
-                    ) {
-                        Text(stringResource(R.string.generate_emphasis_weak))
-                    }
-                    TextButton(
-                        onClick = {
-                            pickerTarget = PromptTarget.POSITIVE
-                            pickerForArtist = true
-                            pickerOpen = true
-                        },
-                    ) {
-                        Icon(Icons.Default.Bookmarks, contentDescription = null)
-                        Text(
-                            text = "画师收藏 (${favoritesState.promptCount + favoritesState.tagCount})",
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
-                    }
-                    InfoButton(dialogText = "独立画师提示词框：支持直接从收藏夹填入画师串，也支持一键清除；提交时自动单独成行并与正向提示词合并。")
-                }
-            }
-
-            // 权重高亮：{}/[] 与 `0.9::tag ::` 会被画上绿/红底纹，见 PromptWeightScanner。
-            WeightHighlightedTextField(
-                value = promptField,
-                onFocusChanged = { focused ->
-                    if (!focused && promptFocused) viewModel.flushArtistExtraction()
-                    promptFocused = focused
-                },
-                onValueChange = { newValue ->
-                    promptField = newValue
-                    viewModel.onPromptChange(newValue.text)
-                },
-                label = stringResource(R.string.generate_prompt_label),
-                minLines = 4,
-                trailingIcon = {
-                    Column {
-                        FavoriteSaveButton(
-                            field = promptField,
-                            target = PromptTarget.POSITIVE,
-                            onRequest = { saveRequest = it },
-                        )
-                        net.pocketnai.ui.common.ClearPromptButton(promptField.text, "正向提示词", state.textRevision) {
-                            viewModel.replacePromptText(PromptTarget.POSITIVE, it)
-                            viewModel.state.value.textRevision
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .promptWeightShortcuts(
-                        currentValue = { promptField },
-                        onAdjusted = { next ->
-                            promptField = next
-                            viewModel.onPromptChange(next.text)
-                        },
-                    ),
-            )
-
-            PromptTagSuggestions(
-                field = promptField,
-                focused = promptFocused,
-                target = "base",
-                macros = favoritesState.favorites,
-                state = state,
-                onQuery = viewModel::onSuggestionFragmentChange,
-                onFieldChange = { next ->
-                    promptField = next
-                    viewModel.onPromptChange(next.text)
-                },
-            )
-            // 软上限只提示，不阻断提交（规划书 3.1）。
-            if (state.exceedsPromptSoftLimit) {
-                Text(
-                    text = "提示词长度 ${state.promptLength} 已超过该模型建议上限 " +
-                        "${profile.promptSoftLimitChars}，仍可提交但可能被服务端截断。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        promptField = applyEmphasis(promptField, viewModel, EmphasisSyntax::strengthen)
-                    },
-                    enabled = !promptField.selection.collapsed,
-                ) {
-                    Text(stringResource(R.string.generate_emphasis_strong))
-                }
-                OutlinedButton(
-                    onClick = {
-                        promptField = applyEmphasis(promptField, viewModel, EmphasisSyntax::weaken)
-                    },
-                    enabled = !promptField.selection.collapsed,
-                ) {
-                    Text(stringResource(R.string.generate_emphasis_weak))
-                }
-                TextButton(
-                    onClick = {
-                        pickerTarget = PromptTarget.POSITIVE
-                        pickerForArtist = false
-                        pickerOpen = true
-                    },
-                ) {
-                    Icon(Icons.Default.Bookmarks, contentDescription = null)
-                    Text(
-                        text = stringResource(R.string.favorites_button) +
-                            " (${favoritesState.promptCount + favoritesState.tagCount})",
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-                // 用法说明（选中才能强化/弱化、书签收藏两种粒度）收进 ⓘ，不再常驻一行散文。
-                InfoButton(dialogText = stringResource(R.string.prompt_tools_info))
-            }
-
-            if (state.randomizerCombinations > 1) {
-                Text(
-                    text = "检测到随机选项模板：本次将展开为 1 / ${state.randomizerCombinations} 种组合，" +
-                        "实际使用的提示词会随快照一起保存。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
-            MultiCharacterSection(
-                characters = state.params.characters,
-                onAddCharacter = viewModel::addCharacter,
-                onRemoveCharacter = viewModel::removeCharacter,
-                onUpdateCharacter = viewModel::updateCharacter,
-                textRevision = state.textRevision,
-                suggestionState = state,
-                onSuggestionQuery = viewModel::onSuggestionFragmentChange,
-                canvasSize = state.params.size,
-                maxCharacters = CharacterPrompt.limitFor(state.params.model),
-                useCoordinates = state.params.useCharacterCoordinates,
-                onCoordinateModeChange = viewModel::onCharacterCoordinateModeChange,
-                macros = favoritesState.favorites,
-                negativeEnabled = !state.params.isMediumEffort,
-            )
-
-            if (!state.params.isMediumEffort) CollapsedNegativePrompt(
-                label = stringResource(R.string.generate_negative_label),
-                hasContent = negativeField.text.isNotBlank(),
-            ) {
-                WeightHighlightedTextField(
-                    value = negativeField,
-                    onFocusChanged = { negativeFocused = it },
-                    onValueChange = { newValue ->
-                        negativeField = newValue
-                        viewModel.onNegativePromptChange(newValue.text)
-                    },
-                    label = null,
-                    minLines = 2,
-                    trailingIcon = {
-                        Column {
-                            FavoriteSaveButton(
-                                field = negativeField,
-                                target = PromptTarget.NEGATIVE,
-                                onRequest = { saveRequest = it },
-                            )
-                            net.pocketnai.ui.common.ClearPromptButton(negativeField.text, "负向提示词", state.textRevision) {
-                                viewModel.replacePromptText(PromptTarget.NEGATIVE, it)
-                                viewModel.state.value.textRevision
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .promptWeightShortcuts(
-                            currentValue = { negativeField },
-                            onAdjusted = { next ->
-                                negativeField = next
-                                viewModel.onNegativePromptChange(next.text)
-                            },
-                        ),
-                )
-
-                PromptTagSuggestions(
-                    field = negativeField,
-                    focused = negativeFocused,
-                    target = "base-negative",
-                    macros = favoritesState.favorites,
-                    state = state,
-                    onQuery = viewModel::onSuggestionFragmentChange,
-                    onFieldChange = { next ->
-                        negativeField = next
-                        viewModel.onNegativePromptChange(next.text)
-                    },
-                )
-                // 负向词也要能从收藏夹填充。入口与正向的同一形态（图标 + 计数），
-                // 但名字点明目标框，两个入口不再长得一模一样分不清。
-                TextButton(
-                    onClick = {
-                        pickerTarget = PromptTarget.NEGATIVE
-                        pickerForArtist = false
-                        pickerOpen = true
-                    },
-                ) {
-                    Icon(Icons.Default.Bookmarks, contentDescription = null)
-                    Text(
-                        text = stringResource(R.string.favorites_button_negative) +
-                            " (${favoritesState.promptCount + favoritesState.tagCount})",
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-
-            }
-
-            SectionHeader(stringResource(R.string.generate_section_params))
-
-            // 模型：标签与控件同一行。它曾是"区块标题 + 字段标签"两个一样的"模型"叠着。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = stringResource(R.string.generate_model),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                DropdownSelector(
-                    label = null,
-                    selectedText = profile.displayName,
-                    options = ModelCatalog.models,
-                    optionLabel = { ModelCatalog.profileOf(it).displayName },
-                    onSelect = viewModel::onModelSelected,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (state.params.model.family == net.pocketnai.domain.model.GenerationFamily.V5) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Normal 至少 28 步", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                    InfoButton("仅在当前账号具有有效 Opus 权益、使用 V5 的 Normal 预设尺寸时，限制步数不能低于 28。可以提高步数，也可自由使用其他尺寸或自定义尺寸；不修改张数和参考图。\n\nMedium Effort 固定 14 步，需使用自定义尺寸或关闭此下限。是否消耗 Anlas 仍以当前报价为准。")
-                    Switch(checked = opusV5PresetEnabled, onCheckedChange = viewModel::onOpusV5PresetEnabled,
-                        enabled = subscriptionStatus.isOpus || opusV5PresetEnabled,
-                        modifier = Modifier.semantics { contentDescription = "Normal 至少 28 步" })
-                }
-            }
-            val tier = profile.tierOf(state.params.size) ?: ResolutionTier.NORMAL
-            ResolutionSelector(
-                tier = tier,
-                size = state.params.size,
-                availableTiers = profile.availableTiers(),
-                availableOrientations = profile.availableOrientations(tier),
-                onTierChange = viewModel::onResolutionTierChange,
-                onOrientationChange = viewModel::onOrientationChange,
-                custom = state.customResolution,
-                plan = state.resolutionPlan,
-                customError = state.customResolutionError,
-                constraints = profile.sizeConstraints,
-                onCustomEnabled = viewModel::onCustomResolutionEnabled,
-                onCustomDisabled = viewModel::onCustomResolutionDisabled,
-                onCustomWidthChange = viewModel::onCustomWidthChange,
-                onCustomHeightChange = viewModel::onCustomHeightChange,
-                onCustomSwap = viewModel::onCustomSwapDimensions,
-                onExactOutputChange = viewModel::onCustomExactOutputChange,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            // 张数：上限只有 4（见 ModelProfile.maxSampleCount），直接平铺成 chip，
-            // 比下拉少点一次、一眼看全所有选择。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.generate_count),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                (1..profile.maxSampleCount).forEach { count ->
-                    FilterChip(
-                        selected = state.params.sampleCount == count,
-                        onClick = { viewModel.onSampleCountChange(count) },
-                        label = { Text(count.toString()) },
-                    )
-                }
-            }
-
-            // 质量标签与负面预设并排：两者都是短文本下拉，半宽放得下。
-            // 质量标签实际追加的文本仍写在下方（官方网页版同样把它明确告诉用户）。
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DropdownSelector(
-                    label = stringResource(R.string.generate_quality_tags),
-                    selectedText = state.params.qualityTags.displayName,
-                    options = QualityTagsOption.selectableFor(state.params.model),
-                    optionLabel = { it.displayName },
-                    onSelect = viewModel::onQualityTagsChange,
-                    modifier = Modifier.weight(1f),
-                )
-                if (!state.params.isMediumEffort) DropdownSelector(
-                    label = stringResource(R.string.generate_uc_preset),
-                    selectedText = profile.undesiredContentPresets
-                        .firstOrNull { it.index == state.params.undesiredContentPresetIndex }
-                        ?.displayName
-                        ?: "Heavy",
-                    options = profile.undesiredContentPresets,
-                    optionLabel = { it.displayName },
-                    onSelect = { viewModel.onUndesiredContentPresetChange(it.index) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Text(
-                text = state.params.qualityTags.textFor(state.params.model)?.let {
-                    stringResource(R.string.generate_quality_tags_appended, it)
-                } ?: stringResource(R.string.generate_quality_tags_none),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            // ---- 高级参数 ----
-            var advancedExpanded by remember { mutableStateOf(false) }
-            val sheetHaptics = net.pocketnai.ui.motion.rememberPocketHaptics()
-            net.pocketnai.ui.common.MotionTextButton(onClick = {
-                sheetHaptics.tick()
-                advancedExpanded = !advancedExpanded
-            }) {
-                net.pocketnai.ui.common.ExpandingChevron(expanded = advancedExpanded)
-                Text(
-                    text = stringResource(R.string.generate_advanced),
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-
-            net.pocketnai.ui.common.AnimatedDisclosure(advancedExpanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (state.params.model == ImageModel.V5_FULL) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        DropdownSelector(label = "Effort", selectedText = state.params.effort.label,
-                            options = if (opusNormalMinimum) listOf(net.pocketnai.domain.model.NovelAiEffort.HIGH)
-                                else net.pocketnai.domain.model.NovelAiEffort.entries,
-                            optionLabel = { it.label }, onSelect = viewModel::onEffortSelected, modifier = Modifier.weight(1f))
-                        InfoButton("Medium 使用固定 14 步、Euler Ancestral、Karras 和 Heavy 排除预设，不启用 CFG Rescale。自定义负向词与角色排除词暂不参与请求，原文保留，切回 High 后可继续编辑。Normal 的 28 步下限开启时不能选择 Medium。")
-                    }
-                }
-                if (state.params.isMediumEffort) Text("14 步 · Euler Ancestral · Karras · Heavy", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else LabeledSlider(
-                    label = stringResource(R.string.generate_steps),
-                    value = state.params.steps.toDouble(),
-                    onValueChange = { viewModel.onStepsChange(it.toInt()) },
-                    valueRange = (if (opusNormalMinimum) 28.0 else 1.0)..50.0,
-                    steps = if (opusNormalMinimum) 21 else 48,
-                    decimals = 0,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                LabeledSlider(
-                    label = stringResource(R.string.generate_guidance),
-                    value = state.params.guidance,
-                    onValueChange = viewModel::onGuidanceChange,
-                    valueRange = profile.guidanceRange.min..profile.guidanceRange.max,
-                    decimals = 1,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (!state.params.isMediumEffort) LabeledSlider(
-                    label = stringResource(R.string.generate_cfg_rescale),
-                    value = state.params.cfgRescale,
-                    onValueChange = viewModel::onCfgRescaleChange,
-                    valueRange = profile.cfgRescaleRange.min..profile.cfgRescaleRange.max,
-                    decimals = 2,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (!state.params.isMediumEffort) DropdownSelector(
-                    label = stringResource(R.string.generate_sampler),
-                    selectedText = state.params.sampler.displayName,
-                    options = profile.availableSamplers(),
-                    optionLabel = { it.displayName },
-                    onSelect = viewModel::onSamplerSelected,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // 只展示当前采样器真正支持的调度，避免构造已知无效请求（规划书 3.1）。
-                val schedules: List<NoiseSchedule> =
-                    profile.availableSchedulesFor(state.params.sampler).toList()
-                if (!state.params.isMediumEffort) DropdownSelector(
-                    label = stringResource(R.string.generate_noise_schedule),
-                    selectedText = state.params.noiseSchedule.displayName,
-                    options = schedules,
-                    optionLabel = { it.displayName },
-                    onSelect = viewModel::onNoiseScheduleSelected,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text(
-                    text = stringResource(R.string.generate_seed),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilterChip(
-                        selected = state.params.seedMode == SeedMode.RANDOM,
-                        onClick = { viewModel.onSeedModeChange(SeedMode.RANDOM) },
-                        label = { Text(stringResource(R.string.generate_seed_random)) },
-                    )
-                    FilterChip(
-                        selected = state.params.seedMode == SeedMode.FIXED,
-                        onClick = { viewModel.onSeedModeChange(SeedMode.FIXED) },
-                        label = { Text(stringResource(R.string.generate_seed_fixed)) },
-                    )
-                }
-                if (state.params.seedMode == SeedMode.FIXED) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = state.params.baseSeed.toString(),
-                            onValueChange = viewModel::onSeedChange,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = viewModel::onRandomizeSeed) {
-                            Icon(Icons.Default.Casino, contentDescription = "随机生成一个 Seed")
-                        }
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = viewModel::restoreModelDefaults,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.generate_restore_model_defaults))
-                }
-
-                }
-            }
-
+            },
+        ) { page, open ->
             state.modelSwitchNotice?.let { notice ->
                 NoticeCard(text = notice, onDismiss = viewModel::dismissModelSwitchNotice)
             }
@@ -783,51 +232,365 @@ fun GenerateSheet(
                 )
             }
 
-            // 参考图放在内容区最底部：它只在需要图生图/参考条件时才用，
-            // 不该挡在每次都要写的提示词前面。三个面板合并成一张带页签的卡片
-            // （2026-09-21 界面减负），互斥清理仍由 ViewModel 在挂图时做。
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (refSectionDragOver || sheetDragOver) {
-                            Modifier.border(
-                                width = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = RoundedCornerShape(22.dp),
-                            )
-                        } else Modifier,
-                    )
-                    .imageUriDropTarget(
-                        enabled = expanded,
-                        onDragStateChange = { refSectionDragOver = it },
-                        onDropLocalPath = { path ->
-                            refSectionDragOver = false
-                            sheetDragOver = false
-                            hoveredDropRole = null
-                            viewModel.sendImageAsReference(ReferenceSource.LocalPath(path), ReferenceRole.IMG2IMG)
-                        },
-                        onDropUri = { uri ->
-                            refSectionDragOver = false
-                            sheetDragOver = false
-                            hoveredDropRole = null
-                            viewModel.onReferencePicked(ReferenceSource.PickedUri(uri))
-                        },
-                    ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ReferenceTabsSection(
-                    state = state,
-                    connected = connected,
-                    viewModel = viewModel,
-                    onOpenInpaintEditor = onOpenInpaintEditor,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            when (page) {
+                GenerationPage.Prompt -> {
+                    if (!connected) {
+                        NotConnectedCard(onRequestConnect = onRequestConnect)
+                    }
 
-            Spacer(Modifier.size(8.dp))
+                    if (artistPromptSplitEnabled) {
+                        WeightHighlightedTextField(
+                            value = artistField,
+                            onFocusChanged = { artistFocused = it },
+                            onValueChange = { newValue ->
+                                artistField = newValue
+                                viewModel.onArtistPromptChange(newValue.text)
+                            },
+                            label = "画师提示词（artist:）",
+                            minLines = 2,
+                            trailingIcon = {
+                                Column {
+                                    FavoriteSaveButton(
+                                        field = artistField,
+                                        target = PromptTarget.POSITIVE,
+                                        onRequest = { saveRequest = it },
+                                    )
+                                    net.pocketnai.ui.common.ClearPromptButton(artistField.text, "画师提示词", state.artistTextRevision) {
+                                        viewModel.replaceArtistPromptText(it)
+                                        viewModel.state.value.artistTextRevision
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("artist-prompt-field")
+                                .promptWeightShortcuts(
+                                    currentValue = { artistField },
+                                    onAdjusted = { next ->
+                                        artistField = next
+                                        viewModel.onArtistPromptChange(next.text)
+                                    },
+                                ),
+                        )
+
+                        PromptTagSuggestions(
+                            field = artistField,
+                            focused = artistFocused,
+                            target = "artist",
+                            macros = favoritesState.favorites,
+                            state = state,
+                            onQuery = viewModel::onSuggestionFragmentChange,
+                            onFieldChange = { next ->
+                                artistField = next
+                                viewModel.onArtistPromptChange(next.text)
+                            },
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    artistField = applyEmphasisTo(artistField, EmphasisSyntax::strengthen, viewModel::onArtistPromptChange)
+                                },
+                                enabled = !artistField.selection.collapsed,
+                            ) {
+                                Text(stringResource(R.string.generate_emphasis_strong))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    artistField = applyEmphasisTo(artistField, EmphasisSyntax::weaken, viewModel::onArtistPromptChange)
+                                },
+                                enabled = !artistField.selection.collapsed,
+                            ) {
+                                Text(stringResource(R.string.generate_emphasis_weak))
+                            }
+                            TextButton(
+                                onClick = {
+                                    pickerTarget = PromptTarget.POSITIVE
+                                    pickerForArtist = true
+                                    pickerOpen = true
+                                },
+                            ) {
+                                Icon(Icons.Default.Bookmarks, contentDescription = null)
+                                Text(
+                                    text = "画师收藏 (${favoritesState.promptCount + favoritesState.tagCount})",
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
+                            }
+                            InfoButton(dialogText = "独立画师提示词框：支持直接从收藏夹填入画师串，也支持一键清除；提交时自动单独成行并与正向提示词合并。")
+                        }
+                    }
+
+                    // 权重高亮：{}/[] 与 `0.9::tag ::` 会被画上绿/红底纹，见 PromptWeightScanner。
+                    WeightHighlightedTextField(
+                        value = promptField,
+                        onFocusChanged = { focused ->
+                            if (!focused && promptFocused) viewModel.flushArtistExtraction()
+                            promptFocused = focused
+                        },
+                        onValueChange = { newValue ->
+                            promptField = newValue
+                            viewModel.onPromptChange(newValue.text)
+                        },
+                        label = stringResource(R.string.generate_prompt_label),
+                        minLines = 4,
+                        trailingIcon = {
+                            Column {
+                                FavoriteSaveButton(
+                                    field = promptField,
+                                    target = PromptTarget.POSITIVE,
+                                    onRequest = { saveRequest = it },
+                                )
+                                net.pocketnai.ui.common.ClearPromptButton(promptField.text, "正向提示词", state.textRevision) {
+                                    viewModel.replacePromptText(PromptTarget.POSITIVE, it)
+                                    viewModel.state.value.textRevision
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .promptWeightShortcuts(
+                                currentValue = { promptField },
+                                onAdjusted = { next ->
+                                    promptField = next
+                                    viewModel.onPromptChange(next.text)
+                                },
+                            ),
+                    )
+
+                    PromptTagSuggestions(
+                        field = promptField,
+                        focused = promptFocused,
+                        target = "base",
+                        macros = favoritesState.favorites,
+                        state = state,
+                        onQuery = viewModel::onSuggestionFragmentChange,
+                        onFieldChange = { next ->
+                            promptField = next
+                            viewModel.onPromptChange(next.text)
+                        },
+                    )
+                    // 软上限只提示，不阻断提交（规划书 3.1）。
+                    if (state.exceedsPromptSoftLimit) {
+                        Text(
+                            text = "提示词长度 ${state.promptLength} 已超过该模型建议上限 " +
+                                "${profile.promptSoftLimitChars}，仍可提交但可能被服务端截断。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                promptField = applyEmphasis(promptField, viewModel, EmphasisSyntax::strengthen)
+                            },
+                            enabled = !promptField.selection.collapsed,
+                        ) {
+                            Text(stringResource(R.string.generate_emphasis_strong))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                promptField = applyEmphasis(promptField, viewModel, EmphasisSyntax::weaken)
+                            },
+                            enabled = !promptField.selection.collapsed,
+                        ) {
+                            Text(stringResource(R.string.generate_emphasis_weak))
+                        }
+                        TextButton(
+                            onClick = {
+                                pickerTarget = PromptTarget.POSITIVE
+                                pickerForArtist = false
+                                pickerOpen = true
+                            },
+                        ) {
+                            Icon(Icons.Default.Bookmarks, contentDescription = null)
+                            Text(
+                                text = stringResource(R.string.favorites_button) +
+                                    " (${favoritesState.promptCount + favoritesState.tagCount})",
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                        // 用法说明（选中才能强化/弱化、书签收藏两种粒度）收进 ⓘ，不再常驻一行散文。
+                        InfoButton(
+                            dialogText = stringResource(R.string.prompt_tools_info) +
+                                if (profile.supportsMultilingualPrompt) "" else
+                                    "\n\n${profile.displayName} 对非英语提示词的理解弱于 V5，可以继续输入，但英文标签通常更稳定。",
+                        )
+                    }
+
+                    if (state.randomizerCombinations > 1) {
+                        Text(
+                            text = "检测到随机选项模板：本次将展开为 1 / ${state.randomizerCombinations} 种组合，" +
+                                "实际使用的提示词会随快照一起保存。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    if (!state.params.isMediumEffort) CollapsedNegativePrompt(
+                        label = stringResource(R.string.generate_negative_label),
+                        hasContent = negativeField.text.isNotBlank(),
+                    ) {
+                        WeightHighlightedTextField(
+                            value = negativeField,
+                            onFocusChanged = { negativeFocused = it },
+                            onValueChange = { newValue ->
+                                negativeField = newValue
+                                viewModel.onNegativePromptChange(newValue.text)
+                            },
+                            label = null,
+                            minLines = 2,
+                            trailingIcon = {
+                                Column {
+                                    FavoriteSaveButton(
+                                        field = negativeField,
+                                        target = PromptTarget.NEGATIVE,
+                                        onRequest = { saveRequest = it },
+                                    )
+                                    net.pocketnai.ui.common.ClearPromptButton(negativeField.text, "负向提示词", state.textRevision) {
+                                        viewModel.replacePromptText(PromptTarget.NEGATIVE, it)
+                                        viewModel.state.value.textRevision
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .promptWeightShortcuts(
+                                    currentValue = { negativeField },
+                                    onAdjusted = { next ->
+                                        negativeField = next
+                                        viewModel.onNegativePromptChange(next.text)
+                                    },
+                                ),
+                        )
+
+                        PromptTagSuggestions(
+                            field = negativeField,
+                            focused = negativeFocused,
+                            target = "base-negative",
+                            macros = favoritesState.favorites,
+                            state = state,
+                            onQuery = viewModel::onSuggestionFragmentChange,
+                            onFieldChange = { next ->
+                                negativeField = next
+                                viewModel.onNegativePromptChange(next.text)
+                            },
+                        )
+                        // 负向词也要能从收藏夹填充。入口与正向的同一形态（图标 + 计数），
+                        // 但名字点明目标框，两个入口不再长得一模一样分不清。
+                        TextButton(
+                            onClick = {
+                                pickerTarget = PromptTarget.NEGATIVE
+                                pickerForArtist = false
+                                pickerOpen = true
+                            },
+                        ) {
+                            Icon(Icons.Default.Bookmarks, contentDescription = null)
+                            Text(
+                                text = stringResource(R.string.favorites_button_negative) +
+                                    " (${favoritesState.promptCount + favoritesState.tagCount})",
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+
+                    }
+
+                    val active = state.activeReferences.count { it.role != ReferenceRole.INPAINT_MASK }
+                    val total = state.allReferences.count { it.role != ReferenceRole.INPAINT_MASK }
+                    GenerationLinks(
+                        open = open,
+                        characters = when (val count = state.params.characters.size) {
+                            0 -> "添加独立角色"
+                            else -> "$count 人 · " + if (state.params.useCharacterCoordinates) "手动位置" else "自动安排"
+                        },
+                        references = when {
+                            state.referenceBusy -> "正在导入"
+                            state.referenceError != null -> "导入失败"
+                            total == 0 -> "未使用"
+                            total > active -> "$active 张生效 · ${total - active} 张停用"
+                            state.hasInpaintMask -> "局部重绘 · $active 张"
+                            else -> "$active 张"
+                        },
+                        parameters = "${state.params.model.shortDisplayName} · ${state.params.steps} 步",
+                    )
+                    CostDetailLine(costEstimate)
+                }
+                GenerationPage.Characters -> {
+                    val library = container.characterLibrary
+                    val presets by library.entries.collectAsStateWithLifecycle()
+                    CharacterLibrary(
+                        entries = presets,
+                        canAdd = state.params.characters.size < CharacterPrompt.limitFor(state.params.model),
+                        onPick = viewModel::addSavedCharacter,
+                        onSave = library::save,
+                        onDelete = library::delete,
+                    )
+                    MultiCharacterSection(
+                        characterLibrary = library,
+                        characters = state.params.characters,
+                        onAddCharacter = viewModel::addCharacter,
+                        onRemoveCharacter = viewModel::removeCharacter,
+                        onUpdateCharacter = viewModel::updateCharacter,
+                        textRevision = state.textRevision,
+                        suggestionState = state,
+                        onSuggestionQuery = viewModel::onSuggestionFragmentChange,
+                        canvasSize = state.params.size,
+                        maxCharacters = CharacterPrompt.limitFor(state.params.model),
+                        useCoordinates = state.params.useCharacterCoordinates,
+                        onCoordinateModeChange = viewModel::onCharacterCoordinateModeChange,
+                        macros = favoritesState.favorites,
+                        negativeEnabled = !state.params.isMediumEffort,
+                    )
+                }
+                GenerationPage.Parameters -> GenerationParameters(state, viewModel, subscriptionStatus)
+                GenerationPage.References -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (refSectionDragOver || sheetDragOver) {
+                                    Modifier.border(
+                                        width = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shape = RoundedCornerShape(22.dp),
+                                    )
+                                } else Modifier,
+                            )
+                            .imageUriDropTarget(
+                                enabled = expanded,
+                                onDragStateChange = { refSectionDragOver = it },
+                                onDropLocalPath = { path ->
+                                    refSectionDragOver = false
+                                    sheetDragOver = false
+                                    hoveredDropRole = null
+                                    viewModel.sendImageAsReference(ReferenceSource.LocalPath(path), ReferenceRole.IMG2IMG)
+                                },
+                                onDropUri = { uri ->
+                                    refSectionDragOver = false
+                                    sheetDragOver = false
+                                    hoveredDropRole = null
+                                    viewModel.onReferencePicked(ReferenceSource.PickedUri(uri))
+                                },
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ReferenceTabsSection(
+                            state = state,
+                            connected = connected,
+                            viewModel = viewModel,
+                            onOpenInpaintEditor = onOpenInpaintEditor,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         }
-    }
 
         AnimatedVisibility(
             visible = showDropSlots,
@@ -1013,6 +776,243 @@ fun GenerateSheet(
     }
 }
 
+@Composable
+private fun GenerationParameters(
+    state: GenerateViewModel.UiState,
+    viewModel: GenerateViewModel,
+    subscriptionStatus: SubscriptionStatus,
+) {
+    val profile = state.profile
+    val opusV5PresetEnabled by viewModel.opusV5PresetEnabled.collectAsStateWithLifecycle()
+    val opusNormalMinimum = opusV5PresetEnabled && subscriptionStatus.isOpus &&
+        state.params.model.family == net.pocketnai.domain.model.GenerationFamily.V5 && state.customResolution == null &&
+        profile.tierOf(state.params.size) == ResolutionTier.NORMAL
+
+    // 模型：标签与控件同一行。它曾是"区块标题 + 字段标签"两个一样的"模型"叠着。
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = stringResource(R.string.generate_model),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        DropdownSelector(
+            label = null,
+            selectedText = profile.displayName,
+            options = ModelCatalog.models,
+            optionLabel = { ModelCatalog.profileOf(it).displayName },
+            onSelect = viewModel::onModelSelected,
+            modifier = Modifier.weight(1f),
+        )
+    }
+
+    if (state.params.model.family == net.pocketnai.domain.model.GenerationFamily.V5) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Normal 至少 28 步", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            InfoButton("仅在当前账号具有有效 Opus 权益、使用 V5 的 Normal 预设尺寸时，限制步数不能低于 28。可以提高步数，也可自由使用其他尺寸或自定义尺寸；不修改张数和参考图。\n\nMedium Effort 固定 14 步，需使用自定义尺寸或关闭此下限。是否消耗 Anlas 仍以当前报价为准。")
+            Switch(checked = opusV5PresetEnabled, onCheckedChange = viewModel::onOpusV5PresetEnabled,
+                enabled = subscriptionStatus.isOpus || opusV5PresetEnabled,
+                modifier = Modifier.semantics { contentDescription = "Normal 至少 28 步" })
+        }
+    }
+    val tier = profile.tierOf(state.params.size) ?: ResolutionTier.NORMAL
+    ResolutionSelector(
+        tier = tier,
+        size = state.params.size,
+        availableTiers = profile.availableTiers(),
+        availableOrientations = profile.availableOrientations(tier),
+        onTierChange = viewModel::onResolutionTierChange,
+        onOrientationChange = viewModel::onOrientationChange,
+        custom = state.customResolution,
+        plan = state.resolutionPlan,
+        customError = state.customResolutionError,
+        constraints = profile.sizeConstraints,
+        onCustomEnabled = viewModel::onCustomResolutionEnabled,
+        onCustomDisabled = viewModel::onCustomResolutionDisabled,
+        onCustomWidthChange = viewModel::onCustomWidthChange,
+        onCustomHeightChange = viewModel::onCustomHeightChange,
+        onCustomSwap = viewModel::onCustomSwapDimensions,
+        onExactOutputChange = viewModel::onCustomExactOutputChange,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    // 张数：上限只有 4（见 ModelProfile.maxSampleCount），直接平铺成 chip，
+    // 比下拉少点一次、一眼看全所有选择。
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.generate_count),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        (1..profile.maxSampleCount).forEach { count ->
+            FilterChip(
+                selected = state.params.sampleCount == count,
+                onClick = { viewModel.onSampleCountChange(count) },
+                label = { Text(count.toString()) },
+            )
+        }
+    }
+
+    // 质量标签与负面预设并排：两者都是短文本下拉，半宽放得下。
+    // 质量标签实际追加的文本仍写在下方（官方网页版同样把它明确告诉用户）。
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DropdownSelector(
+            label = stringResource(R.string.generate_quality_tags),
+            selectedText = state.params.qualityTags.displayName,
+            options = QualityTagsOption.selectableFor(state.params.model),
+            optionLabel = { it.displayName },
+            onSelect = viewModel::onQualityTagsChange,
+            modifier = Modifier.weight(1f),
+        )
+        if (!state.params.isMediumEffort) DropdownSelector(
+            label = stringResource(R.string.generate_uc_preset),
+            selectedText = profile.undesiredContentPresets
+                .firstOrNull { it.index == state.params.undesiredContentPresetIndex }
+                ?.displayName
+                ?: "Heavy",
+            options = profile.undesiredContentPresets,
+            optionLabel = { it.displayName },
+            onSelect = { viewModel.onUndesiredContentPresetChange(it.index) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+    Text(
+        text = state.params.qualityTags.textFor(state.params.model)?.let {
+            stringResource(R.string.generate_quality_tags_appended, it)
+        } ?: stringResource(R.string.generate_quality_tags_none),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    // ---- 高级参数 ----
+    var advancedExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val sheetHaptics = net.pocketnai.ui.motion.rememberPocketHaptics()
+    net.pocketnai.ui.common.MotionTextButton(onClick = {
+        sheetHaptics.tick()
+        advancedExpanded = !advancedExpanded
+    }) {
+        net.pocketnai.ui.common.ExpandingChevron(expanded = advancedExpanded)
+        Text(
+            text = stringResource(R.string.generate_advanced),
+            modifier = Modifier.padding(start = 4.dp),
+        )
+    }
+
+    net.pocketnai.ui.common.AnimatedDisclosure(advancedExpanded) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (state.params.model == ImageModel.V5_FULL) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                DropdownSelector(label = "Effort", selectedText = state.params.effort.label,
+                    options = if (opusNormalMinimum) listOf(net.pocketnai.domain.model.NovelAiEffort.HIGH)
+                        else net.pocketnai.domain.model.NovelAiEffort.entries,
+                    optionLabel = { it.label }, onSelect = viewModel::onEffortSelected, modifier = Modifier.weight(1f))
+                InfoButton("Medium 使用固定 14 步、Euler Ancestral、Karras 和 Heavy 排除预设，不启用 CFG Rescale。自定义负向词与角色排除词暂不参与请求，原文保留，切回 High 后可继续编辑。Normal 的 28 步下限开启时不能选择 Medium。")
+            }
+        }
+        if (state.params.isMediumEffort) Text("14 步 · Euler Ancestral · Karras · Heavy", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else LabeledSlider(
+            label = stringResource(R.string.generate_steps),
+            value = state.params.steps.toDouble(),
+            onValueChange = { viewModel.onStepsChange(it.toInt()) },
+            valueRange = (if (opusNormalMinimum) 28.0 else 1.0)..50.0,
+            steps = if (opusNormalMinimum) 21 else 48,
+            decimals = 0,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        LabeledSlider(
+            label = stringResource(R.string.generate_guidance),
+            value = state.params.guidance,
+            onValueChange = viewModel::onGuidanceChange,
+            valueRange = profile.guidanceRange.min..profile.guidanceRange.max,
+            decimals = 1,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (!state.params.isMediumEffort) LabeledSlider(
+            label = stringResource(R.string.generate_cfg_rescale),
+            value = state.params.cfgRescale,
+            onValueChange = viewModel::onCfgRescaleChange,
+            valueRange = profile.cfgRescaleRange.min..profile.cfgRescaleRange.max,
+            decimals = 2,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (!state.params.isMediumEffort) DropdownSelector(
+            label = stringResource(R.string.generate_sampler),
+            selectedText = state.params.sampler.displayName,
+            options = profile.availableSamplers(),
+            optionLabel = { it.displayName },
+            onSelect = viewModel::onSamplerSelected,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        // 只展示当前采样器真正支持的调度，避免构造已知无效请求（规划书 3.1）。
+        val schedules: List<NoiseSchedule> =
+            profile.availableSchedulesFor(state.params.sampler).toList()
+        if (!state.params.isMediumEffort) DropdownSelector(
+            label = stringResource(R.string.generate_noise_schedule),
+            selectedText = state.params.noiseSchedule.displayName,
+            options = schedules,
+            optionLabel = { it.displayName },
+            onSelect = viewModel::onNoiseScheduleSelected,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Text(
+            text = stringResource(R.string.generate_seed),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = state.params.seedMode == SeedMode.RANDOM,
+                onClick = { viewModel.onSeedModeChange(SeedMode.RANDOM) },
+                label = { Text(stringResource(R.string.generate_seed_random)) },
+            )
+            FilterChip(
+                selected = state.params.seedMode == SeedMode.FIXED,
+                onClick = { viewModel.onSeedModeChange(SeedMode.FIXED) },
+                label = { Text(stringResource(R.string.generate_seed_fixed)) },
+            )
+        }
+        if (state.params.seedMode == SeedMode.FIXED) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = state.params.baseSeed.toString(),
+                    onValueChange = viewModel::onSeedChange,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = viewModel::onRandomizeSeed) {
+                    Icon(Icons.Default.Casino, contentDescription = "随机生成一个 Seed")
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = viewModel::restoreModelDefaults,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.generate_restore_model_defaults))
+        }
+
+        }
+    }
+}
+
 /**
  * 悬浮层的头部：第一行标题 + 参数摘要，第二行状态/余额，右侧是生成按钮。
  *
@@ -1023,6 +1023,7 @@ fun GenerateSheet(
  */
 @Composable
 private fun SheetHeader(
+    expanded: Boolean,
     state: GenerateViewModel.UiState,
     connected: Boolean,
     credentialType: CredentialType?,
@@ -1045,7 +1046,7 @@ private fun SheetHeader(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                if (!expanded) Text(
                     text = stringResource(R.string.generate_sheet_title),
                     style = MaterialTheme.typography.titleSmall,
                 )
@@ -1087,10 +1088,8 @@ private fun SheetHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp),
+                    textAlign = if (expanded) TextAlign.Start else TextAlign.End,
+                    modifier = Modifier.weight(1f).padding(start = if (expanded) 0.dp else 8.dp),
                 )
             }
             SheetStatusLine(
@@ -1113,7 +1112,7 @@ private fun SheetHeader(
 }
 
 /**
- * 表单顶部的费用说明行。
+ * 表单中的费用说明行。
  *
  * 它承担的是费用状态的**展开态说明**：`预计不消耗 Anlas`、`将消耗 V5 免费额度`、
  * `本次预计 68 Anlas，平均约 17/张`、`当前组合的费用以 NovelAI 为准`。
@@ -1396,7 +1395,7 @@ private fun FavoriteSaveButton(
  * 拿"从哪存的"当"填到哪去"，会出现"在负向框旁点了收藏夹、内容却进了正向框"
  * 这种看起来像没反应的行为。
  */
-private fun applyFavorite(
+internal fun applyFavorite(
     favorite: PromptFavorite,
     replace: Boolean,
     target: PromptTarget,

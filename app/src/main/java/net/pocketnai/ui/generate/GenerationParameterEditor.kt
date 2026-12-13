@@ -13,10 +13,10 @@ internal class GenerationParameterEditor(
     private val opusMinimumConflict: (UiState) -> UiState,
     private val applyOpusV5Preset: (UiState) -> UiState,
 ) {
-    fun addCharacter() {
+    fun addCharacter(character: CharacterPrompt = CharacterPrompt()) {
         state.update { current ->
             if (current.params.characters.size >= CharacterPrompt.limitFor(current.params.model)) return@update current
-            current.copy(params = current.params.copy(characters = current.params.characters + CharacterPrompt()))
+            current.copy(params = current.params.copy(characters = current.params.characters + character))
         }
     }
 

@@ -727,6 +727,7 @@ class GenerateViewModel(
     }
 
     fun addCharacter() = editor.addCharacter()
+    fun addSavedCharacter(item: net.pocketnai.data.settings.SavedCharacter) = editor.addCharacter(item.instantiate())
     fun removeCharacter(index: Int) = editor.removeCharacter(index)
     fun updateCharacter(index: Int, character: CharacterPrompt) = editor.updateCharacter(index, character)
     fun onCharacterCoordinateModeChange(enabled: Boolean) = editor.onCharacterCoordinateModeChange(enabled)

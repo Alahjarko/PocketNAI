@@ -34,6 +34,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.graphics.graphicsLayer
+import net.pocketnai.ui.home.LocalSheetNavigation
+import net.pocketnai.ui.home.SheetNavigation
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -41,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Casino
 import net.pocketnai.ui.artistlab.ArtistLabScreen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.Chat
 import net.pocketnai.ui.chat.ChatScreen
@@ -116,6 +125,7 @@ object Routes {
     const val HOME = "home"
     const val SETTINGS = "settings"
     const val ANLAS_STATISTICS = "anlas-statistics"
+    const val MATERIALS = "materials"
     const val CHAT = "chat"
     const val CHAT_SETTINGS = "chat-settings"
     const val LOCAL_MCP = "local-mcp"
@@ -130,7 +140,7 @@ object Routes {
     fun referenceDetail(imageId: String): String = "reference-detail/$imageId"
 
     /** 底部导航展示的 Tab。 */
-    val tabs = listOf(HOME, CHAT, ARTIST_LAB, SETTINGS)
+    val tabs = listOf(HOME, MATERIALS, CHAT, ARTIST_LAB, SETTINGS)
 }
 
 private data class TabSpec(
@@ -417,6 +427,16 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                     }
                 }
             }
+            composable(Routes.MATERIALS) {
+                ImageMotionRoute(this, Routes.MATERIALS) {
+                    PocketNaiPageFrame(navController, Routes.MATERIALS, chatEnabled, artistLabEnabled) {
+                        net.pocketnai.ui.favorites.MaterialsScreen(generateViewModel, openAiMode, onUse = {
+                            generateViewModel.requestExpandSheet()
+                            navController.navigateToTab(Routes.HOME)
+                        })
+                    }
+                }
+            }
             composable(Routes.SETTINGS) { settingsEntry ->
                 ImageMotionRoute(this, Routes.SETTINGS) {
                     PocketNaiPageFrame(navController, Routes.SETTINGS, chatEnabled, artistLabEnabled) {
@@ -645,6 +665,8 @@ internal fun PocketNaiPageFrame(
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val rail = maxWidth >= 600.dp
+        val phoneHome = !rail && route == Routes.HOME
+        var homeNavigation by remember { mutableStateOf<SheetNavigation?>(null) }
         Row(Modifier.fillMaxSize()) {
             if (rail && route in Routes.tabs) PocketNaiNavRail(navController, route, chatEnabled, artistLabEnabled)
             Scaffold(
@@ -653,7 +675,11 @@ internal fun PocketNaiPageFrame(
                     if (!rail && route in Routes.tabs) {
                         // Its layout height stays stable even while the keyboard covers it.
                         // Only draw the exposed strip; no IME flag removes/recreates this slot.
-                        Box(Modifier.imageMotionChrome(zIndex = 3f).drawWithContent {
+                        Box(Modifier.imageMotionChrome(zIndex = 3f).graphicsLayer {
+                            val slide = homeNavigation?.progress?.invoke() ?: 0f
+                            translationY = size.height * slide
+                            alpha = 1f - slide
+                        }.drawWithContent {
                             val exposedHeight = (size.height - ime.getBottom(density)).coerceAtLeast(0f)
                             if (exposedHeight > 0f) clipRect(bottom = exposedHeight) { this@drawWithContent.drawContent() }
                         }) {
@@ -665,8 +691,19 @@ internal fun PocketNaiPageFrame(
                 Box(Modifier.fillMaxSize()) {
                     // Consume the stable navigation height first. IME padding adds only the
                     // remainder: content avoidance is max(navigation height, keyboard height).
-                    ImageMotionViewport(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
-                        .then(if (keyboardPage) Modifier.windowInsetsPadding(ime) else Modifier)) { content() }
+                    val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    val bar = if (phoneHome) (padding.calculateBottomPadding() - systemBottom).coerceAtLeast(0.dp) else 0.dp
+                    val navigation = remember(bar) { if (bar > 0.dp) SheetNavigation(bar) else null }
+                    androidx.compose.runtime.SideEffect { homeNavigation = navigation }
+                    val viewport = if (phoneHome) PaddingValues(
+                        top = padding.calculateTopPadding(), bottom = systemBottom,
+                        start = padding.calculateStartPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+                        end = padding.calculateEndPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+                    ) else padding
+                    ImageMotionViewport(Modifier.fillMaxSize().padding(viewport).consumeWindowInsets(viewport)
+                        .then(if (keyboardPage) Modifier.windowInsetsPadding(ime) else Modifier)) {
+                        CompositionLocalProvider(LocalSheetNavigation provides navigation) { content() }
+                    }
                     Spacer(Modifier.fillMaxWidth().height(padding.calculateTopPadding()).align(Alignment.TopCenter)
                         .imageMotionChrome(zIndex = 4f).background(MaterialTheme.colorScheme.background))
                 }
@@ -700,7 +737,7 @@ private fun PocketNaiBottomBar(
     }
 }
 
-/** 宽屏形态下的左侧导航栏：与底部栏同样的两个 Tab，只是挪到左边。 */
+/** 宽屏形态下的左侧导航栏：与底部栏同样的 Tab，只是挪到左边。 */
 @Composable
 private fun PocketNaiNavRail(
     navController: NavHostController,
@@ -728,6 +765,7 @@ private fun PocketNaiNavRail(
 
 private fun tabSpecs(chatEnabled: Boolean, artistLabEnabled: Boolean) = buildList {
     add(TabSpec(Routes.HOME, Icons.Default.Image, R.string.nav_gallery))
+    add(TabSpec(Routes.MATERIALS, Icons.Default.Widgets, R.string.nav_materials))
     if (chatEnabled) add(TabSpec(Routes.CHAT, Icons.AutoMirrored.Filled.Chat, R.string.nav_chat))
     if (artistLabEnabled) add(TabSpec(Routes.ARTIST_LAB, Icons.Default.Casino, R.string.nav_artist_lab))
     add(TabSpec(Routes.SETTINGS, Icons.Default.Settings, R.string.nav_settings))

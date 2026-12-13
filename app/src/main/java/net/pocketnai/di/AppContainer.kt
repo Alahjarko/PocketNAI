@@ -368,6 +368,7 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
 
     val fileStore: GenerationFileStore by lazy { GenerationFileStore(application) }
 
+    val characterLibrary by lazy { net.pocketnai.data.settings.CharacterLibraryStore(application) }
     val settingsStore: SettingsStore by lazy { SettingsStore(application) }
 
     val generationDraftPreferences: GenerationDraftPreferences by lazy {

@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
+import net.pocketnai.data.settings.SavedCharacter
+import net.pocketnai.data.settings.CharacterLibraryStore
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AssistChip
@@ -25,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -58,8 +62,14 @@ fun MultiCharacterSection(
     onCoordinateModeChange: (Boolean) -> Unit = {},
     macros: List<net.pocketnai.domain.model.PromptFavorite> = emptyList(),
     negativeEnabled: Boolean = true,
+    characterLibrary: CharacterLibraryStore? = null,
 ) {
     var expanded by remember { mutableStateOf(characters.isNotEmpty()) }
+    var toSave by remember { mutableStateOf<SavedCharacter?>(null) }
+    if (characterLibrary != null) {
+        LaunchedEffect(characters.size) { if (characters.isNotEmpty()) expanded = true }
+        toSave?.let { CharacterEditor(it, characterLibrary::save, dismiss = { toSave = null }) }
+    }
     var positionsOpen by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -134,6 +144,9 @@ fun MultiCharacterSection(
                         index, character, textRevision, suggestionState, onSuggestionQuery,
                         onUpdate = { onUpdateCharacter(index, it) },
                         onDelete = { onRemoveCharacter(index) },
+                        onSave = if (characterLibrary != null) ({
+                            toSave = SavedCharacter("", character.prompt, character.negativePrompt)
+                        }) else null,
                         showPosition = useCoordinates,
                         macros = macros,
                         negativeEnabled = negativeEnabled,
@@ -162,6 +175,7 @@ private fun CharacterCard(
     onSuggestionQuery: (String, String) -> Unit,
     onUpdate: (CharacterPrompt) -> Unit,
     onDelete: () -> Unit,
+    onSave: (() -> Unit)?,
     showPosition: Boolean,
     macros: List<net.pocketnai.domain.model.PromptFavorite>,
     negativeEnabled: Boolean,
@@ -183,6 +197,9 @@ private fun CharacterCard(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("角色 ${index + 1}", style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                if (onSave != null) IconButton(onClick = onSave, enabled = character.prompt.isNotBlank()) {
+                    Icon(Icons.Default.BookmarkAdd, "保存角色到角色库")
+                }
                 IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Default.Close, "删除角色", tint = MaterialTheme.colorScheme.error)
                 }

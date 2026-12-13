@@ -36,6 +36,7 @@ class OpenAiImageViewModel(
         val completed: Int = 0,
         val revision: Int = 0,
         val submissionRevision: Int = 0,
+        val referenceSignal: Int = 0,
     ) { val busy: Boolean get() = activeTasks > 0 }
     private val _state = MutableStateFlow(State(store.loadDraft()))
     val state = _state.asStateFlow()
@@ -78,6 +79,7 @@ class OpenAiImageViewModel(
     fun addReferences(sources: List<ReferenceSource>) {
         val current = _state.value
         if (current.importing || sources.isEmpty()) return
+        _state.update { it.copy(referenceSignal = it.referenceSignal + 1) }
         val remaining = 16 - current.draft.references.size
         if (remaining <= 0) { _state.update { it.copy(message = "最多添加16张参考图") }; return }
         _state.update { it.copy(importing = true, message = null) }

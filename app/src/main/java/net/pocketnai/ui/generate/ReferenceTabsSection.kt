@@ -39,7 +39,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.pocketnai.R
 import net.pocketnai.domain.model.ReferenceRole
-import net.pocketnai.ui.common.SectionHeader
 import net.pocketnai.ui.motion.rememberPocketHaptics
 
 /**
@@ -59,7 +58,7 @@ fun ReferenceTabsSection(
     onOpenInpaintEditor: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var tab by remember {
+    var tab by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(
             when {
                 state.supportsDirectorReference && state.directorReferences.isNotEmpty() -> ReferenceTab.PRECISE
@@ -79,7 +78,10 @@ fun ReferenceTabsSection(
     }
 
     // 从详情页/画廊一键「用作参考图」送入时，自动切到对应面板。
+    var handled by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(state.referenceTabSignal) {
+        if (state.referenceTabSignal == handled) return@LaunchedEffect
+        handled = state.referenceTabSignal
         val target = state.referenceTabTarget ?: return@LaunchedEffect
         val next = when (target) {
             ReferenceRole.DIRECTOR -> if (state.supportsDirectorReference) ReferenceTab.PRECISE else ReferenceTab.IMG2IMG
@@ -89,20 +91,10 @@ fun ReferenceTabsSection(
         tab = next
     }
 
-    val infoText = stringResource(R.string.generate_img2img_info) + "\n\n" +
-        stringResource(R.string.generate_director_hint) + "\n\n" +
-        stringResource(R.string.generate_vibe_hint)
-
-    SectionHeader(
-        text = stringResource(R.string.generate_reference_section),
-        infoText = infoText,
-        modifier = modifier,
-    )
-
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
