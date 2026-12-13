@@ -7,8 +7,11 @@ import hashlib
 import json
 from pathlib import Path
 
+from artist_previews import extension
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'app/src/main/assets/artist-lab'
+REVIEW = ROOT / 'scripts/artist-lab'
 
 
 def digest(raw):
@@ -16,11 +19,11 @@ def digest(raw):
 
 
 def apply_live_expansion():
-    manifest_path = TARGET / 'live-expansion.json'
+    manifest_path = REVIEW / 'live-expansion.json'
     if not manifest_path.exists():
         return
     source = json.loads((TARGET / 'source.json').read_text(encoding='utf-8'))
-    base_raw = (TARGET / 'curated-artists.json').read_bytes()
+    base_raw = (REVIEW / 'curated-artists.json').read_bytes()
     assert digest(base_raw) == source['review_sha256'], 'Historical review digest mismatch'
     base = json.loads(base_raw)['artists']
     base_tags = ['artist: ' + a['danbooru_tag'].replace('_', ' ') for a in base]
@@ -52,9 +55,9 @@ def apply_live_expansion():
         expected_previews = {p['asset']: p for p in artist['preview_evidence']}
         for preview in entry['previews']:
             name = preview['asset']
-            assert Path(name).name == name and name.endswith('.jpg')
+            assert Path(name).name == name and Path(name).suffix in {'.jpg', '.webp'}
             raw = (TARGET / 'previews' / name).read_bytes()
-            assert len(raw) < 180_000 and raw[:2] == b'\xff\xd8'
+            assert len(raw) < 180_000 and extension(raw) == Path(name).suffix
             assert digest(raw) == expected_previews[name]['sha256'], 'Expansion image digest mismatch'
             assert preview['sourceUrl'] == expected_previews[name]['source_url']
         entries.append(entry)
@@ -65,7 +68,7 @@ def apply_live_expansion():
     source.update(pool_sha256=digest(out), count=len(final_tags), previews_sha256=digest(previews_out),
                   preview_images=sum(len(e['previews']) for e in entries))
     source['live_expansion'] = {
-        'path': 'live-expansion.json', 'sha256': digest(manifest_bytes), 'count': len(additions),
+        'path': 'scripts/artist-lab/live-expansion.json', 'sha256': digest(manifest_bytes), 'count': len(additions),
         'checked_at': manifest['checked_at'], 'source': 'Danbooru tag and artist records; public X profiles',
     }
     source['verification_scope'] = ('Historical reviewed artists use the pinned Danbooru-derived snapshot; '

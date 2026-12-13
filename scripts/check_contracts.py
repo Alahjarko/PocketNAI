@@ -7,6 +7,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from artist_previews import extension
 from check_file_paths import check_paths
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,17 +145,24 @@ def assets(root: Path):
 
     lab = directory / "artist-lab"
     index = json.loads((lab / "source.json").read_text(encoding="utf-8"))
-    for name, digest in [("artists.txt", "pool_sha256"), ("curated-artists.json", "review_sha256"),
-                         ("previews.json", "previews_sha256")]:
-        require(hashlib.sha256((lab / name).read_bytes()).hexdigest() == index[digest], f"{name}: stale artist index")
+    review = root / "scripts/artist-lab"
+    for path, digest in [(lab / "artists.txt", index["pool_sha256"]),
+                         (review / "curated-artists.json", index["review_sha256"]),
+                         (lab / "previews.json", index["previews_sha256"]),
+                         (review / "live-expansion.json", index["live_expansion"]["sha256"])]:
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"{path}: stale artist index")
     tags = (lab / "artists.txt").read_text(encoding="utf-8").splitlines()
     require(len(set(tags)) == len(tags) == index["count"], "duplicate artist or stale count")
     previews = json.loads((lab / "previews.json").read_text(encoding="utf-8"))
-    require({row["tag"] for row in previews} <= set(tags), "unknown artist preview")
+    require([row["tag"] for row in previews] == tags and all(row["previews"] for row in previews),
+            "artist list and preview catalog differ")
     images = [item["asset"] for row in previews for item in row["previews"]]
-    require(len(images) == index["preview_images"] and all(
-        Path(name).name == name and (lab / "previews" / name).is_file() for name in images
-    ), "missing preview assets")
+    folder = lab / "previews"
+    require(len(set(images)) == len(images) == index["preview_images"] and
+            set(images) == {p.name for p in folder.iterdir()}, "missing, duplicate or orphaned preview")
+    for name in images:
+        require(re.fullmatch(r"[a-f0-9]{16}-[01]\.(?:jpg|webp)", name) and
+                extension((folder / name).read_bytes()) == Path(name).suffix, f"invalid preview: {name}")
 
 
 def delivery(root: Path):

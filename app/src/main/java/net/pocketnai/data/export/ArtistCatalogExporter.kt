@@ -13,6 +13,7 @@ enum class ArtistCatalogExportFormat { TEXT, JSON, ZIP, TEMPLATE }
 
 class ArtistCatalogExporter(context: Context) {
     private val app = context.applicationContext
+    private val previewName = Regex("[a-f0-9]{16}-[01]\\.(?:jpg|webp)")
 
     suspend fun export(
         uri: Uri,
@@ -38,7 +39,7 @@ class ArtistCatalogExporter(context: Context) {
                     text("enabled-artists.txt", tags)
                     text("README.txt", "作品版权属于各原作者。artist-catalog.json 保留原作链接和移出名单。\n")
                     entries.flatMap { e -> e.previews }.distinctBy { preview -> preview.asset }.forEach { preview ->
-                        check(preview.asset.matches(Regex("[a-f0-9]{16}-[01]\\.jpg")))
+                        check(previewName.matches(preview.asset))
                         zip.putNextEntry(ZipEntry("previews/${preview.asset}"))
                         app.assets.open("artist-lab/previews/${preview.asset}").use { input -> input.copyTo(zip) }
                         zip.closeEntry()

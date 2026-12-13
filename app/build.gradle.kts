@@ -98,6 +98,8 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/DEPENDENCIES"
+            // Login uses Argon2id and Blake2b. Only Picnic signatures require LowMC tables.
+            excludes += "/org/bouncycastle/pqc/crypto/picnic/lowmcL*.bin.properties"
         }
     }
 

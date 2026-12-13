@@ -15,7 +15,7 @@ cached = ROOT / ".tooling/artist-lab/source.csv"
 raw = cached.read_bytes() if cached.exists() else urllib.request.urlopen(SOURCE, timeout=60).read()
 assert hashlib.sha256(raw).hexdigest() == "516f690003c3f31c0c5647fe3f2e9216ca46bb81fc5e26d8d1a7cb5c1372a448", "Pinned source digest mismatch"
 rows = {row[0]: row for row in csv.reader(raw.decode("utf-8-sig").splitlines()) if len(row) >= 4}
-review_bytes = (target / "curated-artists.json").read_bytes()
+review_bytes = (ROOT / "scripts/artist-lab/curated-artists.json").read_bytes()
 review = json.loads(review_bytes)
 selected = []
 for artist in review["artists"]:

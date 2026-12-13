@@ -97,6 +97,8 @@ jobs:
           PNAI_VERSION_CODE: ${{ steps.build_number.outputs.number }}
           PNAI_VERSION_NAME: 0.1.${{ steps.build_number.outputs.number }}
         run: ./gradlew :app:assembleRelease
+      - name: Verify APK size and offline catalog
+        run: python3 -B scripts/check_apk_size.py app/build/outputs/apk/release/app-release.apk
 
       - name: Inspect packaged share task configuration
         run: |

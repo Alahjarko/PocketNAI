@@ -1,13 +1,14 @@
 """Bundle small public artwork thumbnails for the reviewed artists; no NovelAI calls."""
 import hashlib, json, pathlib, re, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from artist_previews import encode_preview, extension
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 TARGET=ROOT/'app/src/main/assets/artist-lab'
 CACHE=ROOT/'.tooling/artist-lab/previews'
 CACHE.mkdir(parents=True,exist_ok=True)
 (TARGET/'previews').mkdir(exist_ok=True)
-review=json.loads((TARGET/'curated-artists.json').read_text(encoding='utf-8'))
+review=json.loads((ROOT/'scripts/artist-lab/curated-artists.json').read_text(encoding='utf-8'))
 existing_previews={}
 if (TARGET/'previews.json').exists():
  for item in json.loads((TARGET/'previews.json').read_text(encoding='utf-8')):
@@ -51,11 +52,11 @@ def build(artist):
   if len(previews)>=2 or str(work['id']) in used or not acceptable(work,uid):return
   url=thumb(work)
   if not url:return
-  stem=hashlib.sha256(tag.encode()).hexdigest()[:16]+'-'+str(len(previews))+'.jpg'
+  raw=fetch(url)
+  assert len(raw)<180_000, 'Preview too large'
+  data,_,_=encode_preview(raw)
+  stem=hashlib.sha256(tag.encode()).hexdigest()[:16]+'-'+str(len(previews))+extension(data)
   path=TARGET/'previews'/stem
-  data=fetch(url)
-  assert data[:2]==b'\xff\xd8' or data[:4]==b'RIFF', 'Unexpected preview format'
-  assert len(data)<180_000, 'Preview too large'
   path.write_bytes(data);used.add(str(work['id']))
   previews.append({'asset':stem,'sourceUrl':'https://www.pixiv.net/artworks/'+str(work['id'])})
  for wid in ids:
@@ -88,6 +89,6 @@ source=json.loads((TARGET/'source.json').read_text(encoding='utf-8'))
 source['previews_sha256']=hashlib.sha256(raw).hexdigest()
 source['preview_images']=sum(len(a['previews']) for a in ordered)
 (TARGET/'source.json').write_text(json.dumps(source,indent=2)+'\n',encoding='utf-8',newline='\n')
-print(json.dumps({'artists':len(ordered),'images':source['preview_images'],'bytes':sum(p.stat().st_size for p in (TARGET/'previews').glob('*.jpg'))}))
+print(json.dumps({'artists':len(ordered),'images':source['preview_images'],'bytes':sum((TARGET/'previews'/p['asset']).stat().st_size for a in ordered for p in a['previews'])}))
 from artist_catalog_expansion import apply_live_expansion
 apply_live_expansion()
