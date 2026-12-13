@@ -153,14 +153,11 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
     val systemPromptChars = remember(viewModel, state.current?.id, state.skills, state.pinnedSkillIds) {
         viewModel.estimatedSystemPromptChars()
     }
-    val contextStatus = remember(config, entries, input.text, state.draftAttachments, systemPromptChars) {
-        KnownModelCatalog.estimateContextStatus(
-            config = config,
-            entries = entries,
-            systemPromptChars = systemPromptChars,
-            draftText = input.text,
-            draftAttachments = state.draftAttachments,
-        )
+    val historyEstimate = remember(config, entries, systemPromptChars) {
+        KnownModelCatalog.historyEstimate(config, entries, systemPromptChars)
+    }
+    val contextStatus = remember(historyEstimate, input.text, state.draftAttachments) {
+        historyEstimate.withDraft(input.text, state.draftAttachments)
     }
     val timelineMeta = remember(entries) { computeTimelineMetadata(entries) }
     val anchorSpacerVisible = anchorTurnRequested && state.busy && state.pending == null && state.pendingLab == null && entries.size >= 3

@@ -449,43 +449,35 @@ object KnownModelCatalog {
         draftAttachments: List<ChatAttachment>,
         toolsActive: Boolean = true,
     ): ChatContextStatus {
-        val limit = config.effectiveContextTokens
-        val systemTokens = ceil(systemPromptChars * 0.42).toInt() + if (toolsActive) 620 else 0
-        val draftTokens = estimateTextTokens(draftText) + draftAttachments.sumOf { att ->
-            768 + (att.promptContext?.let { estimateTextTokens(it.asReferenceText()) } ?: 0)
-        }
+        return historyEstimate(config, entries, systemPromptChars, toolsActive).withDraft(draftText, draftAttachments)
+    }
 
-        val anchorIndex = entries.indexOfLast { it.usage != null && it.usage.retainedContextTokens > 0 }
-        if (anchorIndex >= 0) {
-            val anchor = entries[anchorIndex].usage!!.retainedContextTokens
-            val tailEntries = entries.drop(anchorIndex + 1)
-            val tailTokens = estimateEntriesTokens(config, tailEntries)
-            val historyPart = (anchor - systemTokens).coerceAtLeast(0) + tailTokens
-            val total = anchor + tailTokens + draftTokens
-            return ChatContextStatus(
-                usedTokens = total,
-                limitTokens = limit,
-                fromServerUsage = true,
-                historyTokens = historyPart,
-                systemTokens = systemTokens,
-                draftTokens = draftTokens,
-            )
+    internal class HistoryEstimate(
+        private val base: ChatContextStatus,
+        private val empty: Boolean,
+    ) {
+        fun withDraft(text: String, attachments: List<ChatAttachment>): ChatContextStatus {
+            if (empty && text.isBlank() && attachments.isEmpty()) {
+                return base.copy(usedTokens = 0, systemTokens = 0, draftTokens = estimateTextTokens(text))
+            }
+            val draft = estimateTextTokens(text) + attachments.sumOf { att ->
+                768 + (att.promptContext?.let { estimateTextTokens(it.asReferenceText()) } ?: 0)
+            }
+            return base.copy(usedTokens = base.usedTokens + draft, draftTokens = draft)
         }
+    }
 
-        val historyTokens = estimateEntriesTokens(config, entries)
-        val used = if (entries.isEmpty() && draftText.isBlank() && draftAttachments.isEmpty()) {
-            0
-        } else {
-            systemTokens + historyTokens + draftTokens
-        }
-        return ChatContextStatus(
-            usedTokens = used,
-            limitTokens = limit,
-            fromServerUsage = false,
-            historyTokens = historyTokens,
-            systemTokens = if (used == 0) 0 else systemTokens,
-            draftTokens = draftTokens,
-        )
+    internal fun historyEstimate(
+        config: LlmConfig, entries: List<ChatEntry>, systemPromptChars: Int, toolsActive: Boolean = true,
+    ): HistoryEstimate {
+        val system = ceil(systemPromptChars * 0.42).toInt() + if (toolsActive) 620 else 0
+        val index = entries.indexOfLast { it.usage != null && it.usage.retainedContextTokens > 0 }
+        val anchor = entries.getOrNull(index)?.usage?.retainedContextTokens
+        val tail = estimateEntriesTokens(config, if (index < 0) entries else entries.drop(index + 1))
+        val used = (anchor ?: system) + tail
+        val history = ((anchor ?: system) - system).coerceAtLeast(0) + tail
+        return HistoryEstimate(ChatContextStatus(used, config.effectiveContextTokens, anchor != null,
+            history, system, 0), entries.isEmpty())
     }
 
     private fun estimateEntriesTokens(config: LlmConfig, entries: List<ChatEntry>): Int {
