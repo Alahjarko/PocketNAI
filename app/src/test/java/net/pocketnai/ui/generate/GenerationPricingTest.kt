@@ -26,4 +26,14 @@ class GenerationPricingTest {
             assertFalse(initial.sameQuoteInputs(initial.copy(params = it)))
         }
     }
+
+    @Test fun baseStrengthMasksAndAuxiliaryReferencesInvalidateQuotes() {
+        val base = ReferenceImage("base", ReferenceRole.IMG2IMG, 0, "a", 512, 512, 1, "hash", 0)
+        val withBase = initial.copy(referenceSource = base)
+        assertFalse(initial.sameQuoteInputs(withBase))
+        assertFalse(withBase.sameQuoteInputs(withBase.copy(referenceSource = base.copy(strength = 0.4))))
+        assertFalse(withBase.sameQuoteInputs(withBase.copy(inpaintReferences = listOf(base.copy(role = ReferenceRole.INPAINT_MASK)))))
+        assertFalse(initial.sameQuoteInputs(initial.copy(vibeReferences = listOf(base.copy(role = ReferenceRole.VIBE)))))
+        assertFalse(initial.sameQuoteInputs(initial.copy(directorReferences = listOf(base.copy(role = ReferenceRole.DIRECTOR)))))
+    }
 }

@@ -5,7 +5,9 @@ import android.content.ContextWrapper
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -187,7 +189,9 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
         assertThat(summary.title).isEqualTo("保留的草稿"); assertThat(summary.hasDraft).isTrue()
     }
     fun close() {
-        viewModel.viewModelScope.cancel()
+        // Room removes its observers asynchronously. Never block Main while joining it.
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+        runBlocking { withTimeout(10_000) { viewModel.viewModelScope.coroutineContext.job.cancelAndJoin() } }
         database.close()
         context.getSharedPreferences("pocketnai_llm", Context.MODE_PRIVATE).edit().clear().commit()
         directory.deleteRecursively()

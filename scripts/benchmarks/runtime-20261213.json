@@ -1,0 +1,181 @@
+{
+  "environment": "Instabox Android 14 x86_64, debug, in-memory Room and temporary files",
+  "baseline_fixture_revision": "60e568a93db3b631a5f5add18665944df6de1158",
+  "warmup_runs": 1,
+  "measured_runs": 5,
+  "before": {
+    "production_revision": "c2522d27046c9aa3b919c10bf0b0c2e2a8fff480",
+    "device_tests": 1,
+    "unsigned_release": {
+      "bytes": 8847321,
+      "sha256": "cc12a78715f67ddddabcc94421d3d2606dd3ef19746605119c87464b4fdc105e"
+    }
+  },
+  "after": {
+    "production_revision": "9252502b1718284fb092f99437eb38241ee6fa48",
+    "device_tests": 22,
+    "unsigned_release": {
+      "bytes": 8863705,
+      "sha256": "0df370fde1f654ab002e9b447f26d37e5ab28dc40443e282aa619531e19927b1"
+    }
+  },
+  "workloads": {
+    "gallery10": {
+      "before_us": [
+        466327,
+        454837,
+        433279,
+        375126,
+        346851
+      ],
+      "after_us": [
+        97111,
+        103330,
+        96421,
+        93754,
+        91564
+      ],
+      "before_median_us": 433279,
+      "after_median_us": 96421,
+      "time_saved_percent": 77.75
+    },
+    "favorite200": {
+      "before_us": [
+        72401,
+        67624,
+        69240,
+        71940,
+        49963
+      ],
+      "after_us": [
+        2607,
+        3925,
+        2077,
+        3763,
+        2102
+      ],
+      "before_median_us": 69240,
+      "after_median_us": 2607,
+      "time_saved_percent": 96.23
+    },
+    "safety1200": {
+      "before_us": [
+        48195,
+        48498,
+        47966,
+        52230,
+        51417
+      ],
+      "after_us": [
+        19153,
+        19496,
+        19760,
+        20493,
+        18692
+      ],
+      "before_median_us": 48498,
+      "after_median_us": 19496,
+      "time_saved_percent": 59.8
+    },
+    "chatAppend1000": {
+      "before_us": [
+        34975,
+        32387,
+        28341,
+        25839,
+        22639
+      ],
+      "after_us": [
+        19434,
+        15449,
+        12677,
+        11232,
+        11367
+      ],
+      "before_median_us": 28341,
+      "after_median_us": 12677,
+      "time_saved_percent": 55.27
+    },
+    "history1000": {
+      "before_us": [
+        57903,
+        52219,
+        57456,
+        55197,
+        50727
+      ],
+      "after_us": [
+        5496,
+        5561,
+        5880,
+        6430,
+        5744
+      ],
+      "before_median_us": 55197,
+      "after_median_us": 5744,
+      "time_saved_percent": 89.59
+    }
+  },
+  "fixtures": {
+    "gallery10": "10 successive 120-image windows, 1200 images",
+    "favorite200": "toggle favorites for 200 images",
+    "safety1200": "change export URI then read and classify 1200 unchanged prompts",
+    "chatAppend1000": "append and save one entry, starting with 1000",
+    "history1000": "query image history for 1006 text-only messages"
+  },
+  "confirmation": {
+    "device_tests": 22,
+    "workloads": {
+      "gallery10": {
+        "samples_us": [
+          106051,
+          118944,
+          99477,
+          106234,
+          107384
+        ],
+        "median_us": 106234
+      },
+      "favorite200": {
+        "samples_us": [
+          3328,
+          5233,
+          2686,
+          4197,
+          2519
+        ],
+        "median_us": 3328
+      },
+      "safety1200": {
+        "samples_us": [
+          26579,
+          24243,
+          21041,
+          21226,
+          19859
+        ],
+        "median_us": 21226
+      },
+      "chatAppend1000": {
+        "samples_us": [
+          16937,
+          17221,
+          12345,
+          13276,
+          13922
+        ],
+        "median_us": 13922
+      },
+      "history1000": {
+        "samples_us": [
+          5814,
+          6146,
+          5336,
+          6177,
+          5528
+        ],
+        "median_us": 5814
+      }
+    }
+  }
+}

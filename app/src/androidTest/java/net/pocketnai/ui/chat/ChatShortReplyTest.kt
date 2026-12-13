@@ -457,7 +457,9 @@ class ChatShortReplyTest {
             compose.waitUntil(5000) { !fixture.viewModel.state.value.busy }
             assertThat(fixture.generated).isEqualTo(9)
         } finally {
-            compose.runOnUiThread { agent?.close(); agent = null }
+            val retiring = compose.runOnUiThread { agent.also { agent = null } }
+            compose.waitForIdle()
+            retiring?.close()
             shell("ime set $previousIme"); shell("ime disable $helperIme")
             file.delete()
         }

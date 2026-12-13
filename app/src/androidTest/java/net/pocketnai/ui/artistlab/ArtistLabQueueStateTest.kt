@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.app.ActivityManager
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.truth.Truth.assertThat
@@ -133,7 +134,12 @@ class ArtistLabQueueStateTest {
             }
             runBlocking { withTimeout(10_000) { while (lab.busy.value) delay(10) } }
             main { background.stop() }
-            main { states.clear() }
+            val scopes = mutableListOf<Job>()
+            main {
+                states.keys().mapNotNullTo(scopes) { states[it]?.viewModelScope?.coroutineContext?.job }
+                states.clear()
+            }
+            runBlocking { withTimeout(10_000) { scopes.joinAll() } }
             database.close()
             preferences.toList().forEach { context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit() }
             // File 是独立命名的测试 cache 子目录。
