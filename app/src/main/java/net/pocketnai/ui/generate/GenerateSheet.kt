@@ -527,9 +527,8 @@ fun GenerateSheet(
                     val presets by library.entries.collectAsStateWithLifecycle()
                     CharacterLibrary(
                         entries = presets,
-                        directors = state.directorReferences,
-                        canAdd = state.params.characters.size < CharacterPrompt.limitFor(state.params.model),
-                        onPick = rememberCharacterPick(viewModel),
+                        state = state,
+                        viewModel = viewModel,
                         onSave = library::save,
                         onDelete = library::delete,
                     )
@@ -1136,7 +1135,7 @@ private fun CostDetailLine(costEstimate: GenerationCostEstimate) {
 /**
  * 头部第二行：状态与余额共用，只说一件事。
  *
- * 顺序是 未连接 → 生成中 → 失败 → 提示词为空 → 余额：任何状态都比余额紧急，
+ * 顺序是 未连接 → 生成中 → 失败 → 余额：任何状态都比余额紧急，
  * 余额不该把状态顶掉（余额规划 §11.1）；轮到余额时它可点击，打开余额详情。
  */
 @Composable
@@ -1172,11 +1171,6 @@ private fun SheetStatusLine(
 
         state.error != null -> {
             text = stringResource(state.error.messageResFor(credentialType))
-            color = MaterialTheme.colorScheme.error
-        }
-
-        state.promptTemplate.isBlank() -> {
-            text = stringResource(R.string.generate_sheet_no_prompt)
             color = MaterialTheme.colorScheme.error
         }
 

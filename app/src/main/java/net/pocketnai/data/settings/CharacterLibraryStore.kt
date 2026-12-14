@@ -24,11 +24,13 @@ data class CharacterPhoto(
 @Serializable
 data class SavedCharacter(
     val name: String,
-    val prompt: String,
+    val prompt: String = "",
     val negativePrompt: String = "",
     val id: String = UUID.randomUUID().toString(),
     val photo: CharacterPhoto? = null,
 ) {
+    val canSave: Boolean get() = name.isNotBlank() && (prompt.isNotBlank() || photo?.precise == true)
+
     fun instantiate() = CharacterPrompt(prompt = prompt, negativePrompt = negativePrompt)
 }
 
@@ -46,7 +48,7 @@ class CharacterLibraryStore(private val prefs: SharedPreferences) {
     fun liveReferencePaths(): Set<String> = entries.value.mapNotNull { it.photo?.image?.relativePath }.toSet()
 
     fun save(item: SavedCharacter) {
-        if (item.name.isBlank() || item.prompt.isBlank()) return
+        if (!item.canSave) return
         val record = item.copy(name = item.name.trim())
         prefs.edit().putString(record.id, Json.encodeToString(record)).apply()
         records.value = (records.value.filterNot { it.id == record.id } + record).sortedBy { it.name }

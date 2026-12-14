@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -25,21 +26,19 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun CharacterLibrary(
     entries: List<SavedCharacter>,
-    directors: List<ReferenceImage>,
-    canAdd: Boolean,
-    onPick: (SavedCharacter) -> Unit,
+    state: GenerateViewModel.UiState,
+    viewModel: GenerateViewModel,
     onSave: (SavedCharacter) -> Unit,
     onDelete: (SavedCharacter) -> Unit,
 ) {
     var editing by remember { mutableStateOf<SavedCharacter?>(null) }
+    val onPick = rememberCharacterPick(viewModel, onRepair = { editing = it })
     var query by rememberSaveable { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("已保存 · ${entries.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         TextButton(onClick = { editing = SavedCharacter("", "") }) { Text("新建角色") }
     }
-    if (entries.isEmpty()) {
-        Text("在下方添加独立角色，点书签即可保存角色特征与排除词。", style = MaterialTheme.typography.bodyMedium)
-    } else {
+    if (entries.isNotEmpty()) {
         if (entries.size > 4 || query.isNotEmpty()) {
             OutlinedTextField(query, { query = it }, label = { Text("搜索角色") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
@@ -49,7 +48,7 @@ internal fun CharacterLibrary(
             items(shown, key = { it.id }) { item ->
                 Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onPick(item) }, enabled = canAdd) {
+                        TextButton(onClick = { onPick(item) }, enabled = state.canAddSavedCharacter(item)) {
                             CharacterAvatar(item.photo, Modifier.size(40.dp))
                             Column(Modifier.padding(start = 8.dp).widthIn(max = 132.dp)) {
                                 Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -64,12 +63,11 @@ internal fun CharacterLibrary(
                 }
             }
         }
-        if (!canAdd) Text("已达当前模型的角色上限", style = MaterialTheme.typography.bodySmall)
     }
     editing?.let { item ->
         CharacterEditor(
             item = item,
-            directors = directors,
+            directors = state.directorReferences,
             onSave = onSave,
             onDelete = onDelete.takeIf { entries.any { it.id == item.id } },
             dismiss = { editing = null },
@@ -91,6 +89,7 @@ internal fun CharacterEditor(
     var photo by remember(item.id) { mutableStateOf(item.photo) }
     var busy by remember { mutableStateOf(false) }
     var deleting by rememberSaveable(item.id) { mutableStateOf(false) }
+    val draft = item.copy(name = name, prompt = prompt, negativePrompt = negative, photo = photo)
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(if (deleting) "从角色库移除「${item.name}」？" else if (onDelete == null) "保存到角色库" else "编辑角色") },
@@ -98,7 +97,7 @@ internal fun CharacterEditor(
             if (deleting) Text("已添加到画面中的角色不会受影响。")
             else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 CharacterPhotoPicker(photo, directors, { photo = it }, busy, { busy = it })
-                OutlinedTextField(name, { name = it }, label = { Text("角色名") }, singleLine = true)
+                OutlinedTextField(name, { name = it }, Modifier.testTag("role-name"), label = { Text("角色名") }, singleLine = true)
                 OutlinedTextField(prompt, { prompt = it }, label = { Text("角色特征") }, maxLines = 5)
                 OutlinedTextField(negative, { negative = it }, label = { Text("角色排除词") }, maxLines = 4)
                 if (onDelete != null) TextButton(onClick = { deleting = true }) {
@@ -108,10 +107,10 @@ internal fun CharacterEditor(
         },
         confirmButton = {
             TextButton(
-                enabled = !busy && (deleting || name.isNotBlank() && prompt.isNotBlank()),
+                enabled = !busy && (deleting || draft.canSave),
                 onClick = {
                     if (deleting) onDelete?.invoke(item)
-                    else onSave(item.copy(name = name, prompt = prompt, negativePrompt = negative, photo = photo))
+                    else onSave(draft)
                     dismiss()
                 },
             ) { Text(if (deleting) "确认移除" else "保存") }
@@ -121,20 +120,25 @@ internal fun CharacterEditor(
 }
 
 @Composable
-internal fun rememberCharacterPick(viewModel: GenerateViewModel, onApplied: () -> Unit = {}): (SavedCharacter) -> Unit {
+internal fun rememberCharacterPick(
+    viewModel: GenerateViewModel,
+    onRepair: (SavedCharacter) -> Unit,
+    onApplied: () -> Unit = {},
+): (SavedCharacter) -> Unit {
     val files = LocalAppContainer.current.fileStore
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<Pair<SavedCharacter, String>?>(null) }
     problem?.let { (item, message) ->
+        val textOnly = item.copy(photo = null)
         AlertDialog(
             onDismissRequest = { problem = null },
             title = { Text("无法带入参考图") },
-            text = { Text("$message。保留已有参考，只添加「${item.name}」的提示词？") },
+            text = { Text(message) },
             confirmButton = {
                 TextButton(onClick = {
                     problem = null
-                    if (viewModel.addSavedCharacter(item.copy(photo = null)) == null) onApplied()
+                    if (viewModel.addSavedCharacter(textOnly) == null) onApplied()
                 }) { Text("仅添加提示词") }
             },
             dismissButton = { TextButton(onClick = { problem = null }) { Text("取消") } },
@@ -150,8 +154,11 @@ internal fun rememberCharacterPick(viewModel: GenerateViewModel, onApplied: () -
                         !files.resolve(photo.image.relativePath).isFile
                     }
                     val error = if (missing) "本地参考图已丢失" else viewModel.addSavedCharacter(item)
-                    if (error == null) onApplied()
-                    else if (photo != null) problem = item to error
+                    when {
+                        error == null -> onApplied()
+                        photo != null && item.prompt.isNotBlank() -> problem = item to error
+                        missing -> onRepair(item.copy(photo = null))
+                    }
                 } finally { checking = false }
             }
         }

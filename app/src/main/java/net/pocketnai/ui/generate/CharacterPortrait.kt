@@ -187,7 +187,7 @@ internal fun CharacterPhotoPicker(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("用作 Precise 角色参考", style = MaterialTheme.typography.labelLarge)
-                Text(if (photo.precise) "随角色添加，可能产生额外费用" else "仅用作头像",
+                if (photo.precise) Text("可能产生额外费用",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(photo.precise, { onChange(photo.copy(precise = it)) }, enabled = !busy, modifier = Modifier.testTag("role-precise"))

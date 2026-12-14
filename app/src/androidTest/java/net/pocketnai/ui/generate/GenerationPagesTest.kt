@@ -307,6 +307,75 @@ class GenerationPagesTest {
         }
     }
 
+    @Test fun preciseAloneCanSaveAndGenerateAndTracksTheSwitch() {
+        val picture = fixturePhoto("062f563e29926b94-0")
+        val store = CharacterLibraryStore(isolated)
+        val role = SavedCharacter("风铃", photo = picture)
+        store.save(role)
+        assertThat(CharacterLibraryStore(isolated).entries.value.single()).isEqualTo(role)
+        open(showMaterials = true)
+        compose.runOnIdle { nai.onPromptChange("") }
+        compose.onNodeWithContentDescription("编辑风铃").performClick()
+        compose.onNodeWithText("保存").assertIsEnabled()
+        compose.onNodeWithTag("role-precise").performScrollTo().performClick()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.onNodeWithTag("role-precise").performClick()
+        compose.onNodeWithText("保存").assertIsEnabled().performClick()
+        compose.onNodeWithText("带 Precise 添加").performClick()
+        compose.waitUntil(5_000) { nai.state.value.directorReferences.isNotEmpty() }
+        compose.onNodeWithText("生成").assertIsEnabled()
+        compose.runOnIdle {
+            val state = nai.state.value
+            assertThat(state.params.characters.single().isBlank).isTrue()
+            assertThat(state.canGenerate).isTrue()
+            assertThat(state.activeReferences.single().sha256).isEqualTo(picture.image.sha256)
+            assertThat(state.canAddSavedCharacter(role)).isFalse()
+            assertThat(state.submissionRevision).isEqualTo(0)
+        }
+        visit("Characters")
+        compose.onNodeWithContentDescription("保存角色到角色库").assertIsEnabled().performClick()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.onNodeWithTag("role-name").performScrollTo().performTextInput("second")
+        compose.onNodeWithText("保存").assertIsEnabled().performClick()
+        compose.waitForIdle()
+        val duplicate = CharacterLibraryStore(isolated).entries.value.single { it.name == "second" }
+        assertThat(duplicate.prompt).isEmpty()
+        assertThat(duplicate.negativePrompt).isEmpty()
+        assertThat(duplicate.photo?.image).isEqualTo(picture.image)
+        compose.runOnIdle {
+            nai.onDirectorReferenceRemoved(nai.state.value.directorReferences.single().id)
+            assertThat(nai.state.value.canGenerate).isFalse()
+            assertThat(nai.state.value.canAddSavedCharacter(role)).isTrue()
+        }
+    }
+
+    @Test fun textOnlyRoleNeedsNoNegativeAndImageOnlyCannotFallBackToEmptyText() {
+        val store = CharacterLibraryStore(isolated)
+        val photo = fixturePhoto("062f563e29926b94-0")
+        val role = SavedCharacter("月见", "white ribbon")
+        store.save(role)
+        store.save(SavedCharacter("无内容", "  ", photo = photo.copy(precise = false)))
+        store.save(SavedCharacter(" ", photo = photo))
+        assertThat(CharacterLibraryStore(isolated).entries.value).containsExactly(role)
+        store.save(SavedCharacter("风铃", photo = photo.copy(image = photo.image.copy(
+            relativePath = "references/$prefix-missing.png"))))
+        open(showMaterials = true)
+        compose.onNodeWithContentDescription("编辑月见").performClick()
+        compose.onNodeWithText("保存").assertIsEnabled().performClick()
+        compose.onNodeWithText("带 Precise 添加").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("编辑角色").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("仅添加提示词").assertDoesNotExist()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle {
+            assertThat(nai.state.value.params.characters).isEmpty()
+            nai.onPromptChange("")
+            assertThat(nai.addSavedCharacter(role)).isNull()
+            assertThat(nai.state.value.params.characters.single().negativePrompt).isEmpty()
+            assertThat(nai.state.value.canGenerate).isTrue()
+        }
+    }
+
     @Test fun currentPreciseCanBecomeOnlyAnAvatarWithoutAlteringTheDraft() {
         val photo = fixturePhoto("062f563e29926b94-0")
         val entry = SavedCharacter("风铃", "blue ribbons")
@@ -317,7 +386,7 @@ class GenerationPagesTest {
         compose.onNodeWithContentDescription("选用参考图 1").performClick()
         compose.onNodeWithText("使用头像").performClick()
         compose.onNodeWithTag("role-precise").performScrollTo().performClick()
-        compose.onNodeWithText("仅用作头像").assertExists()
+        compose.onNodeWithTag("role-precise").assertIsOff()
         compose.onNodeWithText("保存").performClick()
         compose.waitForIdle()
         val updated = CharacterLibraryStore(isolated).entries.value.single()

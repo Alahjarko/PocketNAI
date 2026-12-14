@@ -10,6 +10,11 @@ import net.pocketnai.domain.model.CharacterPosition
 import net.pocketnai.domain.model.CharacterPrompt
 import net.pocketnai.domain.model.GenerationParams
 import net.pocketnai.domain.model.ImageModel
+import net.pocketnai.domain.model.DirectorReferenceKind
+import net.pocketnai.domain.model.GenerationMode
+import net.pocketnai.domain.model.GenerationRequest
+import net.pocketnai.domain.model.ReferenceImage
+import net.pocketnai.domain.model.ReferenceRole
 import net.pocketnai.domain.model.ModelCatalog
 import net.pocketnai.domain.model.QualityTagsOption
 import net.pocketnai.domain.model.ImageOrientation
@@ -26,6 +31,26 @@ import org.junit.Test
 class NovelAiRequestBuilderTest {
 
     private val v5 = ModelCatalog.profileOf(ImageModel.V5_FULL)
+
+    @Test fun preciseRoleKeepsEmptyCaptionsAlignedWithoutInventingText() {
+        for (model in listOf(ImageModel.V4_5_FULL, ImageModel.V5_FULL)) {
+            val profile = ModelCatalog.profileOf(model)
+            val role = CharacterPrompt()
+            val ref = ReferenceImage("ref", ReferenceRole.DIRECTOR, 0, "role.png", 640, 960, 32,
+                "hash", 0, ownerCharacterId = role.id, directorKind = DirectorReferenceKind.CHARACTER)
+            val params = GenerationParams.defaultsFor(profile).copy(prompt = "", negativePrompt = "",
+                characters = listOf(role, CharacterPrompt(), CharacterPrompt(prompt = "blue hat")))
+            val request = GenerationRequest(params, GenerationMode.PRECISE_REFERENCE, listOf(ref))
+            val payload = NovelAiRequestBuilder.build(profile, request, mapOf(ReferenceRole.DIRECTOR to listOf("image")))
+                .getValue("parameters").jsonObject
+            fun captions(key: String) = payload.getValue(key).jsonObject.getValue("caption").jsonObject
+                .getValue("char_captions").jsonArray.map { it.jsonObject.getValue("char_caption").jsonPrimitive.content }
+            assertThat(captions("v4_prompt")).containsExactly("", "blue hat").inOrder()
+            assertThat(captions("v4_negative_prompt")).containsExactly("", "").inOrder()
+            assertThat(payload.getValue("director_reference_images").jsonArray.single().jsonPrimitive.content)
+                .isEqualTo("image")
+        }
+    }
 
     @Test
     fun `V5漫画文字提取保留角色坐标与独立负向`() {

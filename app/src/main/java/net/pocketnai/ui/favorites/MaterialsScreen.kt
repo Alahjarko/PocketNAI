@@ -21,7 +21,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import net.pocketnai.data.settings.CharacterLibraryStore
 import net.pocketnai.data.settings.SavedCharacter
-import net.pocketnai.domain.model.CharacterPrompt
 import net.pocketnai.domain.model.PromptFavorite
 import net.pocketnai.domain.model.PromptFavoriteKind
 import net.pocketnai.domain.model.PromptTarget
@@ -56,9 +55,8 @@ internal fun MaterialsScreen(
     var editFavorite by remember { mutableStateOf<PromptFavorite?>(null) }
     var create by rememberSaveable { mutableStateOf(false) }
     var remove by remember { mutableStateOf<PromptFavorite?>(null) }
-    val full = draft.params.characters.size >= CharacterPrompt.limitFor(draft.params.model)
     val keyword = query.trim()
-    val pick = rememberCharacterPick(generate, onUse)
+    val pick = rememberCharacterPick(generate, onRepair = { editing = it }, onApplied = onUse)
 
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -85,12 +83,6 @@ internal fun MaterialsScreen(
             } }),
             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), shape = RoundedCornerShape(24.dp),
         )
-        val hint = when {
-            openAi -> "可在这里整理素材，切换到 NovelAI 后可直接用于生图。"
-            kind == MaterialKind.Characters && full -> "当前模型的角色已满，仍可编辑角色库。"
-            else -> null
-        }
-        if (hint != null) Text(hint, Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.bodySmall)
         state.notice?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(it, Modifier.weight(1f))
@@ -117,7 +109,7 @@ internal fun MaterialsScreen(
                 } else if (selected == MaterialKind.Characters) {
                     items(roles, key = { it.id }) { role ->
                         val action = if (role.photo?.precise == true) "带 Precise 添加" else "添加到画面"
-                        MaterialRow(role.name, role.prompt, action, !openAi && !full,
+                        MaterialRow(role.name, role.prompt, action, !openAi && draft.canAddSavedCharacter(role),
                             avatar = { CharacterAvatar(role.photo, Modifier.size(46.dp), "${role.name}的头像") },
                             onEdit = { editing = role }, onApply = { pick(role) })
                     }
@@ -180,7 +172,7 @@ private fun MaterialRow(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (avatar != null) Text(description, style = MaterialTheme.typography.bodySmall,
+                    if (avatar != null && description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = onEdit) { Icon(Icons.Outlined.Edit, "编辑$name", Modifier.size(20.dp)) }

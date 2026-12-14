@@ -201,7 +201,7 @@ private fun CharacterCard(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("角色 ${index + 1}", style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                if (onSave != null) IconButton(onClick = onSave, enabled = character.prompt.isNotBlank()) {
+                if (onSave != null) IconButton(onClick = onSave) {
                     Icon(Icons.Default.BookmarkAdd, "保存角色到角色库")
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {

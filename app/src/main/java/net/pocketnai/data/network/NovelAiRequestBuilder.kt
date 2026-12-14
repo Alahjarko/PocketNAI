@@ -146,6 +146,10 @@ object NovelAiRequestBuilder {
             directorSources.size == directors.size &&
             directors.isNotEmpty()
 
+        // Keep both caption arrays aligned with linked Precise roles, even for empty text.
+        val linked = if (useDirector) directors.mapNotNull { it.ownerCharacterId }.toSet() else emptySet()
+        val captions = normalized.characters.filter { it.prompt.isNotEmpty() || it.id in linked }
+
         val vibeSources = upstreamImages[ReferenceRole.VIBE].orEmpty()
         val vibes = request.referencesOf(ReferenceRole.VIBE)
         val useVibe = vibeSources.size == vibes.size && vibes.isNotEmpty()
@@ -176,9 +180,9 @@ object NovelAiRequestBuilder {
             put("negative_prompt", negative)
 
             // NovelAI 的 V4.5 / V5 结构化 Prompt（含多角色支持）。
-            put("v4_prompt", captionBlock(text = positive, characters = normalized.characters, isNegative = false, useCoordinates = normalized.useCharacterCoordinates))
+            put("v4_prompt", captionBlock(text = positive, characters = captions, isNegative = false, useCoordinates = normalized.useCharacterCoordinates))
             put("v4_negative_prompt", captionBlock(text = negative,
-                characters = if (normalized.isMediumEffort) normalized.characters.map { it.copy(negativePrompt = "") } else normalized.characters,
+                characters = if (normalized.isMediumEffort) captions.map { it.copy(negativePrompt = "") } else captions,
                 isNegative = true, useCoordinates = normalized.useCharacterCoordinates))
 
             if (img2imgSource != null) {
@@ -417,8 +421,7 @@ object NovelAiRequestBuilder {
         isNegative: Boolean,
         useCoordinates: Boolean,
     ): JsonObject = buildJsonObject {
-        val activeCharacters = characters.filter { it.prompt.isNotEmpty() }
-        val hasCharacters = activeCharacters.isNotEmpty()
+        val hasCharacters = characters.isNotEmpty()
 
         put(
             "caption",
@@ -427,7 +430,7 @@ object NovelAiRequestBuilder {
                 put(
                     "char_captions",
                     buildJsonArray {
-                        activeCharacters.forEach { character ->
+                        characters.forEach { character ->
                             add(
                                 buildJsonObject {
                                     put(

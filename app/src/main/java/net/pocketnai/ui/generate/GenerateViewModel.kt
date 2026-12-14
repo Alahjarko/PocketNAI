@@ -245,7 +245,27 @@ class GenerateViewModel(
         val blockingViolations: List<ParamViolation>
             get() = profile.validate(params).filterNot { it is ParamViolation.PromptTooLong }
 
-        val canGenerate: Boolean get() = (!inFlight || homeOutstanding > 0) && !artistLabActive && !externalGenerationActive && !referenceBusy && promptTemplate.isNotBlank()
+        internal fun preciseIssue(sha256: String): String? = when {
+            referenceBusy -> "正在导入其他参考图"
+            !supportsDirectorReference -> "当前模型不支持 Precise"
+            vibeReferences.isNotEmpty() -> "当前画面已有 Vibe，不能同时使用 Precise"
+            remainingDirectorSlots == 0 -> "Precise 参考图已满"
+            mode == GenerationMode.INPAINT && !profile.supportsDirectorInpaint -> "当前模式无法使用角色参考图"
+            directorReferences.any { it.sha256 == sha256 && it.directorKind == DirectorReferenceKind.CHARACTER } ->
+                "画面中已有相同的角色参考图"
+            else -> null
+        }
+
+        internal fun canAddSavedCharacter(item: SavedCharacter): Boolean =
+            params.characters.size < CharacterPrompt.limitFor(params.model) && item.canSave &&
+                (item.prompt.isNotBlank() || item.photo?.let { preciseIssue(it.image.sha256) == null } == true)
+
+        private val hasGenerationInput: Boolean
+            get() = promptTemplate.isNotBlank() || params.characters.any { it.prompt.isNotBlank() } ||
+                activeReferences.any { it.role == ReferenceRole.DIRECTOR }
+
+        val canGenerate: Boolean get() = (!inFlight || homeOutstanding > 0) && !artistLabActive &&
+            !externalGenerationActive && !referenceBusy && hasGenerationInput
 
         /** 本次会用的全部参考图（图生图起点 + Precise Reference + Vibe + 重绘蒙版）。 */
         val allReferences: List<ReferenceImage>
@@ -730,6 +750,7 @@ class GenerateViewModel(
     fun addCharacter() = editor.addCharacter()
     /** A library pick either changes both lists together or leaves the draft untouched. */
     fun addSavedCharacter(item: SavedCharacter): String? {
+        if (!item.canSave) return "角色数据无效"
         val character = item.instantiate()
         val photo = item.photo?.takeIf { it.precise }
         while (true) {
@@ -737,14 +758,7 @@ class GenerateViewModel(
             if (current.params.characters.size >= CharacterPrompt.limitFor(current.params.model)) return "当前模型的角色已满"
             val next = current.copy(params = current.params.copy(characters = current.params.characters + character))
             val result = if (photo == null) next else {
-                when {
-                    current.referenceBusy -> return "正在导入其他参考图"
-                    !current.supportsDirectorReference -> return "当前模型不支持 Precise"
-                    current.vibeReferences.isNotEmpty() -> return "当前画面已有 Vibe，不能同时使用 Precise"
-                    current.remainingDirectorSlots == 0 -> return "Precise 参考图已满"
-                    current.directorReferences.any { it.sha256 == photo.image.sha256 &&
-                        it.directorKind == DirectorReferenceKind.CHARACTER } -> return "画面中已有相同的角色参考图"
-                }
+                current.preciseIssue(photo.image.sha256)?.let { return it }
                 val ref = directorReference(current, photo.image, DirectorReferenceKind.CHARACTER)
                     .copy(ownerCharacterId = character.id, sensitiveSource = photo.sensitive)
                 val withPhoto = next.copy(directorReferences = next.directorReferences + ref, referenceError = null)

@@ -49,7 +49,6 @@
     <!-- 生成页 -->
     <string name="generate_title">生成</string>
     <string name="generate_sheet_title">生成设置</string>
-    <string name="generate_sheet_no_prompt">请先填写正向提示词</string>
     <string name="generate_sheet_expand_hint">上拉展开参数</string>
     <string name="generate_sheet_collapse_hint">下滑收起，看生成结果</string>
     <string name="generate_prompt_label">正向提示词</string>
