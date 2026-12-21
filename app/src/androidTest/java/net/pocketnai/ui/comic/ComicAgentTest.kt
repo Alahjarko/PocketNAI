@@ -36,6 +36,78 @@ class ComicAgentTest {
         folder.deleteRecursively()
     }
 
+    @Test fun shortConfirmationKeepsComicToolsBeforeAnyProjectExists() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            val gemini = mutableListOf<List<String>>()
+            val compatible = mutableListOf<List<String>>()
+            val advertised = mutableListOf<Boolean>()
+            fixture.onReply = { messages, tools ->
+                val google = GeminiProtocol.request(LlmConfig(model = "gemini-4-helium", dialect = LlmDialect.GEMINI), messages, tools)
+                gemini += google.getValue("tools").jsonArray.single().jsonObject.getValue("functionDeclarations")
+                    .jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content }
+                val open = ChatProtocol.request(LlmConfig(model = "offline", dialect = LlmDialect.OPENAI_COMPATIBLE), messages, tools)
+                compatible += open.getValue("tools").jsonArray.map {
+                    it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
+                }
+                advertised += ComicTools.GENERATE in messages.first().string("content").orEmpty()
+                if (gemini.size == 2 && ComicTools.GENERATE in gemini.last()) {
+                    buildJsonObject {
+                        put("role", "assistant")
+                        put("tool_calls", buildJsonArray { add(buildJsonObject {
+                            put("id", "continue"); put("type", "function")
+                            put("function", buildJsonObject {
+                                put("name", ComicTools.GENERATE)
+                                put("arguments", """{"title":"雨","style":"ink","pages":[{"scenes":["rain","sun"],"negative_prompt":"blur"}]}""")
+                            })
+                        }) })
+                    }
+                } else wireMessage("assistant", "好的")
+            }
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            fun send(text: String) {
+                compose.runOnUiThread { vm.send(text) }
+                compose.waitUntil(10000) { !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+            }
+            send("先设计一页漫画，等我确认再画")
+            assertThat(fixture.generated).isEqualTo(0)
+            assertThat(vm.state.value.pinnedSkillIds).isEmpty()
+            send("可以，开始吧")
+            val expected = listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER)
+            assertThat(gemini[1]).containsAtLeastElementsIn(expected)
+            assertThat(gemini).isEqualTo(compatible)
+            assertThat(gemini).hasSize(3)
+            for (names in gemini) assertThat(names.filter { it in expected }).containsExactlyElementsIn(expected)
+            assertThat(advertised).doesNotContain(false)
+            assertThat(fixture.generated).isEqualTo(1)
+            assertThat(store.books.value!!.single().title).isEqualTo("雨")
+        } finally { fixture.close() }
+    }
+
+    @Test fun disabledComicSkillDoesNotAdvertiseMissingTools() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            val prompts = mutableListOf<String>()
+            fixture.onReply = { messages, tools ->
+                prompts += messages.first().string("content").orEmpty() + tools.toString()
+                wireMessage("assistant", "好的")
+            }
+            compose.runOnUiThread {
+                check(vm.setSkillEnabled(ComicTools.SKILL, false))
+                vm.send("能做漫画吗？")
+            }
+            compose.waitUntil(8000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            for (name in listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER))
+                assertThat(prompts.single()).doesNotContain(name)
+            assertThat(fixture.generated).isEqualTo(0)
+        } finally { fixture.close() }
+    }
+
     @Test fun chooseModeGenerateReviewAndReopenFromChat() {
         val source = Bitmap.createBitmap(832, 1216, Bitmap.Config.ARGB_8888)
         source.eraseColor(Color.CYAN)

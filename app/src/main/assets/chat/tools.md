@@ -4,13 +4,9 @@
 
 读取当前可用模型和用户的画布设置。不返回任何密钥。优先沿用当前模型、尺寸、采样器与步数；如用户要求特定构图，可以通过 generate_image 的 width / height 指定合法尺寸。
 
-## generate_comic
-
-用户要创作可编辑的漫画时优先使用此工具，按当前偏好提交分镜。整页生成每页一张，默认 free，由剧情决定每页格数与构图。逐格拼页按固定版式每格一张。完成后按需 read_comic_page 查看画面，用 letter_comic_page 本地嵌字。只改文字不重新生图。
-
 ## generate_image
 
-生成单张 NovelAI 图片。prompt 与 negative_prompt 可用英文 tags。V5 漫画先读 v5-comic-page。直接由模型出字时一页一张。描述气泡与旁白框的位置和归属，原文按阅读顺序集中在主 prompt 末尾的 Text: 块，段间空一行。绘伴已关闭 Quality Tags。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
+生成单张 NovelAI 图片。prompt 与 negative_prompt 可用英文 tags。直接由 V5 画出文字时一页一张。描述气泡与旁白框的位置和归属，原文按阅读顺序集中在主 prompt 末尾的 Text: 块，段间空一行。绘伴已关闭 Quality Tags。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
 
 characters 上限从 get_generation_settings 的 max_characters 读取：V4.5 为 6，V5 为 32。每个角色有 prompt、negative_prompt，可选 x、y，位置范围 0–1。省略坐标时由 AI 自动安排；需要手动布局时设置 use_coords=true 并给出 x/y，V4.5 的坐标落到 5×5 网格，V5 使用自由坐标。不要生成、修改或删除蒙版，不要擅自使用用户的参考图。
 

@@ -678,14 +678,18 @@ class ChatViewModel(
                 val skillPromptSection = ChatSkillTool.buildSystemSkillPrompt(enabledSkills, pinnedSkillBodies)
                 val mode = settings.comicMode
                 val layout = comicLayout.value
-                val canDrawComic = !isOpenAiProvider && enabledSkills.any { it.id == ComicTools.SKILL }
-                val comic = comicAgent?.takeIf { canDrawComic || chat.entries.any { it.comicBookId != null } }?.invoke()
+                val comicEnabled = !isOpenAiProvider && enabledSkills.any { it.id == ComicTools.SKILL }
+                val comic = comicAgent?.takeIf { comicEnabled || chat.entries.any { it.comicBookId != null } }?.invoke()
+                val canDrawComic = comic != null && comicEnabled
                 val comicGuide = if (comic == null) "" else buildString {
-                    if (canDrawComic) append("创作可编辑漫画时先加载 v5-comic-page 再用 generate_comic，当前偏好${mode.title}，${mode.instruction}。")
+                    if (canDrawComic) {
+                        append("用户要求制作可编辑漫画时，先参考 ${ComicTools.SKILL}，用 ${ComicTools.GENERATE} 提交全部页面。")
+                        append("当前偏好${mode.title}，${mode.instruction}。只讨论脚本时不要出图。")
+                    }
                     if (canDrawComic && mode == ComicMode.Page) {
                         append("整页分镜偏好「${layout.title}」(${layout.name.lowercase()})，用户明确指定的构图优先。自由时根据叙事节奏逐页安排镜头和格形。")
                     }
-                    append("只有用户要求排字或制作有字漫画时才读取和修改漫画页。未实际看到校样不可声称已审图。")
+                    append("只有用户要求排字或制作有字漫画时才用 ${ComicTools.READ} 读页、${ComicTools.LETTER} 修改文字。只改文字不重新生图，未看到校样不可声称已审图。")
                 }
                 val systemPrompt = files.systemPrompt() + skillPromptSection + "\n\n当前应用能力：" +
                     comicGuide +
@@ -707,10 +711,9 @@ class ChatViewModel(
                 var searchFailed = false
                 val loadedSkillsInTurn = mutableSetOf<String>()
                 val hasReadableSkills = allSkills.isNotEmpty()
-                val comicRequested = ComicTools.SKILL in pinnedSkillIds || chat.entries.any { it.comicBookId != null } ||
-                    Regex("漫画|漫畫|分镜|分鏡|嵌字|排字|[二两三四五六八九0-9]格|manga|comic", RegexOption.IGNORE_CASE)
-                        .containsMatchIn(chat.entries.lastOrNull { it.role == "user" }?.content.orEmpty())
-                val standardTools = buildJsonArray {
+                // A short follow-up may approve a storyboard before the first book exists.
+                // Keep tool availability stable across turns, independent of the last message.
+                val toolSchema = buildJsonArray {
                     ImageChatTools.schemaFor(isOpenAiProvider).forEach(::add)
                     if (hasReadableSkills) add(ChatSkillTool.schema)
                     add(ChatSkillTool.proposeSchema)
@@ -719,10 +722,7 @@ class ChatViewModel(
                         add(ArtistLabTools.propose)
                     }
                     if (searchAvailable) add(ChatSearchTool.schema)
-                }
-                val comicSchema by lazy {
-                    buildJsonArray {
-                        standardTools.forEach(::add)
+                    if (comic != null) {
                         if (canDrawComic) add(ComicTools.generate(mode, layout))
                         add(ComicTools.read)
                         add(ComicTools.letter)
@@ -730,8 +730,6 @@ class ChatViewModel(
                 }
                 val seen = mutableSetOf<String>()
                 for (round in 0 until MAX_TOOL_ROUNDS) {
-                    val comicActive = comic != null && (comicRequested || ComicTools.SKILL in loadedSkillsInTurn)
-                    val toolSchema = if (comicActive) comicSchema else standardTools
                     if (!enabled.value) throw ChatFailure("实验性对话已关闭")
                     if (settings.apiKey() != token) throw ChatFailure("API Key 已变更，本条消息已停止")
                     if (!withinContext(listOf(wireMessage("system", systemPrompt)) + chat.entries.map(::contextWire))) {
@@ -775,7 +773,7 @@ class ChatViewModel(
                             if (!seen.add(call.id)) throw ChatFailure("重复的工具调用已跳过")
                             when (call.name) {
                                 ComicTools.READ, ComicTools.LETTER -> {
-                                    if (!comicActive || secrets.any { it in call.arguments }) throw ChatFailure("漫画操作不可用")
+                                    if (comic == null || secrets.any { it in call.arguments }) throw ChatFailure("漫画操作不可用")
                                     val (id, data) = comic.handle(call, chat) { title, pages ->
                                         val pending = PendingComic(UUID.randomUUID().toString(), title, pages, cfg.model)
                                         val response = CompletableDeferred<ComicReview>()
@@ -847,7 +845,7 @@ class ChatViewModel(
                                         val profile = net.pocketnai.domain.model.ModelCatalog.profileOf(p.model)
                                         buildJsonObject {
                                             put("image_provider", "novelai")
-                                            if (comicActive && canDrawComic) {
+                                            if (canDrawComic) {
                                                 put("comic_mode", mode.title)
                                                 if (mode == ComicMode.Page) put("comic_layout", layout.name.lowercase())
                                             }
@@ -935,7 +933,7 @@ class ChatViewModel(
                                 }
                                 "generate_image", "generate_images", ComicTools.GENERATE -> {
                                     val plan = if (call.name == ComicTools.GENERATE) {
-                                        if (!comicActive || !canDrawComic || images.openAiParams() != null ||
+                                        if (!canDrawComic || images.openAiParams() != null ||
                                             secrets.any { it in call.arguments }) throw ChatFailure("当前无法创建漫画")
                                         comic.ready()
                                         ComicTools.plan(call, mode, layout)
