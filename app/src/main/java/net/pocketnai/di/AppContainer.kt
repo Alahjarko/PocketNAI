@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import net.pocketnai.BuildConfig
 import net.pocketnai.data.account.AccountAdder
@@ -166,7 +167,15 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                         }
                     }
                 }, settingsStore.chatEnabled, chatAttachmentStore, backgroundTasks = backgroundTasks,
-                artistLab = artistLabViewModel)
+                artistLab = artistLabViewModel,
+                comicAgent = {
+                    net.pocketnai.ui.comic.ComicAgent(comicStore, fileStore::resolve) { paths ->
+                        if (!settingsStore.sfwMode.value) true else {
+                            val safety = generationRepository.observeImageSafety().first().associate { it.first.relativePath to it.second }
+                            paths.all { safety[it] == false }
+                        }
+                    }
+                })
     }
     private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val startupPreparation by lazy {

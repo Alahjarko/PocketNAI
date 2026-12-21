@@ -49,6 +49,13 @@ internal class ComicStore(directory: File, private val scope: CoroutineScope) {
         state.update { books -> books?.let { listOf(book) + it.filterNot { old -> old.id == book.id } } }
     }
 
+    fun replacePage(bookId: String, index: Int, before: ComicPage, after: ComicPage): Boolean {
+        val current = state.value ?: return false
+        val book = current.find { it.id == bookId } ?: return false
+        if (before.id != after.id || book.pages.getOrNull(index) != before || rendering.value == before.id) return false
+        return state.compareAndSet(current, current.map { if (it.id == bookId) book.edit(after) else it })
+    }
+
     fun delete(id: String) {
         state.update { books -> books?.filterNot { it.id == id } }
     }

@@ -76,6 +76,7 @@ data class ChatEntry(
     val thinkingSeconds: Int? = null,
     val siblings: List<ChatTurnBranch> = emptyList(),
     val siblingIndex: Int = 0,
+    val comicBookId: String? = null,
 ) {
     val role: String get() = wire.string("role").orEmpty()
     val content: String get() = wire.string("content").orEmpty()

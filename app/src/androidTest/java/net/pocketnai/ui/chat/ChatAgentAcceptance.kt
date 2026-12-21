@@ -23,6 +23,7 @@ import com.google.common.truth.Truth.assertThat
 /** Real ViewModel and Room, isolated preferences/files, fake APIs only. */
 internal class ChatAgentAcceptance(base: Context, val image: File,
     private val lab: net.pocketnai.ui.artistlab.ArtistLabViewModel? = null,
+    comic: (() -> net.pocketnai.ui.comic.ComicAgent)? = null,
     backgroundTasks: net.pocketnai.domain.task.BackgroundTasks = net.pocketnai.testing.FakeBackgroundTasks()) {
     private val id = UUID.randomUUID().toString()
     private val directory = File(base.cacheDir, "agent-$id").apply { mkdirs() }
@@ -46,6 +47,9 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
     var proposeSkillMode = false
     var editedPrompt: String? = null
     var gate: CompletableDeferred<Unit>? = null
+    var onReply: ((List<JsonObject>, JsonArray) -> JsonObject)? = null
+    fun savedChat() = runBlocking { store.load(viewModel.state.value.current!!.id)!! }
+    fun savedMode() = LlmSettingsStore(context).comicMode
     val viewModel = ChatViewModel(settings, object : ChatClient {
         override suspend fun models(config: LlmConfig, apiKey: String) = emptyList<String>()
         override suspend fun complete(config: LlmConfig, apiKey: String, messages: List<JsonObject>, tools: JsonArray, onPartial: (JsonObject) -> Unit): JsonObject {
@@ -53,6 +57,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
             assertThat(messages.toString()).doesNotContain("test-only-search-placeholder")
             assertThat(tools.toString()).contains("web_search")
             assertThat(tools.toString()).contains("propose_skill")
+            onReply?.let { return it(messages, tools) }
             val current = messages.drop(messages.indexOfLast { it.string("role") == "user" } + 1)
             val count = current.count { it.string("role") == "tool" }
             if (lab != null) {
@@ -103,7 +108,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
             }
         }
     }, store, AgentFiles(context), object : ChatImageGenerator {
-        override fun currentParams() = GenerationParams.defaultsFor(ModelCatalog.profileOf(ImageModel.V4_5_CURATED))
+        override fun currentParams() = GenerationParams.defaultsFor(ModelCatalog.profileOf(if (comic == null) ImageModel.V4_5_CURATED else ImageModel.V5_FULL))
         override fun applyPromptEdit(edit: PromptEdit): Int { editedPrompt = edit.prompt; return 1 }
         override fun undoPromptEdit(provider: String, revision: Int): Boolean { editedPrompt = null; return true }
         override fun authorizationKey() = "offline-account"
@@ -120,7 +125,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
             searches++
             return listOf(ChatSearchSource("角色官方设定（离线样本）", "https://example.org/character", "Travel outfit, blue coat"))
         }
-    }, backgroundTasks = backgroundTasks, artistLab = lab)
+    }, backgroundTasks = backgroundTasks, artistLab = lab, comicAgent = comic)
     fun verifySaved(expectedImages: Int) = runBlocking {
         val current = viewModel.state.value.current!!
         val saved = store.load(current.id)!!

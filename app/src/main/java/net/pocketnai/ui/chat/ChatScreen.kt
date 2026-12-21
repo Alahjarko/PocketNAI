@@ -90,6 +90,7 @@ import net.pocketnai.ui.motion.LocalImageMotion
 import net.pocketnai.ui.motion.ImageOriginPreview
 import net.pocketnai.ui.motion.imageMotionChrome
 import net.pocketnai.domain.chat.*
+import net.pocketnai.ui.comic.ComicReview
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -105,7 +106,8 @@ import androidx.compose.ui.text.AnnotatedString
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenImage: (String, List<String>) -> Unit) {
+fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenImage: (String, List<String>) -> Unit,
+    onOpenComic: (String) -> Unit = {}) {
     // Streaming chunks belong to their own lazy item, not the header/editor/history.
     val chrome = remember(viewModel) { viewModel.state.map { it.copy(partial = null) }.distinctUntilChanged() }
     val state by chrome.collectAsStateWithLifecycle(initialValue = viewModel.state.value.copy(partial = null))
@@ -150,6 +152,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         }
     } }
     val entries = state.current?.entries.orEmpty()
+    val comicLinks = remember(entries) { entries.mapNotNull { e -> e.comicBookId?.let { it to e.id } }.toMap() }
     val systemPromptChars = remember(viewModel, state.current?.id, state.skills, state.pinnedSkillIds) {
         viewModel.estimatedSystemPromptChars()
     }
@@ -160,9 +163,9 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         historyEstimate.withDraft(input.text, state.draftAttachments)
     }
     val timelineMeta = remember(entries) { computeTimelineMetadata(entries) }
-    val anchorSpacerVisible = anchorTurnRequested && state.busy && state.pending == null && state.pendingLab == null && entries.size >= 3
-    LaunchedEffect(state.busy, state.pending, state.pendingLab) {
-        if (!state.busy || state.pending != null || state.pendingLab != null) anchorTurnRequested = false
+    val anchorSpacerVisible = anchorTurnRequested && state.busy && state.pending == null && state.pendingLab == null && state.pendingComic == null && entries.size >= 3
+    LaunchedEffect(state.busy, state.pending, state.pendingLab, state.pendingComic) {
+        if (!state.busy || state.pending != null || state.pendingLab != null || state.pendingComic != null) anchorTurnRequested = false
     }
     val lastUserEntryId = entries.lastOrNull { it.role == "user" }?.id
     LaunchedEffect(lastUserEntryId, anchorSpacerVisible) {
@@ -476,6 +479,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                             ) {
                                 ChatTimelineEntry(
                                     entry = entry,
+                                    openComic = entry.comicBookId?.takeIf { comicLinks[it] == entry.id }?.let { id -> { onOpenComic(id) } },
                                     viewModel = viewModel,
                                     resolveImage = resolveImage,
                                     onOpenImage = onOpenImage,
@@ -543,7 +547,21 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                         state.pending?.let { pending -> item(key = "pending-plan") {
                             ChatImagePlanCard(pending.plan, { viewModel.confirmImage(pending.callId, true) },
                                 { viewModel.confirmImage(pending.callId, false) }, { title, text -> reading = title to text },
-                                resolveImage = resolveImage)
+                                resolveImage = resolveImage, comicTitle = pending.comicTitle)
+                        } }
+                        state.pendingComic?.let { pending -> item(key = pending.id) {
+                            Card(Modifier.fillMaxWidth().testTag("comic-approval")) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("${pending.title} · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)
+                                    Text("审图会把本轮漫画校样发给 ${pending.model}", style = MaterialTheme.typography.bodyMedium)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        TextButton({ viewModel.confirmComic(pending.id, ComicReview.Cancel) }) { Text("取消") }
+                                        TextButton({ viewModel.confirmComic(pending.id, ComicReview.Text) }) { Text("仅排字") }
+                                        Button({ viewModel.confirmComic(pending.id, ComicReview.Vision) },
+                                            Modifier.testTag("comic-approve")) { Text("审图排字") }
+                                    }
+                                }
+                            }
                         } }
                         state.pendingLab?.let { pending -> item(key = pending.id) {
                             Card(Modifier.fillMaxWidth()) {
@@ -559,7 +577,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                 }
                             }
                         } }
-                        if (state.busy && state.pending == null && state.pendingLab == null) item(key = "activity", contentType = "activity") { ChatReplyIndicator(state.phase) }
+                        if (state.busy && state.pending == null && state.pendingLab == null && state.pendingComic == null) item(key = "activity", contentType = "activity") { ChatReplyIndicator(state.phase) }
                         if (state.stoppingImages) item(key = "stopping") { Text("将在当前图片完成后停止，剩余图片不会发送", style = MaterialTheme.typography.bodySmall) }
                         state.error?.let { error -> item(key = "error-banner") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -599,7 +617,8 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                         leadingIcon = {
                                             Icon(Icons.Outlined.Extension, null, Modifier.size(14.dp))
                                         },
-                                        label = { Text(skill.name, style = MaterialTheme.typography.labelSmall) },
+                                        label = { Text(if (skill.id == ComicTools.SKILL) "漫画 · ${state.comicMode.title}" else skill.name,
+                                            style = MaterialTheme.typography.labelSmall) },
                                         trailingIcon = {
                                             Icon(Icons.Default.Close, "取消挂载 ${skill.name}", Modifier.size(14.dp))
                                         },
@@ -911,6 +930,7 @@ private fun computeTimelineMetadata(entries: List<ChatEntry>): TimelineComputedM
 
 @Composable
 private fun ChatTimelineEntry(
+    openComic: (() -> Unit)? = null,
     entry: ChatEntry?,
     viewModel: ChatViewModel,
     resolveImage: (String) -> File,
@@ -970,6 +990,9 @@ private fun ChatTimelineEntry(
                 onRetry = onRetry,
                 onBranch = onBranch,
             )
+            if (openComic != null) FilledTonalButton(openComic, Modifier.fillMaxWidth().testTag("open-comic")) {
+                Text("打开漫画草稿")
+            }
             shown.promptEdit?.let { ChatPromptEditCard(shown.id, it, viewModel) }
             shown.skillProposals.forEach { proposal ->
                 ChatSkillProposalCard(shown.id, proposal, viewModel)

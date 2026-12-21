@@ -1,0 +1,145 @@
+package net.pocketnai.domain.chat
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+import net.pocketnai.domain.comic.*
+
+enum class ComicMode(val title: String, val instruction: String) {
+    Page("整页多格", "每页只生成一张完整漫画，所有分镜放在同一页 scenes，保留原生分格"),
+    Panels("逐格拼页", "每格单独生成一张，应用按 layout 拼成一页，按总格数计费"),
+}
+
+internal object ComicTools {
+    const val GENERATE = "generate_comic"
+    const val READ = "read_comic_page"
+    const val LETTER = "letter_comic_page"
+    const val SKILL = "v5-comic-page"
+
+    private fun field(type: String, note: String = "", choices: List<String> = emptyList()) = buildJsonObject {
+        put("type", type)
+        if (note.isNotEmpty()) put("description", note)
+        if (choices.isNotEmpty()) put("enum", JsonArray(choices.map(::JsonPrimitive)))
+    }
+    private fun array(item: JsonObject, note: String) = buildJsonObject {
+        put("type", "array"); put("items", item); put("description", note)
+    }
+    private fun record(vararg required: String, fields: JsonObjectBuilder.() -> Unit) = buildJsonObject {
+        put("type", "object"); put("properties", buildJsonObject(fields))
+        put("required", JsonArray(required.map(::JsonPrimitive)))
+    }
+    private val pageArgs = buildJsonObject {
+        put("book_id", field("string", "本对话已创建的漫画 ID"))
+        put("page", field("integer", "页码，从 1 开始"))
+    }
+    private val coordinate = field("number", "相对整页 0–1，左上为原点")
+    private val generationFields = ImageChatTools.schema[1].jsonObject.getValue("function").jsonObject
+        .getValue("parameters").jsonObject.getValue("properties").jsonObject - "prompt"
+    fun generate(mode: ComicMode) = ImageChatTools.function(GENERATE,
+        "按用户偏好「${mode.title}」创作可编辑的 NovelAI 漫画并保存。${mode.instruction}。会消耗额度，一次传全计划，最多 12 张。完成后逐页 read_comic_page 再嵌字。",
+        buildJsonObject {
+            put("title", field("string"))
+            put("style", field("string", "共用画风、人物和连续性描述"))
+            put("pages", array(record("layout", "scenes", "negative_prompt") {
+                put("layout", field("string", "单幅、上下双格、竖三格、田字四格", Layout.entries.map { it.name.lowercase() }))
+                put("scenes", array(field("string"), "每格一条英文画面描述，按阅读顺序，为文字留白，禁止写入台词或 Text:"))
+                put("right_to_left", field("boolean"))
+                generationFields.forEach { (key, value) -> put(key, value) }
+            }, "按页顺序，每页共用一组生图参数，宽高为单次出图尺寸"))
+        }, listOf("title", "style", "pages"))
+
+    val read = ImageChatTools.function(READ, "读取漫画页、图层和版本。用户选择审图后下一轮会收到合成图。一次最多四页。",
+        pageArgs, pageArgs.keys.toList())
+    val letter = ImageChatTools.function(LETTER, "按版本增改文字，自动避让，返回实际位置和新版本。按 id 修订，省略 id 新增。先看校样再修正。",
+        buildJsonObject {
+            pageArgs.forEach { (key, value) -> put(key, value) }
+            put("revision", field("string"))
+            put("letters", array(record("text", "kind", "x", "y") {
+                put("id", field("string")); put("text", field("string", "原文，最多 120 字、6 行"))
+                put("kind", field("string", choices = LetterKind.entries.map { it.name.lowercase() }))
+                put("speaker", field("string")); put("tail", field("string", choices = Tail.entries.map { it.name }))
+                put("x", coordinate); put("y", coordinate); put("size", field("number", "字号占页宽 0.024–0.075"))
+            }, "只传变动的图层，x/y 为气泡中心"))
+            put("remove_ids", array(field("string"), "需要删除的图层"))
+            put("avoid", array(record("left", "top", "right", "bottom") {
+                listOf("left", "top", "right", "bottom").forEach { put(it, coordinate) }
+            }, "人脸、关键动作和格线所在矩形，每次更新重新提供"))
+        }, listOf("book_id", "page", "revision", "letters"))
+
+    fun plan(call: ToolCall, mode: ComicMode): ComicPlan = parse {
+        val args = Json.parseToJsonElement(call.arguments).jsonObject
+        require(args.keys == setOf("title", "style", "pages"))
+        val title = args.text("title", 80)
+        val style = args.text("style", 4000, true)
+        val images = mutableListOf<JsonObject>()
+        val pages = args.getValue("pages").jsonArray.also { require(it.size in 1..12) }.map { row ->
+            val p = row.jsonObject
+            require(p.keys.all { it in generationFields || it in setOf("layout", "scenes", "right_to_left") })
+            val layout = Layout.entries.single { it.name.equals(p.string("layout"), true) }
+            val rtl = p["right_to_left"]?.jsonPrimitive?.boolean ?: false
+            val scenes = p.getValue("scenes").jsonArray
+            if (scenes.size != layout.panels.size) throw ChatFailure("分镜数量与版式不符")
+            val slots = MutableList(4) { "" }
+            scenes.forEachIndexed { i, value ->
+                require(value.jsonPrimitive.isString && value.jsonPrimitive.content.length in 1..4000 && value.jsonPrimitive.content.isNotBlank())
+                slots[if (rtl && layout == Layout.Grid) i xor 1 else i] = value.jsonPrimitive.content
+            }
+            val page = ComicPage(layout = layout, rightToLeft = rtl, scenes = slots)
+            val whole = page.prompt(style, false)
+            val prompts = if (mode == ComicMode.Page) listOf(whole) else slots.take(scenes.size).map {
+                "Single borderless manga panel, no text, no speech bubbles, $style\n$it"
+            }
+            for (prompt in prompts) images += buildJsonObject {
+                put("prompt", prompt)
+                p.filterKeys { it in generationFields }.forEach { (key, value) -> put(key, value) }
+            }
+            page
+        }
+        if (images.size > ImageChatTools.MAX_IMAGES) throw ChatFailure("${mode.title}共需 ${images.size} 张，超出本轮上限")
+        val batch = call.copy(name = "generate_images", arguments = buildJsonObject { put("images", JsonArray(images)) }.toString())
+        ComicPlan(ComicBook(title, style = style, pages = pages), mode, batch, images.size)
+    }
+
+    private fun JsonObject.text(key: String, max: Int, blank: Boolean = false) =
+        getValue(key).jsonPrimitive.let { require(it.isString && (blank || it.content.isNotBlank()) && it.content.length <= max); it.content.trim() }
+
+    inline fun <T> parse(block: () -> T): T = try { block() }
+    catch (e: ChatFailure) { throw e }
+    catch (_: RuntimeException) { throw ChatFailure("漫画参数无效，请检查版式、分镜、文字或坐标") }
+}
+
+internal data class ComicPlan(val draft: ComicBook, val mode: ComicMode, val batch: ToolCall, val count: Int) {
+    fun assemble(images: List<ChatImage>): ComicBook {
+        require(images.size == count)
+        var i = 0
+        return draft.copy(pages = draft.pages.map { page ->
+            if (mode == ComicMode.Page) page.copy(fullArt = images[i++].relativePath)
+            else page.copy(pictures = List(4) { if (it < page.layout.panels.size) images[i++].relativePath else "" })
+        })
+    }
+}
+
+@Serializable
+internal data class ComicEdit(
+    val book_id: String, val page: Int, val revision: String? = null,
+    val letters: List<Layer>? = null, val remove_ids: List<String> = emptyList(), val avoid: List<Area> = emptyList(),
+)
+
+@Serializable
+internal data class Layer(
+    val text: String, val kind: String, val x: Float, val y: Float, val size: Float? = null,
+    val id: String? = null, val speaker: String? = null, val tail: Tail? = null,
+) {
+    fun applyTo(previous: Letter?): Letter {
+        require(text.isNotBlank() && text.length <= 120 && text.lines().size <= 6 && speaker.orEmpty().length <= 80)
+        require(x in 0f..1f && y in 0f..1f && (size == null || size in .024f.. .075f))
+        return (previous ?: Letter(text)).copy(text = text, kind = LetterKind.entries.single { it.name.equals(kind, true) },
+            x = x, y = y, size = size ?: previous?.size ?: .043f, speaker = speaker ?: previous?.speaker.orEmpty(),
+            tail = tail ?: previous?.tail ?: Tail.down_right)
+    }
+}
+
+@Serializable
+internal data class Area(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    init { require(left >= 0f && right <= 1f && top >= 0f && bottom <= 1f && left < right && top < bottom) }
+    fun intersects(o: Area) = left < o.right + .006f && right > o.left - .006f && top < o.bottom + .004f && bottom > o.top - .004f
+}

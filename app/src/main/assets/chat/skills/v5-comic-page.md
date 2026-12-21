@@ -1,6 +1,17 @@
 # V5 整页漫画
 
-只要脚本或提示词就直接交稿。要出图时先用 get_generation_settings 核对模型、画幅和剩余张数。以下写法用于 NovelAI V5，勿擅自换服务。一页多格只调用一次 generate_image。多页用 generate_images，每项写全当页 prompt、negative_prompt、角色和场景。只有要求分开出图才把一格拆成一张。沿用确认、额度和停止规则，失败不补抽。
+只要脚本或提示词就直接交稿。出图前 get_generation_settings 核对服务、模型、画幅和剩余张数，勿擅自换服务。沿用确认、额度和停止规则，失败不补抽。
+
+## 可编辑漫画
+用户要创作漫画时优先用 generate_comic，一次给出 title、style 和全部 pages。每页 layout 取 single、pair（上下）、strip（竖三格）、grid（田字四格）。scenes 按阅读顺序一格一条英文镜头描述，另传 negative_prompt。右读传 right_to_left=true。角色外观与画风放在 style，每格写景别、动作、光线和给对白预留的空白。先在心里保存逐格台词表，场景中不写文字、气泡或 Text:。
+- 整页多格：同页所有镜头合并成一张原生漫画，一次出图。不要拆成多页。优先竖幅。
+- 逐格拼页：同样传一页多条 scenes，应用自动逐格出图。上下格、竖三格优先横幅，田字格用竖幅，注意边缘裁切。禁止重复调用普通生图工具补画。
+- 有对白时用返回的 book_id 调 read_comic_page，按实际画面分格，整页原生分界可能偏离模板。收到校样后找出人物脸部、动作和格线，按整页左上 0,0 到右下 1,1 的坐标列入 avoid。仅排字时按脚本留白估排，明确未看图。取消后停止。
+- 每页用最新 revision 一次调用 letter_comic_page。letters 逐条填原文、kind（speech 对白、thought 心声、caption 旁白、sound 拟声）、气泡中心 x/y、size（常用 0.035–0.045）。对白和心声填 speaker、tail（up_left、up_right、down_left、down_right）指向说话人。按阅读顺序排，必要时手动换行。用户原文不要改写。
+- 返回的 bounds 是实际排版范围。收到合成校样后复核遮脸、串格、尾尖和顺序。用返回的 id 和新 revision 只修改有问题的层，重新提供 avoid，不重画底图。每轮最多看四页。没有校样不能声称已审图。
+
+## 直接由 V5 出字
+用户明确要原图自带字、只要提示词或无漫画工具时遵循下文。一页多格只调用一次 generate_image。多页用 generate_images，每项写全当页 prompt、negative_prompt、角色和场景。
 
 ## 先定版面，再定字
 1. 开头定画风、边框、行列和阅读方向。逐格按位置写景别、动作和结果。竖三格从上到下，日漫右读四格按右上、左上、右下、左下。跨页复述角色发型、衣着、道具和光源。串位时用 characters 分开角色，x、y 相对整页。只按用户要求用参考图。

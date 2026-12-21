@@ -100,6 +100,11 @@ internal fun LetterDialog(initial: Letter, existing: Boolean, close: () -> Unit,
                 OutlinedTextField(letter.text, { text -> if (text.length <= 120 && text.lines().size <= 6)
                     letter = letter.copy(text = text) }, Modifier.fillMaxWidth().testTag("comic-text"),
                     label = { Text("文字") }, minLines = 2, maxLines = 6)
+                if (hasSpeaker) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Tail.entries.forEach { direction ->
+                        FilterChip(letter.tail == direction, { letter = letter.copy(tail = direction) }, label = { Text(direction.title) })
+                    }
+                }
                 if (hasSpeaker) OutlinedTextField(letter.speaker, { letter = letter.copy(speaker = it) },
                     Modifier.fillMaxWidth(), singleLine = true, label = { Text("说话人") })
                 Row(verticalAlignment = Alignment.CenterVertically) {

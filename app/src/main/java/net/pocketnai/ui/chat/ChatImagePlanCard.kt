@@ -29,9 +29,11 @@ internal fun ChatImagePlanCard(
     onCancel: () -> Unit,
     onRead: (String, String) -> Unit,
     resolveImage: ((String) -> File)? = null,
+    comicTitle: String? = null,
 ) {
     Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            comicTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
             if (plan.changed) Text("费用已变化", style = MaterialTheme.typography.titleSmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(plan.summary, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)

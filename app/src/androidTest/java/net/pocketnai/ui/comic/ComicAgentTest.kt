@@ -1,0 +1,204 @@
+package net.pocketnai.ui.comic
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.*
+import net.pocketnai.data.comic.ComicStore
+import net.pocketnai.domain.chat.*
+import net.pocketnai.domain.comic.*
+import net.pocketnai.ui.chat.*
+import net.pocketnai.ui.motion.ImageMotionRoot
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+import java.util.UUID
+
+class ComicAgentTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+    private val file = File(folder, "page.png")
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val store = ComicStore(folder, scope)
+    private fun agent() = ComicAgent(store, { file }, { true })
+    @After fun cleanup() {
+        scope.cancel()
+        folder.deleteRecursively()
+    }
+
+    @Test fun chooseModeGenerateReviewAndReopenFromChat() {
+        val source = Bitmap.createBitmap(832, 1216, Bitmap.Config.ARGB_8888)
+        source.eraseColor(Color.CYAN)
+        file.outputStream().use { source.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        source.recycle()
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        try {
+            var opened = ""
+            var sheet by mutableStateOf(true)
+            val vm = fixture.viewModel
+            compose.setContent {
+                MaterialTheme {
+                    ImageMotionRoot {
+                        if (sheet) ChatSkillsSheet(vm) { sheet = false }
+                        else ChatScreen(vm, { file }, { _, _ -> }, { opened = it })
+                    }
+                }
+            }
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("comic-mode-Panels"))
+            compose.onNodeWithTag("comic-mode-Panels").performScrollTo().performClick()
+            compose.waitUntil { fixture.savedMode() == ComicMode.Panels }
+            compose.onNodeWithTag("comic-mode-Page").performClick()
+            compose.waitUntil { fixture.savedMode() == ComicMode.Page }
+            val previews = mutableListOf<String>()
+            var step = 0
+            fixture.onReply = { messages, tools ->
+                val data = messages.lastOrNull { it.string("role") == "tool" }?.string("content")?.let { Json.parseToJsonElement(it).jsonObject }
+                val id = data?.string("book_id")
+                val token = data?.string("revision")
+                val content = messages.last()["content"]
+                if (content is JsonArray) previews += content.last().jsonObject.getValue("image_url").jsonObject.string("url")!!
+                fun call(name: String, args: String) = buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray { add(buildJsonObject {
+                        put("id", "step-$step"); put("type", "function")
+                        put("function", buildJsonObject { put("name", name); put("arguments", args) })
+                    }) })
+                }
+                when (step++) {
+                    0 -> {
+                        check("整页多格" in messages.first().toString() && "generate_comic" in tools.toString())
+                        call(ComicTools.GENERATE, """{"title":"风","style":"ink","pages":[{"layout":"pair","scenes":["sea","sky"],"negative_prompt":"lowres"}]}""")
+                    }
+                    1 -> call(ComicTools.READ, """{"book_id":"$id","page":1}""")
+                    2 -> call(ComicTools.LETTER, """{"book_id":"$id","page":1,"revision":"$token","letters":[{"text":"起风了。","kind":"speech","x":0.25,"y":0.1,"tail":"up_left"}]}""")
+                    else -> wireMessage("assistant", "已完成")
+                }
+            }
+            compose.runOnUiThread { sheet = false; vm.send("请制作两格漫画并排字") }
+            compose.waitUntil(12000) { vm.state.value.pendingComic != null || !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            assertThat(vm.state.value.pendingComic).isNotNull()
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("comic-approve"))
+            compose.onNodeWithTag("comic-approve").performClick()
+            compose.waitUntil(15000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            assertThat(previews).hasSize(2)
+            assertThat(previews[0]).startsWith("data:image/jpeg;base64,")
+            assertThat(previews[0]).isNotEqualTo(previews[1])
+            assertThat(fixture.generated).isEqualTo(1)
+            val book = store.books.value!!.single()
+            assertThat(book.pages.single().letters.single().tail).isEqualTo(Tail.up_left)
+            assertThat(fixture.savedChat().entries.toString()).doesNotContain("base64")
+            assertThat(fixture.savedChat().entries.mapNotNull { it.comicBookId }.distinct()).containsExactly(book.id)
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("open-comic"))
+            compose.onNodeWithTag("open-comic").performClick()
+            assertThat(opened).isEqualTo(book.id)
+        } finally { fixture.close() }
+    }
+
+    @Test fun panelPreferenceAsksForTheWholePlanAndCancellationSpendsNothing() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            var sent = false
+            fixture.onReply = { _, tools ->
+                if (sent) wireMessage("assistant", "已处理") else {
+                    sent = true
+                    check("逐格拼页" in tools.toString())
+                    buildJsonObject {
+                        put("role", "assistant")
+                        put("tool_calls", buildJsonArray { add(buildJsonObject {
+                            put("id", UUID.randomUUID().toString()); put("type", "function")
+                            put("function", buildJsonObject {
+                                put("name", ComicTools.GENERATE)
+                                put("arguments", """{"title":"灯塔","style":"ink","pages":[{"layout":"pair","scenes":["wave","light"],"negative_prompt":"lowres"}]}""")
+                            })
+                        }) })
+                    }
+                }
+            }
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            for (approve in listOf(false, true)) {
+                sent = false
+                compose.runOnUiThread {
+                    vm.selectComicMode(ComicMode.Panels)
+                    vm.send("生成两格漫画")
+                }
+                compose.waitUntil(8000) { vm.state.value.pending != null || !vm.state.value.busy }
+                val card = checkNotNull(vm.state.value.pending) { vm.state.value.error.orEmpty() }
+                assertThat(card.comicTitle).isEqualTo("灯塔 · 逐格拼页 · 1 页")
+                assertThat(card.plan.items).hasSize(2)
+                assertThat(fixture.generated).isEqualTo(0)
+                compose.runOnUiThread { vm.confirmImage(card.callId, approve) }
+                compose.waitUntil(10000) { !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+                if (!approve) {
+                    assertThat(store.books.value).isEmpty()
+                    assertThat(fixture.generated).isEqualTo(0)
+                }
+            }
+            assertThat(fixture.generated).isEqualTo(2)
+            val page = store.books.value!!.single().pages.single()
+            assertThat(page.frames).hasSize(2)
+            assertThat(page.paths).containsExactly(file.path, file.path)
+            assertThat(page.fullArt).isNull()
+        } finally { fixture.close() }
+    }
+
+    @Test fun permissionsTextOnlyCollisionAndConcurrentEdits() = runBlocking {
+        val agent = agent()
+        agent.ready()
+        val book = ComicBook("海", pages = listOf(ComicPage(fullArt = "page.png")))
+        store.save(book)
+        val chat = ChatConversation("1", updatedAt = 1, entries = listOf(ChatEntry("1", wireMessage("tool", ""), comicBookId = book.id)))
+        val read = ToolCall("r", ComicTools.READ, """{"book_id":"${book.id}","page":1}""")
+        suspend fun reject(block: suspend () -> Unit) {
+            assertThat(runCatching { block() }.exceptionOrNull()).isInstanceOf(ChatFailure::class.java)
+        }
+        reject { agent.handle(read, chat.copy(entries = emptyList())) { _, _ -> error("no access") } }
+        reject { agent().handle(read, chat) { _, _ -> ComicReview.Cancel } }
+        reject { ComicAgent(store, { file }, { false }).handle(read, chat) { _, _ -> ComicReview.Vision } }
+        val info = agent.handle(read, chat) { _, _ -> ComicReview.Text }.second
+        assertThat(info).contains("text_only")
+        fun edit(data: String): ToolCall {
+            val token = Json.parseToJsonElement(data).jsonObject.string("revision")
+            return ToolCall("e", ComicTools.LETTER, """{"book_id":"${book.id}","page":1,"revision":"$token","letters":[
+                {"text":"天亮","kind":"caption","x":0.5,"y":0.15},
+                {"text":"嗯？","kind":"thought","x":0.5,"y":0.15}],
+                "avoid":[{"left":0.1,"top":0.25,"right":0.9,"bottom":0.7}]}""")
+        }
+        val proof = agent.handle(edit(info), chat) { _, _ -> error("repeated approval") }.second
+        val page = store.books.value!!.single().pages.single()
+        assertThat(page.letters).hasSize(2)
+        val areas = page.letters.map { LetterShape(it).bounds(it.x, it.y) }
+        assertThat(areas.first().intersects(areas.last())).isFalse()
+        assertThat(areas.all { it.bottom < .25f }).isTrue()
+        assertThat(agent.takePreviews()).isEmpty()
+        reject { agent.handle(edit(info), chat) { _, _ -> error("stale") } }
+        val layerId = page.letters.last().id
+        val revision = Json.parseToJsonElement(proof).jsonObject.string("revision")
+        val patch = ToolCall("p", ComicTools.LETTER, """{"book_id":"${book.id}","page":1,"revision":"$revision","letters":[
+          {"id":"$layerId","text":"听到了","kind":"thought","x":0.8,"y":0.75,"tail":"up_right"}]}""")
+        val revised = agent.handle(patch, chat) { _, _ -> error("repeated approval") }.second
+        val adjusted = store.books.value!!.single().pages.single()
+        assertThat(adjusted.letters.first()).isEqualTo(page.letters.first())
+        assertThat(adjusted.letters.last().id).isEqualTo(layerId)
+        assertThat(adjusted.letters.last().text).isEqualTo("听到了")
+        assertThat(adjusted.letters.last().tail).isEqualTo(Tail.up_right)
+        val manual = page.copy(letters = listOf(Letter("手动修改")))
+        store.save(book.edit(manual))
+        reject { agent.handle(edit(revised), chat) { _, _ -> error("changed") } }
+        assertThat(store.books.value!!.single().pages.single()).isEqualTo(manual)
+    }
+}

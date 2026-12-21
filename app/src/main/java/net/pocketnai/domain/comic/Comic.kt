@@ -39,6 +39,12 @@ internal enum class LetterKind(val title: String, val description: String) {
 }
 
 @Serializable
+internal enum class Tail(val title: String, val left: Boolean, val up: Boolean) {
+    up_left("左上", true, true), up_right("右上", false, true),
+    down_left("左下", true, false), down_right("右下", false, false),
+}
+
+@Serializable
 internal data class Letter(
     val text: String,
     val kind: LetterKind = LetterKind.Speech,
@@ -46,6 +52,7 @@ internal data class Letter(
     val x: Float = .5f,
     val y: Float = .2f,
     val size: Float = .043f,
+    val tail: Tail = Tail.down_right,
     val id: String = UUID.randomUUID().toString(),
 )
 

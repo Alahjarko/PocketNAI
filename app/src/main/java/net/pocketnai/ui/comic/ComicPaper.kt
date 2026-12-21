@@ -32,7 +32,7 @@ private const val WIDTH = 1664
 private const val HEIGHT = 2432
 
 // The editor, thumbnails, reader, PNG and PDF all use the same page coordinates.
-private class LetterShape(private val letter: Letter) {
+internal class LetterShape(private val letter: Letter) {
     private val font = WIDTH * letter.size
     private val pad = font * .44f
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -58,7 +58,16 @@ private class LetterShape(private val letter: Letter) {
         height = layout.height + pad * 2
     }
     fun left(x: Float) = (x * WIDTH - width / 2).coerceIn(0f, WIDTH - width)
-    fun top(y: Float) = (y * HEIGHT - height / 2).coerceIn(0f, (HEIGHT - height - pad).coerceAtLeast(0f))
+    private val stem = if (letter.kind == LetterKind.Speech || letter.kind == LetterKind.Thought) pad + 2f else 0f
+    private val above = if (letter.tail.up) stem else 0f
+    fun top(y: Float) = (y * HEIGHT - height / 2).coerceIn(above, max(above, HEIGHT - height - stem + above))
+    fun placed(x: Float, y: Float) = letter.copy(x = (left(x) + width / 2) / WIDTH, y = (top(y) + height / 2) / HEIGHT)
+    fun bounds(x: Float, y: Float): net.pocketnai.domain.chat.Area {
+        val l = left(x)
+        val t = top(y) - above
+        return net.pocketnai.domain.chat.Area(l / WIDTH, t / HEIGHT, min(1f, (l + width) / WIDTH),
+            min(1f, (t + height + stem) / HEIGHT))
+    }
     fun draw(canvas: Canvas) {
         val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 4f }
         val r = if (letter.kind == LetterKind.Caption) 0f else min(width, height) * .39f
@@ -78,11 +87,14 @@ private class LetterShape(private val letter: Letter) {
                     addCircle(width * .72f, height + pad * .86f, pad * .12f, Path.Direction.CW)
                 }
             }
+            canvas.save()
+            canvas.scale(if (letter.tail.left) -1f else 1f, if (letter.tail.up) -1f else 1f, width / 2, height / 2)
             ink.color = Color.WHITE
             canvas.drawPath(shape, ink)
             ink.color = Color.BLACK
             ink.style = Paint.Style.STROKE
             canvas.drawPath(shape, ink)
+            canvas.restore()
         }
         canvas.save()
         canvas.translate(pad, pad)
@@ -126,7 +138,7 @@ internal fun ComicPaper(
             }
         }
         page.overlays.forEach { letter -> key(letter.id) {
-            val shape = remember(letter.text, letter.kind, letter.size) { LetterShape(letter) }
+            val shape = remember(letter.text, letter.kind, letter.size, letter.tail) { LetterShape(letter) }
             var position by remember(letter) { mutableStateOf(androidx.compose.ui.geometry.Offset(letter.x, letter.y)) }
             val latest by rememberUpdatedState(move)
             val interaction = if (edit == null) Modifier else Modifier.testTag("comic-letter-${letter.id}")

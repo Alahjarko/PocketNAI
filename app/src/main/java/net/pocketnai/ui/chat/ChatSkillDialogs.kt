@@ -143,6 +143,18 @@ internal fun ChatSkillsSheet(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (skill.id == net.pocketnai.domain.chat.ComicTools.SKILL) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    net.pocketnai.domain.chat.ComicMode.entries.forEach { mode ->
+                                        FilterChip(state.comicMode == mode, { viewModel.selectComicMode(mode) },
+                                            label = { Text(mode.title) }, enabled = !state.busy,
+                                            leadingIcon = if (state.comicMode == mode) {
+                                                { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) }
+                                            } else null,
+                                            modifier = Modifier.testTag("comic-mode-${mode.name}"))
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
