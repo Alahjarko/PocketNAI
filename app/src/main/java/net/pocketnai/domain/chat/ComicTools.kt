@@ -13,6 +13,7 @@ internal object ComicTools {
     const val GENERATE = "generate_comic"
     const val READ = "read_comic_page"
     const val LETTER = "letter_comic_page"
+    const val REPLACE = "replace_comic_page"
     const val SKILL = "v5-comic-page"
 
     private fun field(type: String, note: String = "", choices: List<String> = emptyList()) = buildJsonObject {
@@ -56,6 +57,15 @@ internal object ComicTools {
 
     val read = ImageChatTools.function(READ, "读取漫画页、图层和版本。用户选择审图后下一轮会收到合成图。一次最多四页。",
         pageArgs, pageArgs.keys.toList())
+    val replace = ImageChatTools.function(REPLACE,
+        "仅在用户要求换图时，先读页再用本对话已生成的 ref_id 原位换底图。逐次确认，保留文字，返回新版本。无需重新生图。",
+        buildJsonObject {
+            pageArgs.forEach { (key, value) -> put(key, value) }
+            put("revision", field("string"))
+            put("ref_id", field("string", "来自本对话 generated 图片，如 ref_70"))
+            put("panel", field("integer", "仅拼页指定格位，从 1 开始，按画面从上到下、同行从左到右"))
+        }, listOf("book_id", "page", "revision", "ref_id"))
+
     val letter = ImageChatTools.function(LETTER, "按版本增改文字，自动避让，返回实际位置和新版本。按 id 修订，省略 id 新增。先看校样再修正。",
         buildJsonObject {
             pageArgs.forEach { (key, value) -> put(key, value) }
@@ -131,6 +141,11 @@ internal data class ComicPlan(val draft: ComicBook, val mode: ComicMode, val bat
         })
     }
 }
+
+@Serializable
+internal data class ComicReplacement(
+    val book_id: String, val page: Int, val revision: String, val ref_id: String, val panel: Int? = null,
+)
 
 @Serializable
 internal data class ComicEdit(

@@ -552,13 +552,33 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                         state.pendingComic?.let { pending -> item(key = pending.id) {
                             Card(Modifier.fillMaxWidth().testTag("comic-approval")) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("${pending.title} · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)
-                                    Text("审图会把本轮漫画校样发给 ${pending.model}", style = MaterialTheme.typography.bodyMedium)
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        TextButton({ viewModel.confirmComic(pending.id, ComicReview.Cancel) }) { Text("取消") }
-                                        TextButton({ viewModel.confirmComic(pending.id, ComicReview.Text) }) { Text("仅排字") }
-                                        Button({ viewModel.confirmComic(pending.id, ComicReview.Vision) },
-                                            Modifier.testTag("comic-approve")) { Text("审图排字") }
+                                    val change = pending.change
+                                    if (change != null) {
+                                        val slot = change.panel?.let { " · 第${it}格" }.orEmpty()
+                                        Text("${change.title} · 第${change.page}页$slot", style = MaterialTheme.typography.titleMedium)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            for ((label, path) in listOf("原图" to change.before, change.refId to change.after)) {
+                                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    net.pocketnai.ui.safety.SfwAsyncImage(resolveImage(path), label,
+                                                        Modifier.fillMaxWidth().height(148.dp))
+                                                    Text(label, style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton({ viewModel.confirmReplacement(pending.id, false) }) { Text("取消") }
+                                            Button({ viewModel.confirmReplacement(pending.id, true) },
+                                                Modifier.testTag("comic-replace")) { Text("替换底图") }
+                                        }
+                                    } else {
+                                        Text("${pending.title} · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)
+                                        Text("审图会把本轮漫画校样发给 ${pending.model}", style = MaterialTheme.typography.bodyMedium)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton({ viewModel.confirmComic(pending.id, ComicReview.Cancel) }) { Text("取消") }
+                                            TextButton({ viewModel.confirmComic(pending.id, ComicReview.Text) }) { Text("仅排字") }
+                                            Button({ viewModel.confirmComic(pending.id, ComicReview.Vision) },
+                                                Modifier.testTag("comic-approve")) { Text("审图排字") }
+                                        }
                                     }
                                 }
                             }

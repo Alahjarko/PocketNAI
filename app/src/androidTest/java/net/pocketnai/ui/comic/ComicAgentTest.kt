@@ -75,7 +75,7 @@ class ComicAgentTest {
             assertThat(fixture.generated).isEqualTo(0)
             assertThat(vm.state.value.pinnedSkillIds).isEmpty()
             send("可以，开始吧")
-            val expected = listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER)
+            val expected = listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE)
             assertThat(gemini[1]).containsAtLeastElementsIn(expected)
             assertThat(gemini).isEqualTo(compatible)
             assertThat(gemini).hasSize(3)
@@ -102,7 +102,7 @@ class ComicAgentTest {
             }
             compose.waitUntil(8000) { !vm.state.value.busy }
             assertThat(vm.state.value.error).isNull()
-            for (name in listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER))
+            for (name in listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE))
                 assertThat(prompts.single()).doesNotContain(name)
             assertThat(fixture.generated).isEqualTo(0)
         } finally { fixture.close() }
@@ -281,5 +281,123 @@ class ComicAgentTest {
         store.save(book.edit(manual))
         reject { agent.handle(edit(revised), chat) { _, _ -> error("changed") } }
         assertThat(store.books.value!!.single().pages.single()).isEqualTo(manual)
+    }
+
+    @Test fun changeArtCardUsesExistingRefAndKeepsLetteringAcrossTurns() {
+        val bitmap = Bitmap.createBitmap(160, 240, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.CYAN)
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        try {
+            val vm = fixture.viewModel
+            compose.setContent { MaterialTheme { ImageMotionRoot { ChatScreen(vm, { file }, { _, _ -> }) } } }
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            var step = 0
+            var bookId = ""
+            fixture.onReply = { messages, tools ->
+                check(ComicTools.REPLACE in tools.toString())
+                fun call(name: String, args: String) = buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray { add(buildJsonObject {
+                        put("id", "swap-$step"); put("type", "function")
+                        put("function", buildJsonObject { put("name", name); put("arguments", args) })
+                    }) })
+                }
+                fun result() = Json.parseToJsonElement(messages.last { it.string("role") == "tool" }.string("content")!!).jsonObject
+                when (step++) {
+                    0 -> call(ComicTools.GENERATE, """{"title":"海","style":"ink","pages":[{"scenes":["sunset"],"negative_prompt":"blur"}]}""")
+                    1 -> {
+                        bookId = result().string("book_id")!!
+                        wireMessage("assistant", "已创建")
+                    }
+                    2 -> call(ComicTools.READ, """{"book_id":"$bookId","page":1}""")
+                    3 -> call(ComicTools.REPLACE, """{"book_id":"$bookId","page":1,"revision":"${result().string("revision")}","ref_id":"ref_1"}""")
+                    4 -> {
+                        check(result().string("ref_id") == "ref_1")
+                        check(result().getValue("letters").jsonArray.size == 1)
+                        call(ComicTools.LETTER, """{"book_id":"$bookId","page":1,"revision":"${result().string("revision")}","letters":[{"text":"风","kind":"caption","x":0.3,"y":0.7}]}""")
+                    }
+                    5 -> wireMessage("assistant", "已替换")
+                    else -> {
+                        check(messages.none { it.string("content")?.contains("revision") == true && it.string("role") == "tool" })
+                        check(messages.any { it.string("content")?.contains("风") == true && it.string("role") == "assistant" })
+                        wireMessage("assistant", "已保留")
+                    }
+                }
+            }
+            compose.runOnUiThread { vm.send("画漫画") }
+            compose.waitUntil(12000) { !vm.state.value.busy }
+            val book = store.books.value!!.single()
+            val page = book.pages.single().copy(fullArt = "manual.png", letters = listOf(Letter("海")))
+            store.save(book.edit(page))
+            compose.runOnUiThread { vm.send("换回第一张，保留对白并加旁白") }
+            compose.waitUntil(12000) { vm.state.value.pendingComic != null || !vm.state.value.busy }
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("comic-approve"))
+            compose.onNodeWithTag("comic-approve").performClick()
+            compose.waitUntil(12000) { vm.state.value.pendingComic?.change != null || !vm.state.value.busy }
+            assertThat(store.books.value!!.single().pages.single()).isEqualTo(page)
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("comic-replace"))
+            compose.onNodeWithTag("comic-replace").performClick()
+            compose.waitUntil(15000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            val updated = store.books.value!!.single().pages.single()
+            assertThat(updated.fullArt).isEqualTo(file.path)
+            assertThat(updated.letters.map { it.text }).containsExactly("海", "风")
+            compose.runOnUiThread { vm.send("保留了吗") }
+            compose.waitUntil(10000) { !vm.state.value.busy }
+            assertThat(step).isEqualTo(7)
+            assertThat(vm.state.value.error).isNull()
+            assertThat(fixture.generated).isEqualTo(1)
+            assertThat(fixture.savedChat().entries.flatMap { it.calls }.map { it.name }).contains(ComicTools.REPLACE)
+        } finally { fixture.close() }
+    }
+
+    @Test fun pageTenOfTwelveRequiresCurrentSafeLocalArtAndExplicitApproval() = runBlocking {
+        val bmp = Bitmap.createBitmap(100, 200, Bitmap.Config.ARGB_8888)
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        val agent = agent()
+        agent.ready()
+        val pages = List(12) { i -> if (i == 10) ComicPage(layout = Layout.Pair, pictures = listOf("a", "b", "", ""))
+            else ComicPage(fullArt = "old-$i", letters = listOf(Letter("海"))) }
+        val book = ComicBook("海", pages = pages)
+        store.save(book)
+        val chat = ChatConversation("1", updatedAt = 1, entries = listOf(ChatEntry("1", wireMessage("tool", ""),
+            images = List(70) { ChatImage("$it", "art-$it", 100, 200) }, comicBookId = book.id)))
+        suspend fun read(a: ComicAgent, n: Int): String {
+            val result = a.handle(ToolCall("r", ComicTools.READ, """{"book_id":"${book.id}","page":$n}"""), chat) { _, _ -> ComicReview.Text }
+            return Json.parseToJsonElement(result.second).jsonObject.string("revision")!!
+        }
+        fun replace(n: Int, token: String, ref: String = "ref_70", extra: String = "") = ToolCall("w", ComicTools.REPLACE,
+            """{"book_id":"${book.id}","page":$n,"ref_id":"$ref","revision":"$token"$extra}""")
+        suspend fun reject(a: ComicAgent, call: ToolCall, accept: suspend (ArtChange) -> Boolean = { error("unexpected card") }) {
+            assertThat(runCatching { a.handle(call, chat, accept) { _, _ -> error("unexpected approval") } }.exceptionOrNull())
+                .isInstanceOf(ChatFailure::class.java)
+        }
+        val token = read(agent, 10)
+        val call = replace(10, token)
+        reject(agent, replace(10, token, "../outside"))
+        reject(agent, replace(10, token, extra = ""","panel":1"""))
+        reject(agent, call) { false }
+        val guarded = ComicAgent(store, { file }, { "art-69" !in it })
+        reject(guarded, replace(10, read(guarded, 10)))
+        assertThat(store.books.value!!.single()).isEqualTo(book)
+        agent.handle(call, chat, { true }) { _, _ -> error("repeated") }
+        reject(agent, call)
+        val first = book.edit(pages[9].copy(fullArt = "art-69"))
+        assertThat(store.books.value!!.single()).isEqualTo(first)
+        val pair = read(agent, 11)
+        reject(agent, replace(11, pair))
+        agent.handle(replace(11, pair, "ref_69", ""","panel":2"""), chat, { true }) { _, _ -> error("repeated") }
+        val second = first.edit(pages[10].copy(pictures = listOf("a", "art-68", "", "")))
+        assertThat(store.books.value!!.single()).isEqualTo(second)
+        assertThat(agent.takePreviews()).isEmpty()
+        val manual = second.edit(pages[11].copy(fullArt = "manual"))
+        reject(agent, replace(12, read(agent, 12))) { store.save(manual); true }
+        assertThat(store.books.value!!.single()).isEqualTo(manual)
+        file.delete()
+        reject(agent, replace(12, read(agent, 12))) { true }
+        assertThat(store.books.value!!.single()).isEqualTo(manual)
     }
 }

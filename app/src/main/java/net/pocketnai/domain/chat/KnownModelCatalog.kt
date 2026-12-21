@@ -473,9 +473,14 @@ object KnownModelCatalog {
         val system = ceil(systemPromptChars * 0.42).toInt() + if (toolsActive) 620 else 0
         val index = entries.indexOfLast { it.usage != null && it.usage.retainedContextTokens > 0 }
         val anchor = entries.getOrNull(index)?.usage?.retainedContextTokens
-        val tail = estimateEntriesTokens(config, if (index < 0) entries else entries.drop(index + 1))
-        val used = (anchor ?: system) + tail
-        val history = ((anchor ?: system) - system).coerceAtLeast(0) + tail
+        // Preserve provider usage when available. Offline estimates use the same page history as the next request.
+        val tail = if (index >= 0) entries.drop(index + 1) else {
+            val complete = entries.lastOrNull()?.let { it.role == "assistant" && it.calls.isEmpty() } == true
+            if (complete) ComicContext.project(entries, entries.size) else ComicContext.project(entries)
+        }
+        val tailTokens = estimateEntriesTokens(config, tail)
+        val used = (anchor ?: system) + tailTokens
+        val history = ((anchor ?: system) - system).coerceAtLeast(0) + tailTokens
         return HistoryEstimate(ChatContextStatus(used, config.effectiveContextTokens, anchor != null,
             history, system, 0), entries.isEmpty())
     }

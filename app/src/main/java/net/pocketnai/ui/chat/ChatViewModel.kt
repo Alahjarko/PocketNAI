@@ -11,6 +11,7 @@ import net.pocketnai.domain.model.GenerationParams
 import net.pocketnai.domain.model.CharacterPrompt
 import java.util.UUID
 import net.pocketnai.domain.comic.Layout
+import net.pocketnai.ui.comic.ArtChange
 import net.pocketnai.ui.comic.ComicAgent
 import net.pocketnai.ui.comic.ComicReview
 
@@ -27,11 +28,16 @@ class ChatViewModel(
     private val artistLab: net.pocketnai.ui.artistlab.ArtistLabViewModel? = null,
     private val comicAgent: (() -> ComicAgent)? = null,
 ) : ViewModel() {
-    data class PendingComic(val id: String, val title: String, val pages: Int, val model: String)
+    data class PendingComic(val id: String, val title: String, val pages: Int, val model: String, val change: ArtChange? = null)
     private var review: CompletableDeferred<ComicReview>? = null
 
     fun confirmComic(id: String, choice: ComicReview) {
         if (_state.value.pendingComic?.id == id) review?.complete(choice)
+    }
+
+    fun confirmReplacement(id: String, accept: Boolean) {
+        val pending = _state.value.pendingComic ?: return
+        if (pending.id == id && pending.change != null) confirmation?.complete(accept)
     }
 
     private val preferredLayout = MutableStateFlow(settings.comicLayout)
@@ -601,7 +607,8 @@ class ChatViewModel(
             if (userText.length > MAX_SINGLE_INPUT_CHARS) throw ChatFailure("单条输入过长，请缩短内容或分条发送")
             if (secrets.any { userText.contains(it) }) throw ChatFailure("请勿在聊天消息中粘贴 API Key")
             val safeAttached = attached.map { it.copy(promptContext = it.promptContext?.redacted(token)?.redacted(searchToken)?.bounded()) }
-            if (!withinContext(listOf(wireMessage("system", systemPrompt)) + chat.entries.map(contextWire) +
+            val history = withContext(Dispatchers.Default) { ComicContext.project(chat.entries, chat.entries.size) }
+            if (!withinContext(listOf(wireMessage("system", systemPrompt)) + history.map(contextWire) +
                     ChatProtocol.withImageContext(wireMessage("user", userText), safeAttached.map { it.promptContext }, token)))
                 throw ChatFailure("对话文本已超过客户端传输上限（16 MiB），建议从近期消息创建分支继续创作")
             val next = chat.copy(
@@ -689,7 +696,7 @@ class ChatViewModel(
                     if (canDrawComic && mode == ComicMode.Page) {
                         append("整页分镜偏好「${layout.title}」(${layout.name.lowercase()})，用户明确指定的构图优先。自由时根据叙事节奏逐页安排镜头和格形。")
                     }
-                    append("只有用户要求排字或制作有字漫画时才用 ${ComicTools.READ} 读页、${ComicTools.LETTER} 修改文字。只改文字不重新生图，未看到校样不可声称已审图。")
+                    append("按用户要求审图、排字或换图时用 ${ComicTools.READ} 读页，${ComicTools.LETTER} 修改文字，${ComicTools.REPLACE} 换底图。每批最多四页，历史快照不作当前校样。只改文字不重新生图，未看到校样不可声称已审图。")
                 }
                 val systemPrompt = files.systemPrompt() + skillPromptSection + "\n\n当前应用能力：" +
                     comicGuide +
@@ -726,16 +733,18 @@ class ChatViewModel(
                         if (canDrawComic) add(ComicTools.generate(mode, layout))
                         add(ComicTools.read)
                         add(ComicTools.letter)
+                        add(ComicTools.replace)
                     }
                 }
                 val seen = mutableSetOf<String>()
                 for (round in 0 until MAX_TOOL_ROUNDS) {
                     if (!enabled.value) throw ChatFailure("实验性对话已关闭")
                     if (settings.apiKey() != token) throw ChatFailure("API Key 已变更，本条消息已停止")
-                    if (!withinContext(listOf(wireMessage("system", systemPrompt)) + chat.entries.map(::contextWire))) {
+                    val projected = withContext(Dispatchers.Default) { ComicContext.project(chat.entries) }
+                    if (!withinContext(listOf(wireMessage("system", systemPrompt)) + projected.map(::contextWire))) {
                         throw ChatFailure("对话文本已超过客户端传输上限（16 MiB），建议从近期消息创建分支继续创作")
                     }
-                    val messages = listOf(wireMessage("system", systemPrompt)) + attachments.messages(chat.entries, imageCache, token).map(::clean)
+                    val messages = listOf(wireMessage("system", systemPrompt)) + attachments.messages(projected, imageCache, token).map(::clean)
                     val responseId = UUID.randomUUID().toString()
                     val callStartNano = System.nanoTime()
                     var firstContentNano = 0L
@@ -772,9 +781,22 @@ class ChatViewModel(
                         try {
                             if (!seen.add(call.id)) throw ChatFailure("重复的工具调用已跳过")
                             when (call.name) {
-                                ComicTools.READ, ComicTools.LETTER -> {
+                                ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE -> {
                                     if (comic == null || secrets.any { it in call.arguments }) throw ChatFailure("漫画操作不可用")
-                                    val (id, data) = comic.handle(call, chat) { title, pages ->
+                                    val (id, data) = comic.handle(call, chat, confirmReplacement = { change ->
+                                        val pending = PendingComic(UUID.randomUUID().toString(), change.title, change.page, cfg.model, change)
+                                        val response = CompletableDeferred<Boolean>()
+                                        confirmation = response
+                                        _state.update { it.copy(pendingComic = pending, phase = "等待确认换图") }
+                                        background.waitingForUser(true)
+                                        val accepted = try { response.await() } finally {
+                                            confirmation = null
+                                            _state.update { it.copy(pendingComic = null, phase = "正在换图") }
+                                            background.waitingForUser(false)
+                                        }
+                                        currentCoroutineContext().ensureActive()
+                                        accepted && enabled.value && settings.apiKey() == token && !stopImages
+                                    }) { title, pages ->
                                         val pending = PendingComic(UUID.randomUUID().toString(), title, pages, cfg.model)
                                         val response = CompletableDeferred<ComicReview>()
                                         review = response
@@ -791,7 +813,11 @@ class ChatViewModel(
                                     }
                                     comicId = id
                                     result = data
-                                    notice = if (call.name == ComicTools.READ) "已读取漫画页" else "已更新文字图层"
+                                    notice = when (call.name) {
+                                        ComicTools.READ -> "已读取漫画页"
+                                        ComicTools.REPLACE -> "已替换漫画底图"
+                                        else -> "已更新文字图层"
+                                    }
                                 }
                                 "load_skill" -> {
                                     val skillId = ChatSkillTool.parseSkillId(call)
