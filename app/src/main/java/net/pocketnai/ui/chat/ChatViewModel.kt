@@ -627,7 +627,18 @@ class ChatViewModel(
         }
     }
 
+    fun resumeComic(bookId: String) {
+        val state = _state.value
+        if (state.busy || state.switchingConversation || state.importingAttachment || !enabled.value) return
+        val queue = state.current?.entries?.mapNotNull { it.comicQueue }?.singleOrNull { it.work.bookId == bookId } ?: return
+        launchChatTurn(bookId) { chat, _, _, _, _, _, _ ->
+            val text = "继续《${queue.work.title}》的漫画计划"
+            chat.copy(entries = chat.entries + ChatEntry(UUID.randomUUID().toString(), wireMessage("user", text)))
+        }
+    }
+
     private fun launchChatTurn(
+        resumeBookId: String? = null,
         prepareChat: suspend (
             chat: ChatConversation,
             token: String,
@@ -676,6 +687,7 @@ class ChatViewModel(
                 val lab = artistLab?.takeIf { !isOpenAiProvider && it.available }
                 var labRequested = false
                 var imageRequested = false
+                var queuedPlan = false
                 val allSkills = files.listSkills()
                 val enabledSkills = allSkills.filter { it.enabled }
                 val pinnedSkillIds = _state.value.pinnedSkillIds
@@ -690,18 +702,21 @@ class ChatViewModel(
                 val canDrawComic = comic != null && comicEnabled
                 val comicGuide = if (comic == null) "" else buildString {
                     if (canDrawComic) {
-                        append("用户要求制作可编辑漫画时，先参考 ${ComicTools.SKILL}，用 ${ComicTools.GENERATE} 提交全部页面。")
+                        append("用户要求制作可编辑漫画时，先参考 ${ComicTools.SKILL}，用 ${ComicTools.GENERATE} 一次规划最多 ${ComicTools.MAX_PAGES} 页。长篇自动分批，整单确认；默认向当前漫画追加，只传新增页。用户明确要求另开作品时传 new_book=true。用户要求恢复暂停计划时用 ${ComicTools.RESUME}，不重画已完成的页。")
+                        comic.currentBook(chat)?.let {
+                            append("当前漫画 book_id=${it.id}，已有 ${it.pages.size} 页，续篇从第 ${it.pages.size + 1} 页开始。")
+                        }
                         append("当前偏好${mode.title}，${mode.instruction}。只讨论脚本时不要出图。")
                     }
                     if (canDrawComic && mode == ComicMode.Page) {
                         append("整页分镜偏好「${layout.title}」(${layout.name.lowercase()})，用户明确指定的构图优先。自由时根据叙事节奏逐页安排镜头和格形。")
                     }
-                    append("按用户要求审图、排字或换图时用 ${ComicTools.READ} 读页，${ComicTools.LETTER} 修改文字，${ComicTools.REPLACE} 换底图。每批最多四页，历史快照不作当前校样。只改文字不重新生图，未看到校样不可声称已审图。")
+                    append("按用户要求审图、排字或换图时用 ${ComicTools.READ} 读页，${ComicTools.LETTER} 修改文字，${ComicTools.REPLACE} 换底图。每批最多四页，按页码依次读、排、复核，自动推进至指定末页。历史快照不作当前校样。只改文字不重新生图，未看到校样不可声称已审图。")
                 }
                 val systemPrompt = files.systemPrompt() + skillPromptSection + "\n\n当前应用能力：" +
                     comicGuide +
                     (if (isOpenAiProvider) "当前生图服务为 OpenAI（GPT Image），可直接调用 generate_image / generate_images 提交卡片确认并出图（自然语言描述即可，无需逆向提示词）。" else "") +
-                    "每条消息最多生成 ${ImageChatTools.MAX_IMAGES} 张图片。普通多图请用 generate_images 列出各张参数。若要基于对话中已上传或已生成的图片作参考图/图生图，请先通过 get_generation_settings 读取 available_images 中的 ref_id 再传入参数（NovelAI 支持 img2img_ref 与 precise_refs（最多6张，分别指定 kind、strength），V4.5 另支持 vibe_refs（最多4张，与精确参考互斥）；OpenAI 支持 reference_refs）。仅优化提示词而未要求出图时，用 propose_prompt_edit 提供修改卡，用户自行编辑和应用。当用户要求新建自定义技能、把工作流沉淀为技能或修改现有内置/自定义技能时，可先按需用 load_skill 读取原正文，再用 propose_skill 提交技能建议卡，由用户在卡片中预览、编辑并一键保存到技能库或挂载到本轮（不要声称缺少写入技能的工具）。" +
+                    "普通生图每条消息最多生成 ${ImageChatTools.MAX_IMAGES} 张图片。普通多图请用 generate_images 列出各张参数。若要基于对话中已上传或已生成的图片作参考图/图生图，请先通过 get_generation_settings 读取 available_images 中的 ref_id 再传入参数（NovelAI 支持 img2img_ref 与 precise_refs（最多6张，分别指定 kind、strength），V4.5 另支持 vibe_refs（最多4张，与精确参考互斥）；OpenAI 支持 reference_refs）。仅优化提示词而未要求出图时，用 propose_prompt_edit 提供修改卡，用户自行编辑和应用。当用户要求新建自定义技能、把工作流沉淀为技能或修改现有内置/自定义技能时，可先按需用 load_skill 读取原正文，再用 propose_skill 提交技能建议卡，由用户在卡片中预览、编辑并一键保存到技能库或挂载到本轮（不要声称缺少写入技能的工具）。" +
                     (if (lab != null) "仅在用户明确要求抽卡或查询画师时使用 list_lab_artists、propose_artist_lab，抽卡必须经过专用确认卡，不与普通生图混用。" else "") +
                     (if (cfg.effectiveToolPermission == ChatToolPermission.FULL) "用户已选择完全允许，发送消息即授权本次图片计划；直接调用工具，不重复询问确认。" else "多图须等待应用内数量和费用确认。") +
                     "失败/取消后不能重试。" +
@@ -730,14 +745,24 @@ class ChatViewModel(
                     }
                     if (searchAvailable) add(ChatSearchTool.schema)
                     if (comic != null) {
-                        if (canDrawComic) add(ComicTools.generate(mode, layout))
+                        if (canDrawComic) {
+                            add(ComicTools.generate(mode, layout))
+                            add(ComicTools.resume)
+                        }
                         add(ComicTools.read)
                         add(ComicTools.letter)
                         add(ComicTools.replace)
                     }
                 }
                 val seen = mutableSetOf<String>()
-                for (round in 0 until MAX_TOOL_ROUNDS) {
+                val reviewSteps = mutableSetOf<Triple<String, String, String>>()
+                var reviewRounds = 0
+                var round = 0
+                while (true) {
+                    // A distinct page read/edit earns a step. Repeated calls and all other tools
+                    // still share the ordinary limit, even if the provider keeps asking.
+                    if (round++ >= MAX_TOOL_ROUNDS + reviewRounds.coerceAtMost(ComicTools.MAX_PAGES * 2))
+                        throw ChatFailure("连续工具调用已达上限，请发送新消息继续")
                     if (!enabled.value) throw ChatFailure("实验性对话已关闭")
                     if (settings.apiKey() != token) throw ChatFailure("API Key 已变更，本条消息已停止")
                     val projected = withContext(Dispatchers.Default) { ComicContext.project(chat.entries) }
@@ -752,7 +777,10 @@ class ChatViewModel(
                     background.ensureRunning()
                     val proofs = comic?.takePreviews().orEmpty()
                     if (proofs.isNotEmpty() && !withinContext(messages + proofs)) throw ChatFailure("校样超过传输上限，请减少本轮页数")
-                    val reply = api.complete(cfg, token, messages + proofs, toolSchema) { partial ->
+                    val reply = if (round == 1 && resumeBookId != null) {
+                        if (!canDrawComic) throw ChatFailure("请使用 NovelAI 并启用 V5 漫画")
+                        ComicTools.resumeCall(resumeBookId, responseId)
+                    } else api.complete(cfg, token, messages + proofs, toolSchema) { partial ->
                         val cleaned = clean(partial)
                         val hasContent = !cleaned.string("content").isNullOrBlank()
                         if (hasContent && firstContentNano == 0L) firstContentNano = System.nanoTime()
@@ -772,12 +800,163 @@ class ChatViewModel(
                         if (assistant.content.isBlank()) throw ChatFailure("模型只返回了思考内容，没有最终回复；请检查输出 Tokens")
                         break
                     }
+                    val priorSteps = reviewSteps.size
                     for (call in assistant.calls) {
                         var result = ""
                         var comicId: String? = null
                         var resultImages = emptyList<ChatImage>()
                         var sources = emptyList<ChatSearchSource>()
                         var notice: String? = null
+                        suspend fun generateImages() {
+                            if (queuedPlan) throw ChatFailure("长篇漫画需要单独执行，本轮不再生图")
+                            val resume = call.name == ComicTools.RESUME
+                            val plan = if (call.name == ComicTools.GENERATE) {
+                                if (!canDrawComic || images.openAiParams() != null ||
+                                    secrets.any { it in call.arguments }) throw ChatFailure("当前无法创建漫画")
+                                comic.ready()
+                                val proposal = withContext(Dispatchers.Default) { ComicTools.plan(call, mode, layout) }
+                                if (proposal.newBook || proposal.appendTo != null) proposal
+                                else proposal.copy(appendTo = comic.currentBook(chat)?.id)
+                            } else null
+                            if (labRequested || assistant.calls.any { it.name == "propose_artist_lab" })
+                                throw ChatFailure("抽卡需单独确认，不能混用普通生图")
+                            queuedPlan = resume || plan?.queued == true
+                            if (queuedPlan && imageRequested) throw ChatFailure("长篇漫画请单独发起")
+                            imageRequested = true
+                            var queue = when {
+                                resume -> {
+                                    if (!canDrawComic || images.openAiParams() != null || secrets.any { it in call.arguments })
+                                        throw ChatFailure("当前无法续画漫画")
+                                    comic.ready()
+                                    val id = ComicTools.resumeId(call)
+                                    chat.entries.mapNotNull { it.comicQueue }.singleOrNull {
+                                        it.work.chatId == chat.id && it.work.bookId == id
+                                    } ?: throw ChatFailure("本对话没有该漫画的待续计划")
+                                }
+                                plan?.queued == true -> checkNotNull(comic).prepareQueue(plan, chat, images)
+                                else -> null
+                            }
+                            val initial = queue
+                            val permission = cfg.effectiveToolPermission.let {
+                                if (it == ChatToolPermission.SINGLE_IMAGE && call.name != "generate_image" && plan?.count != 1) ChatToolPermission.ASK else it
+                            }
+                            val comicTitle = initial?.let {
+                                val first = it.work.originalPages.size + 1
+                                val last = first + it.work.draft.pages.size - 1
+                                val title = if (first > 1) "追加至《${it.work.title}》" else it.work.title
+                                val range = if (first == last) "第${first}页" else "第${first}–${last}页"
+                                "$title · $range · ${it.total} 张" +
+                                    if (it.uncertain) "\n第 ${it.done + 1} 张上次结果未确认，重新生成可能重复计费" else ""
+                            } ?: plan?.let { "${it.draft.title} · ${it.mode.title} · ${it.draft.pages.size} 页" }
+                            val confirmPlan: suspend (ChatImagePlan) -> Boolean = { plan ->
+                                val id = "${call.id}-${UUID.randomUUID()}"
+                                confirmation = CompletableDeferred()
+                                _state.update { it.copy(generating = false, pending = PendingImage(id, plan, comicTitle), phase = "等待确认 ${plan.items.size} 张图片") }
+                                background.waitingForUser(true)
+                                try { confirmation!!.await() } finally {
+                                    background.waitingForUser(false)
+                                    confirmation = null; _state.update { it.copy(pending = null) }
+                                }
+                            }
+                            val isActive: () -> Boolean = {
+                                enabled.value && !stopImages && settings.apiKey() == token &&
+                                    config.value.effectiveToolPermission == cfg.effectiveToolPermission
+                            }
+                            val onProgress: (Int, Int, ChatImageQuote) -> Unit = { index, total, quote ->
+                                val label = initial?.let { "正在生成第${it.work.pageAt(index - 1)}页" } ?: "正在生成"
+                                _state.update { it.copy(generating = true, phase = "$label · $index/$total · ${quote.label}") }
+                            }
+                            val onImage: (ChatImage) -> Unit = { image ->
+                                resultImages = resultImages + image
+                                chat = chat.copy(entries = chat.entries.map { e -> if (e.id == assistant.id) e.copy(images = e.images + image) else e })
+                                _state.update { it.copy(current = chat) }
+                            }
+                            val openAiBase = images.openAiParams()
+                            val availableRefs = chat.availableReferenceImages().associate { it.refId to it.relativePath }
+                            val outcome = if (initial != null) {
+                                val agent = checkNotNull(comic)
+                                agent.validate(initial)
+                                ComicQueue(images).run(initial, confirmPlan, isActive, onProgress, onImage,
+                                    save = { checkpoint ->
+                                        if (checkpoint.uncertain) agent.validate(checkpoint)
+                                        queue = checkpoint
+                                        chat = chat.copy(entries = chat.entries.map { entry ->
+                                            when {
+                                                entry.id == assistant.id -> entry.copy(comicQueue = checkpoint,
+                                                    comicBookId = checkpoint.work.bookId.takeIf { checkpoint.attached > 0 })
+                                                entry.comicQueue?.work?.bookId == checkpoint.work.bookId -> entry.copy(comicQueue = null)
+                                                else -> entry
+                                            }
+                                        })
+                                        persist()
+                                    }, attach = agent::attach)
+                            } else if (openAiBase != null) {
+                                val parsed = ImageChatTools.parseOpenAiPlanWithReferences(call, openAiBase, availableRefs)
+                                val refsPerItem = parsed.map { item -> images.prepareReferences(item.references, null) }
+                                batch.executeOpenAi(
+                                    params = parsed.map { it.params },
+                                    placeholder = images.currentParams(),
+                                    permission = permission,
+                                    confirm = confirmPlan,
+                                    active = isActive,
+                                    onProgress = onProgress,
+                                    onImage = onImage,
+                                    checkpoint = { persist() },
+                                    referencesPerItem = refsPerItem,
+                                )
+                            } else {
+                                val parsed = ImageChatTools.parsePlanWithReferences(plan?.batch ?: call, images.currentParams(), availableRefs)
+                                val params = images.prepare(parsed.map { it.params })
+                                val refsPerItem = parsed.mapIndexed { idx, item ->
+                                    images.prepareReferences(item.references, params[idx].model)
+                                }
+                                batch.execute(
+                                    params = params,
+                                    permission = permission,
+                                    confirm = confirmPlan,
+                                    active = isActive,
+                                    onProgress = onProgress,
+                                    onImage = onImage,
+                                    checkpoint = { persist() },
+                                    referencesPerItem = refsPerItem,
+                                )
+                            }
+                            resultImages = outcome.images
+                            notice = outcome.message
+                            if (initial != null) {
+                                val last = checkNotNull(queue)
+                                if (last.attached > 0) comicId = last.work.bookId
+                                if (outcome.status == "succeeded") {
+                                    chat = chat.copy(entries = chat.entries.map { if (it.id == assistant.id) it.copy(comicQueue = null) else it })
+                                    notice = "漫画已保存 · ${last.work.originalPages.size + last.attached} 页"
+                                }
+                            } else if (plan != null && outcome.status == "succeeded" && outcome.images.size == plan.count) {
+                                comicId = checkNotNull(comic).save(plan, outcome.images).id
+                                notice = "${plan.mode.title} · ${plan.draft.pages.size} 页 · ${plan.count} 张"
+                            }
+                            val refIdByPath = chat.availableReferenceImages().associate { it.relativePath to it.refId }
+                            result = buildJsonObject {
+                                if (initial != null) {
+                                    val last = checkNotNull(queue)
+                                    put("book_id", last.work.bookId)
+                                    put("first_page", last.work.originalPages.size + 1)
+                                    put("pages", last.work.originalPages.size + last.attached)
+                                    put("mode", last.work.mode.title)
+                                    put("saved_images", last.done)
+                                    put("plan_images", last.total)
+                                } else if (comicId != null) {
+                                    put("book_id", comicId); put("pages", plan?.draft?.pages?.size)
+                                    put("mode", mode.title)
+                                }
+                                put("status", outcome.status); put("message", outcome.message)
+                                put("requested", outcome.requested); put("completed", outcome.images.size)
+                                put("image_ids", JsonArray(outcome.images.map { JsonPrimitive(it.imageId) }))
+                                val generatedRefIds = outcome.images.mapNotNull { refIdByPath[it.relativePath] }
+                                if (generatedRefIds.isNotEmpty()) {
+                                    put("ref_ids", JsonArray(generatedRefIds.map(::JsonPrimitive)))
+                                }
+                            }.toString()
+                        }
                         try {
                             if (!seen.add(call.id)) throw ChatFailure("重复的工具调用已跳过")
                             when (call.name) {
@@ -813,6 +992,10 @@ class ChatViewModel(
                                     }
                                     comicId = id
                                     result = data
+                                    if (call.name != ComicTools.REPLACE) {
+                                        val page = Json.parseToJsonElement(data).jsonObject.string("page").orEmpty()
+                                        reviewSteps += Triple(id, page, call.name)
+                                    }
                                     notice = when (call.name) {
                                         ComicTools.READ -> "已读取漫画页"
                                         ComicTools.REPLACE -> "已替换漫画底图"
@@ -873,6 +1056,22 @@ class ChatViewModel(
                                             put("image_provider", "novelai")
                                             if (canDrawComic) {
                                                 put("comic_mode", mode.title)
+                                                put("comic_max_pages", ComicTools.MAX_PAGES)
+                                                put("comic_batch_images", ImageChatTools.MAX_IMAGES)
+                                                comic.currentBook(chat)?.let {
+                                                    put("current_comic", buildJsonObject {
+                                                        put("book_id", it.id); put("title", it.title)
+                                                        put("pages", it.pages.size); put("next_page", it.pages.size + 1)
+                                                    })
+                                                }
+                                                put("paused_comics", buildJsonArray {
+                                                    chat.entries.mapNotNull { it.comicQueue }.filter { it.work.chatId == chat.id }.forEach {
+                                                        add(buildJsonObject {
+                                                            put("book_id", it.work.bookId); put("title", it.work.title)
+                                                            put("completed", it.done); put("total", it.total)
+                                                        })
+                                                    }
+                                                })
                                                 if (mode == ComicMode.Page) put("comic_layout", layout.name.lowercase())
                                             }
                                             put("model", p.model.apiModelId); put("width", p.size.width); put("height", p.size.height)
@@ -957,96 +1156,7 @@ class ChatViewModel(
                                         }.toString()
                                     }
                                 }
-                                "generate_image", "generate_images", ComicTools.GENERATE -> {
-                                    val plan = if (call.name == ComicTools.GENERATE) {
-                                        if (!canDrawComic || images.openAiParams() != null ||
-                                            secrets.any { it in call.arguments }) throw ChatFailure("当前无法创建漫画")
-                                        comic.ready()
-                                        ComicTools.plan(call, mode, layout)
-                                    } else null
-                                    if (labRequested || assistant.calls.any { it.name == "propose_artist_lab" })
-                                        throw ChatFailure("抽卡需单独确认，不能混用普通生图")
-                                    imageRequested = true
-                                    val permission = cfg.effectiveToolPermission.let {
-                                        if (it == ChatToolPermission.SINGLE_IMAGE && call.name != "generate_image" && plan?.count != 1) ChatToolPermission.ASK else it
-                                    }
-                                    val comicTitle = plan?.let { "${it.draft.title} · ${it.mode.title} · ${it.draft.pages.size} 页" }
-                                    val confirmPlan: suspend (ChatImagePlan) -> Boolean = { plan ->
-                                        val id = "${call.id}-${UUID.randomUUID()}"
-                                        confirmation = CompletableDeferred()
-                                        _state.update { it.copy(generating = false, pending = PendingImage(id, plan, comicTitle), phase = "等待确认 ${plan.items.size} 张图片") }
-                                        background.waitingForUser(true)
-                                        try { confirmation!!.await() } finally {
-                                            background.waitingForUser(false)
-                                            confirmation = null; _state.update { it.copy(pending = null) }
-                                        }
-                                    }
-                                    val isActive: () -> Boolean = {
-                                        enabled.value && !stopImages && settings.apiKey() == token &&
-                                            config.value.effectiveToolPermission == cfg.effectiveToolPermission
-                                    }
-                                    val onProgress: (Int, Int, ChatImageQuote) -> Unit = { index, total, quote ->
-                                        _state.update { it.copy(generating = true, phase = "正在生成 $index/$total · ${quote.label}") }
-                                    }
-                                    val onImage: (ChatImage) -> Unit = { image ->
-                                        resultImages = resultImages + image
-                                        chat = chat.copy(entries = chat.entries.map { e -> if (e.id == assistant.id) e.copy(images = e.images + image) else e })
-                                        _state.update { it.copy(current = chat) }
-                                    }
-                                    val openAiBase = images.openAiParams()
-                                    val availableRefs = chat.availableReferenceImages().associate { it.refId to it.relativePath }
-                                    val outcome = if (openAiBase != null) {
-                                        val parsed = ImageChatTools.parseOpenAiPlanWithReferences(call, openAiBase, availableRefs)
-                                        val refsPerItem = parsed.map { item -> images.prepareReferences(item.references, null) }
-                                        batch.executeOpenAi(
-                                            params = parsed.map { it.params },
-                                            placeholder = images.currentParams(),
-                                            permission = permission,
-                                            confirm = confirmPlan,
-                                            active = isActive,
-                                            onProgress = onProgress,
-                                            onImage = onImage,
-                                            checkpoint = { persist() },
-                                            referencesPerItem = refsPerItem,
-                                        )
-                                    } else {
-                                        val parsed = ImageChatTools.parsePlanWithReferences(plan?.batch ?: call, images.currentParams(), availableRefs)
-                                        val params = images.prepare(parsed.map { it.params })
-                                        val refsPerItem = parsed.mapIndexed { idx, item ->
-                                            images.prepareReferences(item.references, params[idx].model)
-                                        }
-                                        batch.execute(
-                                            params = params,
-                                            permission = permission,
-                                            confirm = confirmPlan,
-                                            active = isActive,
-                                            onProgress = onProgress,
-                                            onImage = onImage,
-                                            checkpoint = { persist() },
-                                            referencesPerItem = refsPerItem,
-                                        )
-                                    }
-                                    resultImages = outcome.images
-                                    notice = outcome.message
-                                    if (plan != null && outcome.status == "succeeded" && outcome.images.size == plan.count) {
-                                        comicId = checkNotNull(comic).save(plan, outcome.images).id
-                                        notice = "${plan.mode.title} · ${plan.draft.pages.size} 页 · ${plan.count} 张"
-                                    }
-                                    val refIdByPath = chat.availableReferenceImages().associate { it.relativePath to it.refId }
-                                    result = buildJsonObject {
-                                        if (comicId != null) {
-                                            put("book_id", comicId); put("pages", plan?.draft?.pages?.size)
-                                            put("mode", mode.title)
-                                        }
-                                        put("status", outcome.status); put("message", outcome.message)
-                                        put("requested", outcome.requested); put("completed", outcome.images.size)
-                                        put("image_ids", JsonArray(outcome.images.map { JsonPrimitive(it.imageId) }))
-                                        val generatedRefIds = outcome.images.mapNotNull { refIdByPath[it.relativePath] }
-                                        if (generatedRefIds.isNotEmpty()) {
-                                            put("ref_ids", JsonArray(generatedRefIds.map(::JsonPrimitive)))
-                                        }
-                                    }.toString()
-                                }
+                                "generate_image", "generate_images", ComicTools.GENERATE, ComicTools.RESUME -> generateImages()
                                 "web_search" -> {
                                     if (!searchAvailable || !searchConfig.value.enabled || searchConfig.value != searchCfg || settings.searchKey() != searchToken)
                                         throw ChatFailure("搜索服务未开启或配置已改变，请重新发送消息")
@@ -1078,7 +1188,8 @@ class ChatViewModel(
                         persist()
                         if (stopImages) throw CancellationException("用户停止后续任务")
                     }
-                    if (round == MAX_TOOL_ROUNDS - 1) throw ChatFailure("单次消息连续工具调用已达上限（$MAX_TOOL_ROUNDS 轮），请发送新消息继续")
+                    if (reviewSteps.size > priorSteps && assistant.calls.all { it.name == ComicTools.READ || it.name == ComicTools.LETTER })
+                        reviewRounds++
                 }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {

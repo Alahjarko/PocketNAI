@@ -120,6 +120,7 @@ object ImageChatTools {
 
     fun schemaFor(isOpenAi: Boolean): JsonArray = if (isOpenAi) openAiSchema else schema
 
+    @kotlinx.serialization.Serializable
     data class ParsedNovelAiItem(
         val params: GenerationParams,
         val references: List<ChatReferenceSpec> = emptyList(),

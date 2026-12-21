@@ -49,6 +49,10 @@ class ComicPlanTest {
         val free = """{"layout":"free","scenes":["one","two","three","four","five","six"],"negative_prompt":"lowres"}"""
         assertThat(plan(ComicMode.Page, noLayout).draft.pages.single().layout).isEqualTo(Layout.Free)
         val call = ToolCall("1", ComicTools.GENERATE, """{"title":"站台","style":"","pages":[$noLayout,$free]}""")
+        val separate = call.copy(arguments = call.arguments.dropLast(1) + ""","new_book":true}""")
+        assertThat(ComicTools.plan(separate, ComicMode.Page).newBook).isTrue()
+        val conflict = separate.copy(arguments = separate.arguments.dropLast(1) + ""","book_id":"old"}""")
+        assertThat(runCatching { ComicTools.plan(conflict, ComicMode.Page) }.exceptionOrNull()).isInstanceOf(ChatFailure::class.java)
         val override = ComicTools.plan(call, ComicMode.Page, Layout.Pair)
         assertThat(override.draft.pages.map { it.layout }).containsExactly(Layout.Pair, Layout.Free).inOrder()
         assertThat(override.count).isEqualTo(2)
@@ -97,7 +101,7 @@ class ComicPlanTest {
     }
 
     @Test fun malformedOrOverBudgetPlansFailBeforeGeneration() {
-        for (page in listOf(row.replace("grid", "pair"), row.replace("first", "Text: extra"), List(4) { row }.joinToString(","))) {
+        for (page in listOf(row.replace("grid", "pair"), row.replace("first", "Text: extra"), List(101) { row }.joinToString(","))) {
             assertThat(runCatching { plan(ComicMode.Panels, page) }.exceptionOrNull()).isInstanceOf(ChatFailure::class.java)
         }
         val tools = buildJsonArray { add(ComicTools.generate(ComicMode.Page)); add(ComicTools.read); add(ComicTools.letter) }

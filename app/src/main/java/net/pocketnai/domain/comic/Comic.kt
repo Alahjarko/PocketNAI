@@ -11,6 +11,15 @@ internal data class ComicBook(
     val pages: List<ComicPage> = listOf(ComicPage(layout = Layout.Free)),
     val lastPage: String = "",
 ) {
+    fun canAppend(source: ComicBook) = id != source.id && source.pages.isNotEmpty() &&
+        pages.none { it.sourceBookId == source.id } && source.pages.none { it.sourceBookId == id }
+
+    fun appendCopy(source: ComicBook): ComicBook {
+        require(canAppend(source))
+        val added = source.pages.map { it.copy(id = UUID.randomUUID().toString(), sourceBookId = source.id) }
+        return copy(pages = pages + added, lastPage = added.first().id)
+    }
+
     fun edit(page: ComicPage) = copy(pages = pages.map { if (it.id == page.id) page else it })
     fun move(page: ComicPage, offset: Int): ComicBook {
         val index = pages.indexOfFirst { it.id == page.id }
@@ -74,6 +83,7 @@ internal data class ComicPage(
     val fullArt: String? = null,
     val bakedLetters: Boolean = false,
     val composition: String = "",
+    val sourceBookId: String? = null,
 ) {
     val frames: List<Panel> get() = if (fullArt != null) Layout.Single.panels else layout.panels
     val paths: List<String> get() = fullArt?.let { listOf(it) } ?: pictures.take(frames.size)

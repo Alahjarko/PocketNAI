@@ -10,6 +10,8 @@ enum class ComicMode(val title: String, val instruction: String) {
 }
 
 internal object ComicTools {
+    const val MAX_PAGES = 100
+    const val RESUME = "resume_comic"
     const val GENERATE = "generate_comic"
     const val READ = "read_comic_page"
     const val LETTER = "letter_comic_page"
@@ -40,8 +42,10 @@ internal object ComicTools {
         val choices = if (native) Layout.nativeChoices else Layout.entries.filterNot { it == Layout.Free }
         val required = if (native) arrayOf("scenes", "negative_prompt") else arrayOf("layout", "scenes", "negative_prompt")
         return ImageChatTools.function(GENERATE,
-            "按用户偏好「${mode.title}」创作可编辑的 NovelAI 漫画并保存。${mode.instruction}。会消耗额度，一次传全计划，最多 12 张。完成后逐页 read_comic_page 再嵌字。",
+            "按用户偏好「${mode.title}」创作可编辑的 NovelAI 漫画并保存。${mode.instruction}。会消耗额度，一次传全计划，最多 $MAX_PAGES 页。应用整单确认后自动分批，默认接在当前漫画末尾，仅传新增页。完成后每批最多四页审图排字。",
             buildJsonObject {
+                put("book_id", field("string", "续篇才传。本对话已有漫画，追加至末尾"))
+                put("new_book", field("boolean", "用户明确要求另开独立作品时才设为 true，与 book_id 互斥"))
                 put("title", field("string"))
                 put("style", field("string", "共用画风、人物和连续性描述"))
                 put("pages", array(record(*required) {
@@ -53,6 +57,28 @@ internal object ComicTools {
                     generationFields.forEach { (key, value) -> put(key, value) }
                 }, "按页顺序，每页共用一组生图参数，宽高为单次出图尺寸"))
             }, listOf("title", "style", "pages"))
+    }
+
+    val resume = ImageChatTools.function(RESUME, "仅用户要求续画暂停的计划时调用，沿用断点，重新确认剩余费用。不要重新提交原计划。",
+        buildJsonObject { put("book_id", pageArgs.getValue("book_id")) }, listOf("book_id"))
+
+    fun resumeId(call: ToolCall) = parse {
+        val args = Json.parseToJsonElement(call.arguments).jsonObject
+        require(args.keys == setOf("book_id"))
+        args.text("book_id", 80)
+    }
+
+    fun resumeCall(id: String, callId: String) = buildJsonObject {
+        put("role", "assistant")
+        put("tool_calls", buildJsonArray {
+            add(buildJsonObject {
+                put("id", callId); put("type", "function")
+                put("function", buildJsonObject {
+                    put("name", RESUME)
+                    put("arguments", buildJsonObject { put("book_id", id) }.toString())
+                })
+            })
+        })
     }
 
     val read = ImageChatTools.function(READ, "读取漫画页、图层和版本。用户选择审图后下一轮会收到合成图。一次最多四页。",
@@ -84,11 +110,14 @@ internal object ComicTools {
 
     fun plan(call: ToolCall, mode: ComicMode, preferred: Layout = Layout.Free): ComicPlan = parse {
         val args = Json.parseToJsonElement(call.arguments).jsonObject
-        require(args.keys == setOf("title", "style", "pages"))
+        require(args.keys - setOf("book_id", "new_book") == setOf("title", "style", "pages"))
+        val newBook = args["new_book"]?.jsonPrimitive?.let { require(!it.isString); it.boolean } ?: false
+        require(!newBook || "book_id" !in args)
+        val appendTo = if ("book_id" in args) args.text("book_id", 80) else null
         val title = args.text("title", 80)
         val style = args.text("style", 4000, true)
         val images = mutableListOf<JsonObject>()
-        val pages = args.getValue("pages").jsonArray.also { require(it.size in 1..12) }.map { row ->
+        val pages = args.getValue("pages").jsonArray.also { if (it.size !in 1..MAX_PAGES) throw ChatFailure("一次请规划 1–$MAX_PAGES 页") }.map { row ->
             val p = row.jsonObject
             require(p.keys.all { it in generationFields || it in setOf("layout", "composition", "scenes", "right_to_left") })
             val layout = if ("layout" !in p && mode == ComicMode.Page) preferred
@@ -118,9 +147,8 @@ internal object ComicTools {
             }
             page
         }
-        if (images.size > ImageChatTools.MAX_IMAGES) throw ChatFailure("${mode.title}共需 ${images.size} 张，超出本轮上限")
         val batch = call.copy(name = "generate_images", arguments = buildJsonObject { put("images", JsonArray(images)) }.toString())
-        ComicPlan(ComicBook(title, style = style, pages = pages), mode, batch, images.size)
+        ComicPlan(ComicBook(title, style = style, pages = pages), mode, batch, images.size, appendTo, newBook)
     }
 
     private fun JsonObject.text(key: String, max: Int, blank: Boolean = false) =
@@ -131,7 +159,14 @@ internal object ComicTools {
     catch (_: RuntimeException) { throw ChatFailure("漫画参数无效，请检查版式、分镜、文字或坐标") }
 }
 
-internal data class ComicPlan(val draft: ComicBook, val mode: ComicMode, val batch: ToolCall, val count: Int) {
+internal data class ComicPlan(val draft: ComicBook, val mode: ComicMode, val batch: ToolCall, val count: Int, val appendTo: String? = null, val newBook: Boolean = false) {
+    val queued get() = appendTo != null || count > ImageChatTools.MAX_IMAGES
+
+    fun parseItems(base: net.pocketnai.domain.model.GenerationParams, refs: Map<String, String>) =
+        Json.parseToJsonElement(batch.arguments).jsonObject.getValue("images").jsonArray.mapIndexed { i, row ->
+            ImageChatTools.parseWithReferences(ToolCall("${batch.id}-$i", "generate_image", row.toString()), base, refs)
+        }
+
     fun assemble(images: List<ChatImage>): ComicBook {
         require(images.size == count)
         var i = 0

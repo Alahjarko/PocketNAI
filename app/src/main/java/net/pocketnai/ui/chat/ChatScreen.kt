@@ -597,7 +597,15 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                 }
                             }
                         } }
-                        if (state.busy && state.pending == null && state.pendingLab == null && state.pendingComic == null) item(key = "activity", contentType = "activity") { ChatReplyIndicator(state.phase) }
+                        if (state.busy && state.pending == null && state.pendingLab == null && state.pendingComic == null) item(key = "activity", contentType = "activity") {
+                            if (state.generating && entries.lastOrNull()?.comicQueue != null) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.weight(1f)) { ChatReplyIndicator(state.phase) }
+                                    TextButton(onClick = viewModel::stop, enabled = !state.stoppingImages,
+                                        modifier = Modifier.testTag("comic-pause")) { Text("暂停") }
+                                }
+                            } else ChatReplyIndicator(state.phase)
+                        }
                         if (state.stoppingImages) item(key = "stopping") { Text("将在当前图片完成后停止，剩余图片不会发送", style = MaterialTheme.typography.bodySmall) }
                         state.error?.let { error -> item(key = "error-banner") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1010,6 +1018,14 @@ private fun ChatTimelineEntry(
                 onRetry = onRetry,
                 onBranch = onBranch,
             )
+            shown.comicQueue?.let { queue ->
+                if (!busy && queue.work.chatId == viewModel.state.value.current?.id) {
+                    Button({ viewModel.resumeComic(queue.work.bookId) },
+                        Modifier.fillMaxWidth().testTag("comic-resume")) {
+                        Text(if (queue.done == queue.total) "保存漫画" else "继续绘制 · ${queue.done}/${queue.total} 张")
+                    }
+                }
+            }
             if (openComic != null) FilledTonalButton(openComic, Modifier.fillMaxWidth().testTag("open-comic")) {
                 Text("打开漫画草稿")
             }
@@ -1100,7 +1116,11 @@ fun ChatMessageBubble(
                     }
                     else Text("图片附件已丢失", style = MaterialTheme.typography.bodySmall)
                 }
-                entry.images.forEach { image ->
+                val compact = entry.images.size > ImageChatTools.MAX_IMAGES ||
+                    (entry.comicQueue != null && entry.images.size > 3)
+                val shownImages = if (compact) entry.images.takeLast(1) else entry.images
+                if (compact) Text("已保存 ${entry.images.size} 张", style = MaterialTheme.typography.labelMedium)
+                shownImages.forEach { image ->
                     val file = resolveImage(image.relativePath)
                     if (file.isFile) net.pocketnai.ui.safety.SfwAsyncImage(file, "对话生成的图片", contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxWidth(0.78f).aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1))

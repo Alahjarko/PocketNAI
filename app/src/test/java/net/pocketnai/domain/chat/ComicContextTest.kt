@@ -101,4 +101,20 @@ class ComicContextTest {
             assertThat(ComicContext.project(history, history.size)).isEqualTo(history)
         }
     }
+
+    @Test fun longReviewKeepsLatestBatchAndAllDialogueWithoutUnboundedToolHistory() {
+        val entries = buildList {
+            add(ChatEntry("u", wireMessage("user", "排字")))
+            for (n in 1..100 step 4) {
+                addAll(batch(ComicTools.READ, n..n + 3))
+                addAll(batch(ComicTools.LETTER, n..n + 3))
+            }
+        }
+        val result = ComicContext.project(entries)
+        assertThat(result.takeLast(5)).isEqualTo(entries.takeLast(5))
+        assertThat(result.filter { it.role == "tool" }).hasSize(4)
+        val text = result.joinToString { it.content }
+        for (n in 1..100) assertThat(text).contains("灯又亮了。$n-2")
+        assertThat(result.flatMap { it.calls }.map { it.id }).isEqualTo(result.mapNotNull { it.wire.string("tool_call_id") })
+    }
 }

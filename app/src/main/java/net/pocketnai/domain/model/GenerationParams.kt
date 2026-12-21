@@ -6,6 +6,7 @@ enum class SeedMode { RANDOM, FIXED }
 enum class ImageOrientation { PORTRAIT, LANDSCAPE, SQUARE }
 
 /** 一个可选的输出尺寸。宽高都必须是 [ModelProfile.sizeConstraints] 允许的步长倍数。 */
+@kotlinx.serialization.Serializable
 data class ImageSizePreset(val width: Int, val height: Int) {
 
     val label: String get() = "$width × $height"
@@ -48,6 +49,7 @@ data class ImageSizeOption(
  *
  * 该类型是请求构造的唯一输入，因此可以在纯 JVM 单元测试里直接断言产出的请求体。
  */
+@kotlinx.serialization.Serializable
 data class GenerationParams(
     val model: ImageModel,
     val prompt: String,

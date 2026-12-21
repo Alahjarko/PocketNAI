@@ -180,4 +180,50 @@ class ComicEditorTest {
         exportComic(listOf(page, page), true, { File(folder, it) }, bytes)
         assertThat(bytes.toByteArray().take(4).toByteArray().decodeToString()).isEqualTo("%PDF")
     }
+
+    @Test fun mergeExistingVolumesFromMenuKeepsSourceLayersAndReopensAtPageThirteen() {
+        compose.waitUntil(5000) { store.books.value != null }
+        val first = ComicBook("上册", pages = List(12) { ComicPage(fullArt = "first-$it.png") })
+        val second = ComicBook("下册", pages = List(12) {
+            ComicPage(layout = Layout.Pair, pictures = listOf("a$it.png", "b$it.png", "", ""),
+                fullArt = if (it % 2 == 0) "second-$it.png" else null,
+                cast = listOf("hero"), letters = listOf(Letter("旁白 $it")), rightToLeft = true, bakedLetters = it == 2)
+        })
+        store.save(first)
+        store.save(second)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides app) {
+                MaterialTheme { ComicScreen(app.generateViewModel, false, store, initialBook = first.id) {} }
+            }
+        }
+        fun select() {
+            compose.onNodeWithContentDescription("作品菜单").performClick()
+            compose.onNodeWithText("合并漫画").performClick()
+            compose.onNodeWithText("追加").assertIsNotEnabled()
+            compose.onNodeWithText("下册").performClick()
+            compose.onNodeWithText("第 13–24 页", substring = true).assertExists()
+        }
+        select()
+        compose.onNodeWithText("取消").performClick()
+        assertThat(store.books.value!!).containsExactly(first, second)
+        select()
+        compose.onNodeWithText("追加 12 页").performClick()
+        compose.onNodeWithText("第 13 / 24 页").assertIsDisplayed()
+        val merged = store.books.value!!.first()
+        assertThat(merged.id).isEqualTo(first.id)
+        assertThat(merged.pages.take(12)).isEqualTo(first.pages)
+        assertThat(merged.pages).hasSize(24)
+        merged.pages.drop(12).zip(second.pages).forEach { (copy, original) ->
+            assertThat(copy.id).isNotEqualTo(original.id)
+            assertThat(copy).isEqualTo(original.copy(id = copy.id, sourceBookId = second.id))
+        }
+        assertThat(store.mergeBooks(first, second)).isFalse()
+        assertThat(store.mergeBooks(merged, second)).isFalse()
+        assertThat(store.mergeBooks(second, merged)).isFalse()
+        compose.waitUntil(5000) {
+            File(folder, "comic-books.json").let { it.exists() && it.readText().contains(merged.lastPage) }
+        }
+        val restored = runBlocking { withTimeout(5000) { ComicStore(folder, scope).books.filterNotNull().first() } }
+        assertThat(restored).containsExactly(merged, second)
+    }
 }

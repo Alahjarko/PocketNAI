@@ -77,6 +77,7 @@ data class ChatEntry(
     val siblings: List<ChatTurnBranch> = emptyList(),
     val siblingIndex: Int = 0,
     val comicBookId: String? = null,
+    val comicQueue: ComicCheckpoint? = null,
 ) {
     val role: String get() = wire.string("role").orEmpty()
     val content: String get() = wire.string("content").orEmpty()
@@ -114,6 +115,7 @@ data class ChatReferenceCandidate(
     val source: String,
 )
 
+@Serializable
 data class ChatReferenceSpec(
     val refId: String,
     val relativePath: String,

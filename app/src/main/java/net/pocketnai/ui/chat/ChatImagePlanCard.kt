@@ -40,12 +40,24 @@ internal fun ChatImagePlanCard(
                 InfoButton("确认后按顺序生成。可停止后续图片；当前图片会完成保存。失败不重试，费用以服务端为准。")
             }
             if (plan.completed > 0) Text("已完成 ${plan.completed} 张", style = MaterialTheme.typography.labelMedium)
+            var section by remember(plan) { mutableIntStateOf(0) }
+            val paginate = comicTitle != null && plan.items.size > 6
+            val start = section * 6
+            if (paginate) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ section-- }, enabled = section > 0) { Text("上一组") }
+                    Text("第 ${plan.completed + start + 1}–${plan.completed + minOf(start + 6, plan.items.size)} 张")
+                    TextButton({ section++ }, enabled = start + 6 < plan.items.size) { Text("下一组") }
+                }
+            }
             Column {
-                plan.items.forEachIndexed { index, item ->
+                val visible = if (paginate) plan.items.drop(start).take(6) else plan.items
+                visible.forEachIndexed { index, item ->
                     val p = item.params
                     val openAi = item.openAi
                     val refs = item.references
-                    val ordinal = plan.completed + index + 1
+                    val ordinal = plan.completed + start + index + 1
                     if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(Modifier.fillMaxWidth().testTag("chat-plan-image-$ordinal")
                         .clickable(role = Role.Button, onClickLabel = "查看第 $ordinal 张完整参数") { onRead("第 $ordinal 张参数", buildString {

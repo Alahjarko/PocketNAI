@@ -136,7 +136,47 @@ private fun BookName(initial: String, close: () -> Unit, save: (String) -> Unit)
         dismissButton = { TextButton(close) { Text("取消") } })
 }
 
-private enum class Tool { Script, Cast, Render, Rename, DeletePage, DeleteBook }
+@Composable
+private fun MergeComic(target: ComicBook, store: ComicStore, close: () -> Unit) {
+    val books by store.books.collectAsStateWithLifecycle()
+    val rendering by store.rendering.collectAsStateWithLifecycle()
+    val candidates = books.orEmpty().filter(target::canAppend)
+    var choice by rememberSaveable(target.id) { mutableStateOf<String?>(null) }
+    val source = candidates.find { it.id == choice }
+    AlertDialog(close, title = { Text("合并漫画") }, text = {
+        Column {
+            Text("追加到《${target.title}》末尾", maxLines = 2, overflow = TextOverflow.Ellipsis)
+            LazyColumn(Modifier.padding(vertical = 12.dp).heightIn(max = 300.dp)) {
+                items(candidates, key = { it.id }) { item ->
+                    val selected = item.id == choice
+                    Surface({ choice = item.id }, shape = MaterialTheme.shapes.medium,
+                        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                        enabled = item.pages.none { it.id == rendering }) {
+                        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ComicPaper(item.pages.first(), Modifier.width(42.dp).clip(MaterialTheme.shapes.small))
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${item.pages.size} 页", style = MaterialTheme.typography.bodySmall)
+                            }
+                            RadioButton(selected, onClick = null)
+                        }
+                    }
+                }
+            }
+            val range = source?.let { "第 ${target.pages.size + 1}–${target.pages.size + it.pages.size} 页 · " }.orEmpty()
+            Text(range + "保留来源作品", style = MaterialTheme.typography.bodySmall)
+        }
+    }, confirmButton = {
+        TextButton({
+            if (source != null && !store.mergeBooks(target, source)) store.error.value = "作品已变更，请重新选择"
+            close()
+        }, enabled = source != null && source.pages.none { it.id == rendering } && target.pages.none { it.id == rendering }) {
+            Text(if (source == null) "追加" else "追加 ${source.pages.size} 页")
+        }
+    }, dismissButton = { TextButton(close) { Text("取消") } })
+}
+
+private enum class Tool { Script, Cast, Render, Rename, Merge, DeletePage, DeleteBook }
 
 @Composable
 private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Boolean, store: ComicStore, back: () -> Unit) {
@@ -180,6 +220,8 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
                 DropdownMenu(options, { options = false }) {
                     fun choose(action: Tool) { options = false; tool = action }
                     DropdownMenuItem({ Text("重命名") }, { choose(Tool.Rename) })
+                    DropdownMenuItem({ Text("合并漫画") }, { choose(Tool.Merge) },
+                        enabled = book.pages.none { it.id == rendering } && store.books.value.orEmpty().any(book::canAppend))
                     DropdownMenuItem({ Text("复制本页") }, {
                         options = false
                         add(page.copy(id = java.util.UUID.randomUUID().toString()))
@@ -254,6 +296,7 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
         }
     }
     when (tool) {
+        Tool.Merge -> MergeComic(book, store, close)
         Tool.Script -> ScriptSheet(book, page, close, store::save)
         Tool.Cast -> CastSheet(page, close, ::change)
         Tool.Render -> RenderSheet(book, page, generate, connected, close)

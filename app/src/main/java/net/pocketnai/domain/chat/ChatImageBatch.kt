@@ -87,6 +87,7 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
         onImage: (ChatImage) -> Unit,
         checkpoint: suspend (List<ChatImage>) -> Unit,
         referencesPerItem: List<List<ReferenceImage>> = emptyList(),
+        beforeRequest: suspend () -> Unit = {},
     ): ChatBatchResult {
         if (params.isEmpty() || params.size > remaining) throw ChatFailure("本条消息剩余可生成 $remaining 张，请调整计划或发送新消息")
         val account = images.authorizationKey()
@@ -129,6 +130,7 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
                 onProgress(index + 1, params.size, plan[index].quote)
                 val approvedQuote = plan[index].quote
                 val current = images.generate(params[index], refs, account, beforeSend = {
+                    beforeRequest()
                     // The shared generation gate can wait behind another task after this loop's check.
                     if (!active()) throw ChatFailure("用户已停止后续图片，本张未发送")
                     if (images.authorizationKey() != account) throw ChatFailure("账号已改变，本张未发送")

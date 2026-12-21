@@ -75,7 +75,7 @@ class ComicAgentTest {
             assertThat(fixture.generated).isEqualTo(0)
             assertThat(vm.state.value.pinnedSkillIds).isEmpty()
             send("可以，开始吧")
-            val expected = listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE)
+            val expected = listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE, ComicTools.RESUME)
             assertThat(gemini[1]).containsAtLeastElementsIn(expected)
             assertThat(gemini).isEqualTo(compatible)
             assertThat(gemini).hasSize(3)
@@ -102,7 +102,7 @@ class ComicAgentTest {
             }
             compose.waitUntil(8000) { !vm.state.value.busy }
             assertThat(vm.state.value.error).isNull()
-            for (name in listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE))
+            for (name in listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE, ComicTools.RESUME))
                 assertThat(prompts.single()).doesNotContain(name)
             assertThat(fixture.generated).isEqualTo(0)
         } finally { fixture.close() }
@@ -399,5 +399,151 @@ class ComicAgentTest {
         file.delete()
         reject(agent, replace(12, read(agent, 12))) { true }
         assertThat(store.books.value!!.single()).isEqualTo(manual)
+    }
+
+    @Test fun pauseResumeThirteenPagesThenAppendToSameBook() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            compose.setContent { MaterialTheme { ImageMotionRoot { ChatScreen(vm, { file }, { _, _ -> }) } } }
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            val page = """{"layout":"single","scenes":["sunrise"],"negative_prompt":"blur"}"""
+            var step = 0
+            var id = ""
+            fixture.onReply = { messages, tools ->
+                check(ComicTools.RESUME in tools.toString())
+                fun generate(pages: String, extra: String = "") = buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray { add(buildJsonObject {
+                        put("id", "plan-$step"); put("type", "function")
+                        put("function", buildJsonObject {
+                            put("name", ComicTools.GENERATE)
+                            put("arguments", """{"title":"日出","style":"ink","pages":[$pages]$extra}""")
+                        })
+                    }) })
+                }
+                when (step++) {
+                    0 -> generate(List(13) { page }.joinToString())
+                    1 -> {
+                        val result = Json.parseToJsonElement(messages.last().string("content")!!).jsonObject
+                        check(result.string("pages") == "13" && result.string("book_id") == id)
+                        wireMessage("assistant", "已完成")
+                    }
+                    2 -> generate(page, ",\"book_id\":\"$id\"")
+                    else -> wireMessage("assistant", "已追加")
+                }
+            }
+            val gate = CompletableDeferred<Unit>()
+            fixture.gate = gate
+            compose.runOnUiThread { vm.send("生成十三页漫画") }
+            fun waitCard(count: Int) {
+                compose.waitUntil(15000) { vm.state.value.pending != null || !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+                assertThat(vm.state.value.pending?.plan?.items).hasSize(count)
+            }
+            waitCard(13)
+            assertThat(fixture.generated).isEqualTo(0)
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("chat-confirm-image"))
+            compose.onNodeWithTag("chat-confirm-image").performClick()
+            compose.waitUntil(10000) { fixture.generated == 1 }
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("comic-pause"))
+            compose.onNodeWithTag("comic-pause").performClick()
+            assertThat(vm.state.value.stoppingImages).isTrue()
+            check(gate.complete(Unit))
+            fun awaitDone(ms: Long) {
+                try { compose.waitUntil(ms) { !vm.state.value.busy } }
+                catch (e: ComposeTimeoutException) {
+                    val state = vm.state.value
+                    val progress = state.current?.entries?.mapNotNull { it.comicQueue }?.lastOrNull()
+                    error("step=$step phase=${state.phase} sent=${fixture.generated} saved=${progress?.done} attached=${progress?.attached} stopping=${state.stoppingImages}")
+                }
+            }
+            awaitDone(12000)
+            val saved = fixture.savedChat().entries.mapNotNull { it.comicQueue }.single()
+            assertThat(saved.done).isEqualTo(1)
+            assertThat(saved.attached).isEqualTo(1)
+            assertThat(saved.uncertain).isFalse()
+            id = saved.work.bookId
+            assertThat(store.books.value!!.single().id).isEqualTo(id)
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("comic-resume"))
+            compose.onNodeWithTag("comic-resume").performClick()
+            waitCard(12)
+            assertThat(vm.state.value.pending!!.plan.completed).isEqualTo(1)
+            compose.runOnUiThread { vm.confirmImage(vm.state.value.pending!!.callId, true) }
+            awaitDone(45000)
+            assertThat(vm.state.value.error).isNull()
+            assertThat(fixture.generated).isEqualTo(13)
+            val original = store.books.value!!.single()
+            assertThat(original.pages).hasSize(13)
+            assertThat(fixture.savedChat().entries.mapNotNull { it.comicQueue }).isEmpty()
+            compose.runOnUiThread { vm.send("继续追加一页") }
+            waitCard(1)
+            compose.runOnUiThread { vm.confirmImage(vm.state.value.pending!!.callId, true) }
+            compose.waitUntil(12000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            val book = store.books.value!!.single()
+            assertThat(book.id).isEqualTo(id)
+            assertThat(book.pages.take(13)).isEqualTo(original.pages)
+            assertThat(book.pages).hasSize(14)
+            val restored = runBlocking { withTimeout(5000) { ComicStore(folder, scope).books.filterNotNull().first() } }
+            assertThat(restored.single()).isEqualTo(book)
+            assertThat(fixture.generated).isEqualTo(14)
+        } finally { fixture.close() }
+    }
+
+    @Test fun twoSeparateTwelvePageTurnsDefaultToSameBook() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            var step = 0
+            var id = ""
+            fixture.onReply = { messages, _ ->
+                if (step++ % 2 == 0) {
+                    val title = if (step == 1) "灯塔" else "第二章"
+                    val pages = List(12) { """{"layout":"single","scenes":["scene $step $it"],"negative_prompt":"blur"}""" }
+                    buildJsonObject {
+                        put("role", "assistant")
+                        put("tool_calls", buildJsonArray { add(buildJsonObject {
+                            put("id", "plan-$step"); put("type", "function")
+                            put("function", buildJsonObject {
+                                put("name", ComicTools.GENERATE)
+                                put("arguments", """{"title":"$title","style":"ink","pages":$pages}""")
+                            })
+                        }) })
+                    }
+                } else {
+                    val result = Json.parseToJsonElement(messages.last().string("content")!!).jsonObject
+                    if (step == 2) {
+                        check(result.string("pages") == "12")
+                        id = checkNotNull(result.string("book_id"))
+                    } else {
+                        check(result.string("pages") == "24" && result.string("first_page") == "13")
+                        check(result.string("book_id") == id)
+                    }
+                    wireMessage("assistant", "已完成")
+                }
+            }
+            fun request(message: String, expected: String) {
+                compose.runOnUiThread { vm.send(message) }
+                compose.waitUntil(15000) { vm.state.value.pending != null || !vm.state.value.busy }
+                val card = checkNotNull(vm.state.value.pending)
+                assertThat(card.comicTitle).contains(expected)
+                assertThat(card.plan.items).hasSize(12)
+                compose.runOnUiThread { vm.confirmImage(card.callId, true) }
+                compose.waitUntil(45000) { !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+            }
+            request("创作十二页漫画", "灯塔")
+            val original = store.books.value!!.single()
+            request("接着画第13到24页", "追加至《灯塔》 · 第13–24页")
+            val book = store.books.value!!.single()
+            assertThat(book.id).isEqualTo(original.id)
+            assertThat(book.pages.take(12)).isEqualTo(original.pages)
+            assertThat(book.pages).hasSize(24)
+            assertThat(fixture.generated).isEqualTo(24)
+            assertThat(step).isEqualTo(4)
+            assertThat(runBlocking { withTimeout(5000) { ComicStore(folder, scope).books.filterNotNull().first() } }.single()).isEqualTo(book)
+        } finally { fixture.close() }
     }
 }

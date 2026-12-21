@@ -1,0 +1,115 @@
+package net.pocketnai.domain.comic
+
+import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import net.pocketnai.domain.chat.*
+import net.pocketnai.domain.model.*
+import org.junit.Test
+
+class ComicQueueTest {
+    private val base = GenerationParams.defaultsFor(ModelCatalog.profileOf(ImageModel.V5_FULL))
+    private val single = """{"layout":"single","scenes":["pier"],"negative_prompt":"blur"}"""
+    private val grid = """{"layout":"grid","scenes":["a","b","c","d"],"negative_prompt":"blur"}"""
+    private fun plan(pages: List<String>, mode: ComicMode = ComicMode.Page) = ComicTools.plan(
+        ToolCall("abc", ComicTools.GENERATE, """{"title":"灯塔","style":"ink","pages":[${pages.joinToString()}]}"""), mode)
+    private fun start(plan: ComicPlan) = ComicCheckpoint(ComicWork("chat", plan.draft, plan.mode,
+        emptyList(), plan.parseItems(base, emptyMap())))
+
+    private inner class Fake : ChatImageGenerator {
+        var sent = 0
+        var fail = -1
+        var cost = 2L
+        var account = "one"
+        override fun currentParams() = base
+        override fun authorizationKey() = account
+        override suspend fun quote(params: GenerationParams) = ChatImageQuote("预计 $cost", cost)
+        override suspend fun generate(params: GenerationParams, account: String?, beforeSend: suspend () -> Unit,
+            onImage: (ChatImage) -> Unit): List<ChatImage> {
+            beforeSend()
+            sent++
+            if (sent == fail) throw ChatFailure("timeout")
+            return listOf(ChatImage("$sent", "$sent.png", 832, 1216)).onEach(onImage)
+        }
+    }
+
+    @Test fun hundredPagesOneApprovalAndNoChangeToOrdinaryTools() = runBlocking {
+        val p = plan(List(100) { single })
+        assertThat(p.queued).isTrue()
+        assertThat(runCatching { ImageChatTools.parsePlan(p.batch, base) }.exceptionOrNull()).isInstanceOf(ChatFailure::class.java)
+        assertThat(runCatching { start(plan(List(99) { single } + single
+            .replace("\"negative_prompt\"", "\"width\":13,\"negative_prompt\""))) }.isFailure).isTrue()
+        var approvals = 0
+        var book: ComicBook? = null
+        val fake = Fake()
+        val outcome = ComicQueue(fake) {}.run(start(p), {
+            approvals++
+            assertThat(it.summary).contains("200 Anlas")
+            true
+        }, { true }, { _, _, _ -> }, {}, {}, { book = it.merge(book) })
+        assertThat(outcome.status).isEqualTo("succeeded")
+        assertThat(approvals).isEqualTo(1)
+        assertThat(fake.sent).isEqualTo(100)
+        assertThat(book!!.pages.map { it.fullArt }).isEqualTo((1..100).map { "$it.png" })
+    }
+
+    @Test fun pauseAtBoundaryPersistsPartialGridAndResumesWithoutRedrawing() = runBlocking {
+        val p = plan(listOf(single, grid, grid, grid, grid), ComicMode.Panels)
+        val fake = Fake()
+        var checkpoint = start(p)
+        var book: ComicBook? = null
+        val runner = ComicQueue(fake) {}
+        val first = runner.run(checkpoint, { true }, { fake.sent < 12 }, { _, _, _ -> }, {},
+            { checkpoint = it }, { book = it.merge(book) })
+        assertThat(first.status).isEqualTo("cancelled")
+        assertThat(checkpoint.done).isEqualTo(12)
+        assertThat(checkpoint.attached).isEqualTo(3)
+        assertThat(book!!.pages).hasSize(3)
+        val entry = ChatEntry("saved", wireMessage("assistant", ""), comicQueue = checkpoint)
+        val loaded = Json.decodeFromString<ChatEntry>(Json.encodeToString(entry)).comicQueue!!
+        val manual = book!!.pages.first().copy(letters = listOf(Letter("留着")))
+        book = book!!.edit(manual)
+        assertThat(runCatching { loaded.merge(null) }.isFailure).isTrue()
+        assertThat(runCatching { loaded.merge(book!!.move(manual, 1)) }.isFailure).isTrue()
+        val second = runner.run(loaded, {
+            assertThat(it.completed).isEqualTo(12)
+            assertThat(it.items).hasSize(5)
+            true
+        }, { true }, { _, _, _ -> }, {}, { checkpoint = it }, { book = it.merge(book) })
+        assertThat(second.status).isEqualTo("succeeded")
+        assertThat(fake.sent).isEqualTo(17)
+        assertThat(book!!.pages.first()).isEqualTo(manual)
+        assertThat(book!!.pages.flatMap { it.paths }).isEqualTo((1..17).map { "$it.png" })
+        assertThat(checkpoint.copy(attached = 4).merge(book)).isEqualTo(book)
+    }
+
+    @Test fun cancelAccountChangeAndUncertainSendNeverRetry() = runBlocking {
+        val initial = start(plan(List(13) { single }))
+        val fake = Fake()
+        var saved: ComicCheckpoint? = null
+        suspend fun attempt(confirm: (ChatImagePlan) -> Boolean) = ComicQueue(fake) {}.run(initial,
+            { confirm(it) }, { true }, { _, _, _ -> }, {}, { saved = it }, {})
+        attempt { false }
+        assertThat(saved).isNull()
+        attempt { fake.account = "other"; true }
+        assertThat(fake.sent).isEqualTo(0)
+        fake.fail = 2
+        assertThat(attempt { true }.status).isEqualTo("failed")
+        assertThat(fake.sent).isEqualTo(2)
+        assertThat(saved!!.done).isEqualTo(1)
+        assertThat(saved!!.uncertain).isTrue()
+    }
+
+    @Test fun changedPriceRequotesAllRemainingBatches() = runBlocking {
+        val initial = start(plan(List(28) { single }))
+        val fake = Fake()
+        val cards = mutableListOf<ChatImagePlan>()
+        val result = ComicQueue(fake) {}.run(initial, { cards += it; !it.changed }, { true }, { _, _, _ -> },
+            { if (fake.sent == 12) fake.cost = 5 }, {}, {})
+        assertThat(result.status).isEqualTo("cancelled")
+        assertThat(fake.sent).isEqualTo(12)
+        assertThat(cards.last().completed).isEqualTo(12)
+        assertThat(cards.last().summary).contains("80 Anlas")
+    }
+}

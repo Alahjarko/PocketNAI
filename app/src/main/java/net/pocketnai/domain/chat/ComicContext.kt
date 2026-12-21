@@ -55,8 +55,8 @@ internal object ComicContext {
             if (results.size == calls.size) batches[i] = results
         }
         if (batches.isEmpty()) return entries
-        // Retain full geometry for the latest four pages (one proof batch). Keep all active
-        // assistant calls, reasoning and provider signatures byte-for-byte, even after a correction.
+        // Retain full geometry for the latest four pages. On long reviews, retire only
+        // complete batches before the working window, never individual parallel calls.
         val latest = mutableMapOf<Pair<String, Int>, Int>()
         val full = mutableSetOf<Int>()
         for ((i, batch) in batches.entries.reversed()) {
@@ -65,6 +65,8 @@ internal object ComicContext {
                 if (latest.putIfAbsent(batch[j].key, index) == null && i >= activeStart && full.size < 4) full += index
             }
         }
+        val longReview = latest.values.count { it >= activeStart } > ImageChatTools.MAX_IMAGES
+        val keepFrom = if (longReview) full.minOrNull() ?: activeStart else activeStart
         return buildList {
             var i = 0
             while (i < entries.size) {
@@ -75,7 +77,7 @@ internal object ComicContext {
                     i++
                     continue
                 }
-                val active = i >= activeStart
+                val active = i + batch.size >= keepFrom
                 if (active) add(entry)
                 val history = mutableListOf<JsonObject>()
                 for ((j, page) in batch.withIndex()) {
