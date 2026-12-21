@@ -1,5 +1,6 @@
 package net.pocketnai.ui.generate
 
+import net.pocketnai.domain.model.moveReference
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -1325,6 +1326,15 @@ class GenerateViewModel(
         }
     }
 
+    fun moveReference(id: String, target: String) {
+        _state.update { state ->
+            state.copy(
+                directorReferences = state.directorReferences.moveReference(id, target),
+                vibeReferences = state.vibeReferences.moveReference(id, target),
+            )
+        }
+    }
+
     fun onVibeReferenceRemoved(id: String) {
         _state.update { current ->
             current.copy(
@@ -1698,6 +1708,28 @@ class GenerateViewModel(
         return generateIsolated(params, {}, "画师抽卡", onStarted, fromArtistLab = true,
             expectedAccountFingerprint = accountFingerprint, templatesResolved = templatesResolved).single()
     }
+
+    internal fun comicRequest(
+        params: GenerationParams, cast: List<SavedCharacter>,
+    ): GenerationRequest {
+        var draft = UiState(params = params)
+        require(cast.size <= CharacterPrompt.limitFor(params.model)) { "角色超过模型上限" }
+        for (role in cast) {
+            val character = role.instantiate()
+            draft = draft.copy(params = draft.params.copy(characters = draft.params.characters + character))
+            val photo = role.photo?.takeIf { it.precise } ?: continue
+            draft.preciseIssue(photo.image.sha256)?.let { throw IllegalArgumentException(it) }
+            val ref = directorReference(draft, photo.image, DirectorReferenceKind.CHARACTER)
+                .copy(ownerCharacterId = character.id, sensitiveSource = photo.sensitive)
+            draft = draft.copy(directorReferences = draft.directorReferences + ref)
+        }
+        require(draft.blockingViolations.isEmpty()) { "请检查画布和模型设置" }
+        return GenerationRequest(draft.params, draft.mode, draft.activeReferences)
+    }
+
+    internal suspend fun generateForComic(request: GenerationRequest, account: String): String =
+        generateIsolated(request.params, {}, "漫画生成", expectedAccountFingerprint = account,
+            templatesResolved = true, references = request.references).single().relativePath
 
     suspend fun generateForChat(
         params: GenerationParams,

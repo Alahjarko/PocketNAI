@@ -67,9 +67,10 @@ class GenerationPagesTest {
         prefs.forEach { base.deleteSharedPreferences(it) }
     }
 
+    private lateinit var images: OpenAiImageViewModel
+
     private fun open(openAi: Boolean = false, showMaterials: Boolean = false) {
         val container = (base.applicationContext as PocketNaiApplication).container
-        lateinit var images: OpenAiImageViewModel
         compose.runOnUiThread {
             nai = GenerateViewModel(
                 container.generationRepository, GenerationDraftStore(), GenerationPreviewStore(),
@@ -140,6 +141,59 @@ class GenerationPagesTest {
     private fun back() {
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
+    }
+
+    @Test fun preciseDragPreservesCharacterBindings() {
+        open()
+        val refs = compose.runOnIdle {
+            nai.onModelSelected(ImageModel.V5_FULL)
+            repeat(2) { i ->
+                val role = SavedCharacter("灯塔$i", "keeper $i", photo = CharacterPhoto(
+                    PreparedReference("references/$i.png", 600, 900, 100L, "test-$i")))
+                assertThat(nai.addSavedCharacter(role)).isNull()
+            }
+            nai.state.value.directorReferences
+        }
+        visit("References")
+        val thumb = compose.onNodeWithTag("reference-drag-${refs[0].id}")
+        thumb.performScrollTo().assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        try {
+            thumb.performTouchInput { down(center); advanceEventTime(750); moveBy(androidx.compose.ui.geometry.Offset(0f, 1f)) }
+            compose.mainClock.advanceTimeBy(750)
+            thumb.performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(0f, height * 4.5f)) }
+            compose.mainClock.advanceTimeBy(500)
+            thumb.performTouchInput { up() }
+        } finally { compose.mainClock.autoAdvance = true }
+        compose.runOnIdle {
+            assertThat(nai.state.value.activeReferences.map { it.ownerCharacterId })
+                .isEqualTo(refs.reversed().map { it.ownerCharacterId })
+        }
+        compose.onNodeWithTag("generation-References").assertIsDisplayed()
+    }
+
+    @Test fun openAiDragReordersActualDraftAndDoesNotDismissSheet() {
+        open(openAi = true)
+        val refs = (0..4).map { i ->
+            net.pocketnai.domain.model.ReferenceImage("drag$i", ReferenceRole.IMG2IMG, i, "fixture$i.png",
+                60, 60, 12, "image$i", 1)
+        }
+        compose.runOnIdle { images.restore(images.state.value.draft.params, refs) }
+        visit("References")
+        val thumb = compose.onNodeWithTag("reference-drag-drag0")
+        compose.mainClock.autoAdvance = false
+        try {
+            thumb.performTouchInput { down(center); advanceEventTime(750); moveBy(androidx.compose.ui.geometry.Offset(1f, 0f)) }
+            compose.mainClock.advanceTimeBy(750)
+            thumb.performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(width.toFloat(), 0f)) }
+            compose.mainClock.advanceTimeBy(200)
+            thumb.performTouchInput { up() }
+        } finally { compose.mainClock.autoAdvance = true }
+        compose.runOnIdle {
+            assertThat(images.state.value.draft.references.map { it.id })
+                .containsExactly("drag1", "drag0", "drag2", "drag3", "drag4").inOrder()
+        }
+        compose.onNodeWithTag("generation-References").assertIsDisplayed()
     }
 
     @Test fun novelAiReturnsToPromptBeforeCollapsingAndHandlesReferenceOnce() {

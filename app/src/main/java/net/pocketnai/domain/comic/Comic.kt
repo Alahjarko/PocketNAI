@@ -1,0 +1,119 @@
+package net.pocketnai.domain.comic
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+@Serializable
+internal data class ComicBook(
+    val title: String,
+    val id: String = UUID.randomUUID().toString(),
+    val style: String = "",
+    val pages: List<ComicPage> = listOf(ComicPage()),
+    val lastPage: String = "",
+) {
+    fun edit(page: ComicPage) = copy(pages = pages.map { if (it.id == page.id) page else it })
+    fun move(page: ComicPage, offset: Int): ComicBook {
+        val index = pages.indexOfFirst { it.id == page.id }
+        if (index < 0 || index + offset !in pages.indices) return this
+        return copy(pages = pages.toMutableList().apply { add(index + offset, removeAt(index)) })
+    }
+}
+
+internal data class Panel(val name: String, val left: Float, val top: Float, val width: Float, val height: Float)
+
+@Serializable
+internal enum class Layout(val title: String, val description: String, val panels: List<Panel>) {
+    Single("整页", "single full-page illustration", listOf(Panel("Full page", 0f, 0f, 1f, 1f))),
+    Pair("双格", "two stacked panels", listOf(Panel("Top", 0f, 0f, 1f, .49f), Panel("Bottom", 0f, .51f, 1f, .49f))),
+    Strip("三格", "three wide panels stacked vertically", listOf(
+        Panel("Top", 0f, 0f, 1f, .32f), Panel("Middle", 0f, .34f, 1f, .32f), Panel("Bottom", 0f, .68f, 1f, .32f))),
+    Grid("四格", "four panels, 2 by 2 grid", listOf(
+        Panel("Top left", 0f, 0f, .49f, .49f), Panel("Top right", .51f, 0f, .49f, .49f),
+        Panel("Bottom left", 0f, .51f, .49f, .49f), Panel("Bottom right", .51f, .51f, .49f, .49f))),
+}
+
+@Serializable
+internal enum class LetterKind(val title: String, val description: String) {
+    Speech("对白", "white speech bubble"), Thought("心声", "thought bubble"),
+    Caption("旁白", "rectangular narration box without a tail"), Sound("拟声", "bold sound effect outside any bubble"),
+}
+
+@Serializable
+internal data class Letter(
+    val text: String,
+    val kind: LetterKind = LetterKind.Speech,
+    val speaker: String = "",
+    val x: Float = .5f,
+    val y: Float = .2f,
+    val size: Float = .043f,
+    val id: String = UUID.randomUUID().toString(),
+)
+
+@Serializable
+internal data class ComicPage(
+    val id: String = UUID.randomUUID().toString(),
+    val layout: Layout = Layout.Single,
+    val rightToLeft: Boolean = false,
+    val scenes: List<String> = List(4) { "" },
+    val pictures: List<String> = List(4) { "" },
+    val cast: List<String> = emptyList(),
+    val letters: List<Letter> = emptyList(),
+    val fullArt: String? = null,
+    val bakedLetters: Boolean = false,
+) {
+    val frames: List<Panel> get() = if (fullArt != null) Layout.Single.panels else layout.panels
+    val paths: List<String> get() = fullArt?.let { listOf(it) } ?: pictures.take(frames.size)
+    val overlays: List<Letter> get() = if (bakedLetters && fullArt != null) emptyList() else letters
+    val hasScene: Boolean get() = scenes.take(layout.panels.size).any { it.isNotBlank() }
+    fun withLetter(value: Letter) = copy(letters = letters.map { if (it.id == value.id) value else it })
+    fun panelFor(l: Letter): Int = layout.panels.indices.minBy { i ->
+        val p = layout.panels[i]
+        val dx = p.left + p.width / 2 - l.x
+        val dy = p.top + p.height / 2 - l.y
+        dx * dx + dy * dy
+    }
+
+    fun orderedLetters(): List<Letter> = letters.sortedWith(compareBy<Letter> {
+        val i = panelFor(it)
+        if (layout == Layout.Grid && rightToLeft) i xor 1 else i
+    }.thenBy { it.y }.thenBy { if (rightToLeft) -it.x else it.x })
+
+    fun prompt(style: String, printText: Boolean): String {
+        val entries = if (printText) orderedLetters().filter { it.text.isNotBlank() } else emptyList()
+        val literal = entries.joinToString("\n\n") { it.text.trim().replace(Regex("\\n[ \\t]*\\n+"), "\n") }
+        val visual = buildString {
+            append("Manga page, ")
+            if (layout == Layout.Single) append("single full-page illustration, ")
+            else append("exactly ${layout.description}, narrow white gutters, ")
+            append(if (rightToLeft) "read right to left" else "read left to right")
+            append(", top to bottom. ")
+            if (entries.isEmpty()) append("Silent comic, no text, no speech bubbles. ")
+            else {
+                append("text, ")
+                if (literal.any { it in '一'..'鿿' } && literal.none { it in 'ぁ'..'ヿ' }) append("chinese text, ")
+                if (literal.any { it in 'ぁ'..'ヿ' }) append("japanese text, ")
+                if (literal.any { it in 'a'..'z' || it in 'A'..'Z' }) append("english text, ")
+                if (entries.any { it.kind == LetterKind.Speech }) append("speech bubble, ")
+            }
+            appendLine(style.trim().ifEmpty { "clean ink lines" })
+            val panels = if (rightToLeft && layout == Layout.Grid) listOf(1, 0, 3, 2) else layout.panels.indices.toList()
+            for (i in panels) {
+                val p = layout.panels[i]
+                append("${p.name}: ${scenes[i].trim()}")
+                for (l in entries.filter { panelFor(it) == i }) {
+                    val row = when ((l.y - p.top) / p.height) { in 0f..0.33f -> "upper"; in .67f..1f -> "lower"; else -> "middle" }
+                    val col = when ((l.x - p.left) / p.width) { in 0f..0.33f -> "left"; in .67f..1f -> "right"; else -> "center" }
+                    append(" One ${l.kind.description} at $row $col")
+                    if (l.speaker.isNotBlank() && l.kind in listOf(LetterKind.Speech, LetterKind.Thought))
+                        append(" pointing to ${l.speaker.trim()}")
+                    append(".")
+                }
+                appendLine()
+            }
+        }.trimEnd()
+        require(!Regex("(?i)\\btext:").containsMatchIn(visual) && '|' !in visual && '|' !in literal) {
+            "分镜与文字中含有提示词分隔符"
+        }
+        return if (entries.isEmpty()) visual else "$visual\nText: $literal"
+    }
+}

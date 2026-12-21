@@ -6,7 +6,7 @@
 
 ## generate_image
 
-生成单张 NovelAI 图片。prompt 与 negative_prompt 可用英文 tags。V5 整页漫画可用自然语言描述各格并引用原文对白，一页只生成一张图。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
+生成单张 NovelAI 图片。prompt 与 negative_prompt 可用英文 tags。V5 漫画先读 v5-comic-page，一页一张。描述气泡与旁白框的位置和归属，原文按阅读顺序集中在主 prompt 末尾的 Text: 块，段间空一行。绘伴已关闭 Quality Tags。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
 
 characters 上限从 get_generation_settings 的 max_characters 读取：V4.5 为 6，V5 为 32。每个角色有 prompt、negative_prompt，可选 x、y，位置范围 0–1。省略坐标时由 AI 自动安排；需要手动布局时设置 use_coords=true 并给出 x/y，V4.5 的坐标落到 5×5 网格，V5 使用自由坐标。不要生成、修改或删除蒙版，不要擅自使用用户的参考图。
 

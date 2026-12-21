@@ -60,6 +60,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Brush
@@ -205,6 +206,7 @@ internal fun GalleryPane(
     onUseAsReference: ((GalleryItem, ReferenceRole) -> Unit)? = null,
     supportsDirectorReference: Boolean = false,
     supportsVibeTransfer: Boolean = false,
+    onComics: ((String?) -> Unit)? = null,
     searchFocusRequester: FocusRequester? = null,
     onReuseItem: ((GalleryItem) -> Unit)? = null,
     galleryViewModel: GalleryViewModel? = null,
@@ -240,6 +242,7 @@ internal fun GalleryPane(
     var referenceTarget by remember { mutableStateOf<GalleryItem?>(null) }
     var pendingSave by remember { mutableStateOf<GalleryItem?>(null) }
     var pendingBatchSave by remember { mutableStateOf<List<GalleryItem>?>(null) }
+    var comicSelection by remember { mutableStateOf<List<String>?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var openingImage by remember { mutableStateOf(false) }
     val returning = imageMotion?.returning?.takeIf { it.source == Routes.HOME }
@@ -346,6 +349,7 @@ internal fun GalleryPane(
                 )
             } else {
                 GalleryFilterBar(
+                    onComics = onComics?.let { open -> { open(null) } },
                     filter = filter,
                     onQueryChange = viewModel::onQueryChange,
                     onModelsChange = viewModel::onModelsChange,
@@ -469,6 +473,14 @@ internal fun GalleryPane(
                 exit = slideOutVertically(tween(120)) { it } + fadeOut(tween(100)),
             ) {
                 GallerySelectionBottomBar(
+                    onComic = if (onComics == null) null else {
+                        {
+                            val paths = items.associate { it.imageId to it.relativePath }
+                            val selected = selectedImageIds.mapNotNull(paths::get)
+                            if (selected.size == selectedImageIds.size) comicSelection = selected
+                            else scope.launch { snackbarHostState.showSnackbar("图片列表尚未加载完成") }
+                        }
+                    },
                     selectedCount = selectedImageIds.size,
                     onSave = {
                         haptics.tick()
@@ -521,6 +533,14 @@ internal fun GalleryPane(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = if (isSelectionMode) 72.dp else 0.dp),
             )
+        }
+    }
+
+    comicSelection?.let { paths ->
+        net.pocketnai.ui.comic.ImportComic(paths, { comicSelection = null }) { id ->
+            comicSelection = null
+            viewModel.exitSelectionMode()
+            onComics?.invoke(id)
         }
     }
 
@@ -667,6 +687,7 @@ private fun GalleryFilterBar(
     onFavoritesOnlyChange: (Boolean) -> Unit,
     onClearAll: () -> Unit,
     onEnterSelectionMode: () -> Unit,
+    onComics: (() -> Unit)? = null,
     searchFocusRequester: FocusRequester? = null,
 ) {
     var queryField by remember { mutableStateOf(TextFieldValue(filter.query)) }
@@ -702,6 +723,11 @@ private fun GalleryFilterBar(
             modifier = Modifier.fillMaxWidth(),
             inputModifier = if (searchFocusRequester != null) Modifier.focusRequester(searchFocusRequester) else Modifier,
             trailing = {
+                if (onComics != null) {
+                    IconButton(onClick = onComics, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.MenuBook, "漫画", Modifier.size(22.dp))
+                    }
+                }
                 val filterInteraction = remember { MutableInteractionSource() }
                 val active = hiddenActiveCount > 0
                 val containerColor by animateColorAsState(
@@ -1026,6 +1052,7 @@ private fun GallerySelectionTopBar(
 
 @Composable
 private fun GallerySelectionBottomBar(
+    onComic: (() -> Unit)?,
     selectedCount: Int,
     onSave: () -> Unit,
     onFavorite: () -> Unit,
@@ -1073,6 +1100,10 @@ private fun GallerySelectionBottomBar(
                     imageVector = Icons.Default.Share,
                     contentDescription = stringResource(R.string.batch_action_share),
                 )
+            }
+
+            if (onComic != null) MotionIconButton(onClick = onComic, enabled = enabled) {
+                Icon(Icons.AutoMirrored.Outlined.MenuBook, "合成漫画")
             }
 
             // 删除

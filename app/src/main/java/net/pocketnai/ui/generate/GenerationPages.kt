@@ -1,5 +1,6 @@
 package net.pocketnai.ui.generate
 
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.SeekableTransitionState
@@ -148,6 +149,7 @@ internal fun GenerationPages(
             ) { current ->
                 saved.SaveableStateProvider(current.name) {
                     val scroll = rememberScrollState()
+                    val viewport = remember(scroll) { ReferenceViewport(scroll) }
                     Column(Modifier.fillMaxSize().testTag("generation-${current.name}")) {
                         if (current != GenerationPage.Prompt) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -161,11 +163,11 @@ internal fun GenerationPages(
                             }
                         }
                         Column(
-                            Modifier.fillMaxSize().collapseSheetOnTopPullDown(scroll)
+                            Modifier.fillMaxSize().onGloballyPositioned { viewport.bounds = it }.collapseSheetOnTopPullDown(scroll)
                                 .verticalScroll(scroll, enabled = expanded)
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(if (current == GenerationPage.Prompt) 6.dp else 12.dp),
-                        ) { content(current, open) }
+                        ) { CompositionLocalProvider(LocalReferenceViewport provides viewport) { content(current, open) } }
                     }
                 }
             }

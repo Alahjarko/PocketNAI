@@ -123,6 +123,7 @@ object Routes {
 
     /** 首页 = 画廊 + 生成悬浮层（两者已合并）。 */
     const val HOME = "home"
+    const val COMICS = "comics"
     const val SETTINGS = "settings"
     const val ANLAS_STATISTICS = "anlas-statistics"
     const val MATERIALS = "materials"
@@ -318,7 +319,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
         }) {
         val detailRoutes = remember { setOf(Routes.DETAIL, Routes.REFERENCE_DETAIL) }
         val secondaryRoutes = remember {
-            setOf(Routes.ANLAS_STATISTICS, Routes.CHAT_SETTINGS, Routes.LOCAL_MCP, Routes.INPAINT, Routes.CONNECT)
+            setOf(Routes.COMICS, Routes.ANLAS_STATISTICS, Routes.CHAT_SETTINGS, Routes.LOCAL_MCP, Routes.INPAINT, Routes.CONNECT)
         }
         NavHost(
             navController = navController,
@@ -395,6 +396,10 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                 ImageMotionRoute(this, Routes.HOME) {
                     PocketNaiPageFrame(navController, Routes.HOME, chatEnabled, artistLabEnabled) {
                         HomeScreen(
+                            onComics = { bookId ->
+                                navController.navigate(Routes.COMICS)
+                                if (bookId != null) navController.currentBackStackEntry?.savedStateHandle?.set("comicBook", bookId)
+                            },
                             generateViewModel = generateViewModel,
                             state = generateViewModel.state.collectAsStateWithLifecycle().value,
                             connected = connected,
@@ -426,6 +431,10 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                         )
                     }
                 }
+            }
+            composable(Routes.COMICS) { entry ->
+                net.pocketnai.ui.comic.ComicScreen(generateViewModel, connected,
+                    initialBook = entry.savedStateHandle["comicBook"]) { navController.popBackStack() }
             }
             composable(Routes.MATERIALS) {
                 ImageMotionRoute(this, Routes.MATERIALS) {

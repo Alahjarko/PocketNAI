@@ -220,3 +220,11 @@ data class ReferenceImage(
         )
     }
 }
+
+internal fun List<ReferenceImage>.moveReference(id: String, target: String): List<ReferenceImage> {
+    val from = indexOfFirst { it.id == id }
+    val to = indexOfFirst { it.id == target }
+    if (from < 0 || to < 0 || from == to || this[from].role != this[to].role) return this
+    return toMutableList().apply { add(to, removeAt(from)) }
+        .mapIndexed { index, image -> image.copy(ordinal = index) }
+}

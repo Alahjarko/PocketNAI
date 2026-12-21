@@ -76,8 +76,8 @@ object ChatSkillTool {
             id = "v5-comic-page",
             name = "V5 整页漫画",
             shortLabel = "整页漫画",
-            description = "用 NovelAI V5 在一张图里完成多格漫画，安排阅读顺序、角色站位与气泡对白。一页一张，多页按页规划。",
-            fallbackBody = "# V5 整页漫画\n一页四格只调用一次 generate_image。先写格数与阅读顺序，再逐格写位置、动作与对白。多页才用 generate_images 按页提交。只要提示词时不要出图。",
+            description = "用 NovelAI V5 在一张图里完成多格漫画，安排阅读顺序、角色站位、对白气泡、旁白框与拟声词排字。一页一张，多页按页规划。",
+            fallbackBody = "# V5 整页漫画\n一页四格只调用一次 generate_image。先写格数与阅读顺序，逐格写位置、动作、气泡归属与无尾旁白框。有字页加 text 和语言标签，主 prompt 末尾只写一次 Text:，按阅读顺序列原文，段间空一行，后面不加标签。无字页省略文字块。多页才用 generate_images 按页提交。只要提示词时不要出图。",
         ),
     )
 

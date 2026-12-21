@@ -256,6 +256,7 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
         return result
     }
 
+    internal val comicStore by lazy { net.pocketnai.data.comic.ComicStore(application.filesDir, processScope) }
     val artistLabStore by lazy { net.pocketnai.data.artistlab.ArtistLabStore(application, database) }
     val artistLabBackgroundExecution by lazy { net.pocketnai.data.artistlab.AndroidArtistLabBackgroundExecution(application) }
 

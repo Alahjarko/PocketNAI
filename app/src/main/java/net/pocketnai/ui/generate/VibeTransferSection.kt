@@ -81,10 +81,11 @@ fun VibeTransferPanel(
         if (!state.supportsVibeTransfer) {
             InactiveReferences(state.vibeReferences, viewModel::onVibeReferenceRemoved)
         } else {
-            AnimatedReferenceList(state.vibeReferences) { reference ->
+            AnimatedReferenceList(state.vibeReferences, viewModel::moveReference) { reference, drag ->
                 Column {
                 VibeEntry(
                     reference = reference,
+                    drag = drag,
                     range = state.profile.img2imgStrengthRange.let { it.min..it.max },
                     onStrengthChange = { viewModel.onVibeStrengthChanged(reference.id, it) },
                     onInformationChange = {
@@ -162,6 +163,7 @@ fun VibeTransferPanel(
 @Composable
 private fun VibeEntry(
     reference: ReferenceImage,
+    drag: Modifier,
     range: ClosedFloatingPointRange<Double>,
     onStrengthChange: (Double) -> Unit,
     onInformationChange: (Double) -> Unit,
@@ -179,7 +181,7 @@ private fun VibeEntry(
                 model = container.fileStore.resolve(reference.relativePath),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
+                modifier = drag
                     .size(width = 64.dp, height = 64.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surface),

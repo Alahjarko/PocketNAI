@@ -1,5 +1,12 @@
 package net.pocketnai.ui.openai
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
+import net.pocketnai.ui.generate.ReferenceOrderScope
+import net.pocketnai.ui.generate.ReferenceViewport
+import net.pocketnai.ui.generate.handle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +29,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import net.pocketnai.domain.image.ReferenceSource
 import net.pocketnai.domain.openai.OpenAiImageParams
 import net.pocketnai.domain.openai.OpenAiImagePricing
@@ -160,13 +166,21 @@ fun OpenAiImageSheet(
             }
             GenerationPage.References -> {
                 Text("已添加 ${state.draft.references.size} / 16 张", style = MaterialTheme.typography.titleSmall)
-                LazyRow(Modifier.animateContentSize(tween(220)), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(state.draft.references, key = { it.id }) { ref ->
-                        Column(Modifier.width(96.dp).animateItem(fadeInSpec = tween(180), fadeOutSpec = tween(100))) {
-                            AsyncImage(model = container.fileStore.resolve(ref.relativePath), contentDescription = "参考图",
-                                modifier = Modifier.size(96.dp))
-                            TextButton(onClick = { viewModel.removeReference(ref.id) }, enabled = true) { Text("移除") }
-                        }
+                val refs = state.draft.references
+                val scroll = rememberScrollState()
+                val viewport = remember(scroll) { ReferenceViewport(scroll) }
+                ReferenceOrderScope(refs, viewModel::moveReference, horizontal = true, viewport = viewport) { order ->
+                    Row(Modifier.fillMaxWidth().onGloballyPositioned { viewport.bounds = it }.horizontalScroll(scroll),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        refs.forEach { ref -> key(ref.id) {
+                            Column(Modifier.width(96.dp).zIndex(if (order.active == ref.id) 1f else 0f)) {
+                                net.pocketnai.ui.safety.SfwAsyncImage(
+                                    file = container.fileStore.resolve(ref.relativePath), contentDescription = "参考图",
+                                    sensitive = ref.sensitiveSource,
+                                    modifier = order.handle(ref.id, refs, viewModel::moveReference, horizontal = true).size(96.dp))
+                                TextButton(onClick = { viewModel.removeReference(ref.id) }) { Text("移除") }
+                            }
+                        } }
                     }
                 }
                 LazyRow(Modifier.animateContentSize(tween(220)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

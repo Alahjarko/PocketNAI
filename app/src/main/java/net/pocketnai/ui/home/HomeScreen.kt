@@ -136,6 +136,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     openAiViewModel: OpenAiImageViewModel? = null,
     onOpenAiSettings: () -> Unit = {},
+    onComics: ((String?) -> Unit)? = null,
     onOpenStatistics: (() -> Unit)? = null,
     onUseAsReference: ((net.pocketnai.domain.model.GalleryItem, net.pocketnai.domain.model.ReferenceRole) -> Unit)? = null,
 ) {
@@ -298,6 +299,7 @@ fun HomeScreen(
                                     )
                                 } else {
                                     GalleryPane(
+                                        onComics = onComics,
                                         onOpenImage = onOpenImage,
                                         onInpaintImage = onInpaintImage,
                                         onUseAsReference = onUseAsReference,
@@ -397,6 +399,7 @@ fun HomeScreen(
             },
         ) { contentPadding ->
             GalleryPane(
+                onComics = onComics,
                 onOpenImage = onOpenImage,
                 onInpaintImage = onInpaintImage,
                 onUseAsReference = onUseAsReference,

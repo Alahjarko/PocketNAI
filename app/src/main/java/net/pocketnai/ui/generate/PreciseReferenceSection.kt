@@ -105,10 +105,11 @@ fun PreciseReferencePanel(
                 }
             }
 
-            AnimatedReferenceList(state.directorReferences) { reference ->
+            AnimatedReferenceList(state.directorReferences, viewModel::moveReference) { reference, drag ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     DirectorEntry(
                         reference = reference,
+                        drag = drag,
                         profile = state.profile,
                         onKindChange = { viewModel.onDirectorKindChanged(reference.id, it) },
                         onStrengthChange = { viewModel.onDirectorStrengthChanged(reference.id, it) },
@@ -171,6 +172,7 @@ fun PreciseReferencePanel(
 @Composable
 private fun DirectorEntry(
     reference: ReferenceImage,
+    drag: Modifier,
     profile: ModelProfile,
     onKindChange: (DirectorReferenceKind) -> Unit,
     onStrengthChange: (Double) -> Unit,
@@ -225,7 +227,7 @@ private fun DirectorEntry(
                 sensitive = reference.sensitiveSource,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
+                modifier = drag
                     .size(width = 64.dp, height = 64.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surface),

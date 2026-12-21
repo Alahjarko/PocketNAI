@@ -1,5 +1,6 @@
 package net.pocketnai.ui.openai
 
+import net.pocketnai.domain.model.moveReference
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.FlowPreview
@@ -73,6 +74,9 @@ class OpenAiImageViewModel(
     }
     fun restore(params: OpenAiImageParams, references: List<ReferenceImage>) {
         _state.update { it.copy(draft = OpenAiImageDraft(params, references), revision = it.revision + 1, message = null) }
+    }
+    fun moveReference(id: String, target: String) {
+        _state.update { it.copy(draft = it.draft.copy(references = it.draft.references.moveReference(id, target))) }
     }
     fun removeReference(id: String) { _state.update { it.copy(draft = it.draft.copy(references = it.draft.references.filterNot { ref -> ref.id == id })) } }
     fun addReference(source: ReferenceSource) = addReferences(listOf(source))

@@ -122,7 +122,7 @@ fun Img2ImgPanel(
                 onPickHistory = { historyPickerOpen = true },
             )
         }
-        AnimatedReferenceList(listOfNotNull(source)) { displayedSource ->
+        AnimatedReferenceList(listOfNotNull(source)) { displayedSource, _ ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ReferenceSummary(
                     source = displayedSource,

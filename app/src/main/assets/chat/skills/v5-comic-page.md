@@ -1,25 +1,33 @@
 # V5 整页漫画
 
-## 先数页面
-一页四格是同一张画布上的四个格子。用户只要脚本或提示词时直接交稿，不调用生图。要出图时先用 get_generation_settings 核对模型、画幅和剩余张数。适用于 NovelAI V5，其他模型先说明区别，勿擅自换服务。
+只要脚本或提示词就直接交稿。要出图时先用 get_generation_settings 核对模型、画幅和剩余张数。以下写法用于 NovelAI V5，勿擅自换服务。一页多格只调用一次 generate_image。多页用 generate_images，每项写全当页 prompt、negative_prompt、角色和场景。只有要求分开出图才把一格拆成一张。沿用确认、额度和停止规则，失败不补抽。
 
-- 一页调用 generate_image 一次。把整页构图、各格画面与对白写进同一个 prompt，另填 negative_prompt。
-- 多页使用 generate_images，一页对应 images 中的一项。每页写全设定，不依赖模型记得上页。只有明确要分开出图时才把每格拆成一张。沿用现有确认、额度和停止规则，失败不自行补抽。
+## 先定版面，再定字
+1. 开头定画风、边框、行列和阅读方向。逐格按位置写景别、动作和结果。竖三格从上到下，日漫右读四格按右上、左上、右下、左下。跨页复述角色发型、衣着、道具和光源。串位时用 characters 分开角色，x、y 相对整页。只按用户要求用参考图。
+2. 先在心里按阅读顺序排一张表，每条对应一个容器、一个位置、一段原文。同格多句也要按先后区分位置。画面描述里交代谁在说、框在哪、留多少空白，不在这里引述台词。静默格不占文字序号。
+   - 对白用 speech bubble，白底圆框，写明尾尖朝向谁。心声用 thought bubble，小圆点朝向角色。
+   - 旁白、时间或地点用 rectangular narration box，放在格角，直边、无尾尖，不指向任何人。
+   - 拟声用 sound effect lettering，贴近动作源，框外粗字。招牌写清承载文字的物件。没有气泡的页不加 speech bubble。
+3. 有字页在正向加 text 和对应语言标签，如 chinese text、japanese text 或 english text。全部画面描述之后，在主 prompt 末尾写唯一的 Text:，紧跟第一段原文。每个后续容器前空一整行。工具 JSON 中用 \n\n，解码后应为两个真实换行。只写要印出的字，保留用户原文、标点和语言，不加外层引号、角色名、位置、序号、结束标记或后续标签。不要再在角色框写一份。竖排在画面描述中指定，句子保持完整。
+4. 有字时去掉正向 no text 和逆向 text、speech bubble 等冲突项。绘伴的 NovelAI 生图工具已关闭 Quality Tags，不要求用户再切换。无字页写 silent comic, no lettering, no speech bubbles，省略文字标签和整个文字块。
 
-## 写一页
-1. 开头定画风、格数、阅读方向、边框和行列。先用 2–4 格。竖向三格写三个横向长格上下堆叠。日漫右读明确写 top right → top left → bottom right → bottom left。
-2. 固定角色的发型、服装、标志物及场景。逐格按位置写景别、一个动作和可见的结果。让物品、视线和光源前后衔接。留一格给反应或停顿。不要把分格编号画进画面。
-3. 台词紧跟说话者，直接引用原文，每个气泡尽量短。只给实际要印出的字加引号。PocketNAI 会处理引号里的 V5 文字，已有显式 Text: 时不要再追加第二份。检查正向的 no text 和逆向的 text、speech bubble 是否与对白冲突。无字页去掉引号和对白，明确写 silent comic, no lettering, no speech bubbles。
-4. 先试完整页面描述。多人串位时，按出场格拆为独立 characters 项，写清所在格、人物外观与动作，必要时用 use_coords 和相对于整页的 x、y 中心坐标。格子没有专用 API 字段。仅在用户指定时使用参考图，角色参考优先选清晰单人图，整页作参考可能带入原分格。
-
-## 可直接试画的例子
+## 一页示例
 正向
-Color manga page, exactly three wide panels stacked vertically, read from top to bottom, narrow white gutters, crisp ink lines, soft teal shadows and warm amber light. Same adult lighthouse keeper throughout, short black bob, bright yellow raincoat. Night at a seaside lighthouse.
-Top panel, wide shot. The dark lighthouse stands in thick fog. The keeper is tiny at its base.
-Middle panel, close-up. A firefly lands on her open palm. She whispers in one small speech bubble, “帮帮忙？”
-Bottom panel, wide shot. A spiral of glowing fireflies surrounds the unlit lantern room. The keeper looks up in wonder. Silent panel.
-逆向
-watermark, signature, page number, blurry, extra limbs
+```text
+Color manga page, exactly three wide panels stacked vertically, read from top to bottom, narrow white gutters, crisp ink, text, chinese text, speech bubble. Same adult lighthouse keeper with a short black bob and yellow raincoat.
+Top panel: wide shot of an unlit lighthouse in fog. One rectangular narration box at upper left with no tail.
+Middle panel: a firefly lands on the keeper's glove. One white speech bubble at upper right with its tail pointing to the keeper.
+Bottom panel: the light flashes on. Bold sound effect lettering beside the switch, outside any bubble.
+Text: 停电的第三晚。
 
-## 修正
-先看格数和阅读顺序，再核对角色、道具和对白。缺格就缩短动作并明确每行几格；串台词就减少同格说话者；跨页变装就重申衣物和标志物。只改出错的部分，标明可能变化的地方。无法看到结果时不声称文字正确。
+帮帮忙？
+
+咔哒！
+```
+逆向
+```text
+watermark, signature, page number, blurry, extra limbs
+```
+
+## 交稿前核对
+按格逐一核对容器数与文字段数，旁白也算一段。V5 Curated 文字上限 374 字符，Full 为 750，含空格与换行。过长先提出拆页，勿擅改原句。台词串位时优先简化每格容器、明确尾尖和顺序。字形、间距和准确性无法保证，要求精确排版可用无字底图在漫画页本地加字。未看到结果不声称文字正确。
