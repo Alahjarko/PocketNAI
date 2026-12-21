@@ -96,7 +96,11 @@ class ChatViewModel(
         val skills: List<ChatSkill> = emptyList(),
         val pinnedSkillIds: Set<String> = emptySet(),
         val turnStartedAtMs: Long = 0L,
-    )
+    ) {
+        val approvalId get() = pendingComic?.id ?: pending?.callId ?: pendingLab?.id
+
+        fun showStop(text: String) = busy && (approvalId == null || text.isBlank())
+    }
     private val _state = MutableStateFlow(UiState(comicMode = settings.comicMode, skills = runCatching { files.listSkills() }.getOrDefault(emptyList())))
     val state = _state.asStateFlow()
     val config = settings.config
@@ -610,8 +614,28 @@ class ChatViewModel(
         }
     }
 
-    fun send(text: String) {
-        if ((text.isBlank() && _state.value.draftAttachments.isEmpty()) || _state.value.busy || _state.value.importingAttachment || _state.value.switchingConversation || !enabled.value) return
+    // Complete only the currently displayed gate. This unwinds the old tool loop without
+    // cancelling the ViewModel or racing a second writer for the conversation.
+    private class Feedback(val text: String) : CancellationException("用户提出修改意见")
+
+    fun send(text: String, approvalId: String? = _state.value.approvalId) {
+        val state = _state.value
+        if (state.importingAttachment || state.switchingConversation || !enabled.value) return
+        if (approvalId != null) {
+            if (state.approvalId != approvalId || !state.busy || text.isBlank() || stopImages) return
+            if (text.length > MAX_SINGLE_INPUT_CHARS) {
+                _state.update { it.copy(error = "单条输入过长，请缩短内容或分条发送") }
+                return
+            }
+            if (listOfNotNull(settings.apiKey(), settings.searchKey()).any { it.isNotBlank() && it in text }) {
+                _state.update { it.copy(error = "请勿在聊天消息中粘贴 API Key") }
+                return
+            }
+            val gate = if (state.pendingComic != null && state.pendingComic.change == null) review else confirmation
+            gate?.completeExceptionally(Feedback(text))
+            return
+        }
+        if (state.busy || (text.isBlank() && state.draftAttachments.isEmpty())) return
         val selected = _state.value.selectedComics.keys.toList()
         val attached = _state.value.draftAttachments.toList()
         launchChatTurn { chat, token, searchToken, secrets, systemPrompt, withinContext, contextWire ->
@@ -677,6 +701,7 @@ class ChatViewModel(
         _state.update { it.copy(busy = true, error = null, phase = "正在思考", turnStartedAtMs = System.currentTimeMillis()) }
         job = viewModelScope.launch {
             var chat = _state.value.current ?: fresh()
+            var feedback: String? = null
             suspend fun persist() {
                 chat = chat.copy(updatedAt = System.currentTimeMillis())
                 store.save(chat)
@@ -1218,9 +1243,19 @@ class ChatViewModel(
                 }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
-                    chat = chat.recoverInterruptedTools()
-                    preserveInterruptedReply("回复已停止")
-                    runCatching { persist() }
+                    if (e is Feedback) {
+                        chat = chat.declinePendingTools()
+                        try {
+                            persist()
+                            feedback = e.text
+                        } catch (_: Exception) {
+                            _state.update { it.copy(error = "未能保存操作状态，意见保留在输入框中") }
+                        }
+                    } else {
+                        chat = chat.recoverInterruptedTools()
+                        preserveInterruptedReply("回复已停止")
+                        runCatching { persist() }
+                    }
                 }
             } catch (e: ChatFailure) {
                 withContext(NonCancellable) {
@@ -1242,7 +1277,12 @@ class ChatViewModel(
             finally {
                 background.close()
                 confirmation = null
-                _state.update { it.copy(busy = false, generating = false, stoppingImages = false, pending = null, pendingLab = null, partial = null, streamId = null, phase = "") }
+                review = null
+                _state.update { it.copy(busy = false, generating = false, stoppingImages = false, pending = null, pendingLab = null, pendingComic = null, partial = null, streamId = null, phase = "") }
+            }
+            // A fresh turn has fresh tool permissions, preview buffers and call IDs.
+            if (isActive && !stopImages && _state.value.current?.id == chat.id) {
+                feedback?.let { send(it, approvalId = null) }
             }
         }
     }

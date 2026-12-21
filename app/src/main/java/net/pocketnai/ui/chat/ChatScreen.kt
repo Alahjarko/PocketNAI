@@ -267,14 +267,15 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
         input = nextVal
         viewModel.updateDraft(nextVal.text, nextVal.selection.start, nextVal.selection.end)
     }
+    val showStop = state.showStop(input.text)
     fun submit() {
         if (!hasKey || config.model.isBlank()) { modelsOpen = true; return }
-        if (state.busy || state.importingAttachment || (input.text.isBlank() && state.draftAttachments.isEmpty())) return
+        if (showStop || state.importingAttachment || (input.text.isBlank() && state.draftAttachments.isEmpty())) return
         editingEntryId = null
         revealedActionEntryId = null
         following = true
         anchorTurnRequested = true
-        viewModel.send(input.text)
+        viewModel.send(input.text, state.approvalId)
     }
     BoxWithConstraints(
         modifier = Modifier
@@ -635,7 +636,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                     ChatComposer(value = input, onValueChange = { input = it; viewModel.updateDraft(it.text, it.selection.start, it.selection.end) }, assistantName = config.assistantName,
                         editingEnabled = !state.switchingConversation && state.current != null,
                         enterToSend = enterToSend,
-                        busy = state.busy, generating = state.generating, importing = state.importingAttachment || state.switchingConversation || state.current == null,
+                        busy = showStop, generating = state.generating, importing = state.importingAttachment || state.switchingConversation || state.current == null,
                         hasAttachments = state.draftAttachments.isNotEmpty(), onSend = { submit() }, onStop = viewModel::stop,
                         attachments = {
                         val activePinnedSkills = remember(state.skills, state.pinnedSkillIds) {

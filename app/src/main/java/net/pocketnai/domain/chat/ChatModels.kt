@@ -165,6 +165,18 @@ fun wireMessage(role: String, content: String, toolCallId: String? = null): Json
     toolCallId?.let { put("tool_call_id", it) }
 }
 
+/** Finish the open batch before sending feedback. Providers may reuse tool IDs across turns. */
+internal fun ChatConversation.declinePendingTools(): ChatConversation {
+    val start = entries.indexOfLast { it.role == "assistant" }
+    if (start < 0) return this
+    val completed = entries.drop(start + 1).mapNotNull { it.wire.string("tool_call_id") }.toSet()
+    val cancelled = entries[start].calls.filterNot { it.id in completed }.map { call ->
+        val result = """{"status":"cancelled","message":"用户已用新消息替代本次确认。停止原计划，按最新意见回复，不自动重试。"}"""
+        ChatEntry(java.util.UUID.randomUUID().toString(), wireMessage("tool", result, call.id), notice = "已取消待确认操作")
+    }
+    return copy(entries = entries + cancelled)
+}
+
 /** 重新打开对话时只补齐未完成的工具结果，绝不自动重发图片请求。 */
 fun ChatConversation.recoverInterruptedTools(): ChatConversation {
     val replied = entries.filter { it.role == "tool" }.mapNotNull { it.wire.string("tool_call_id") }.toSet()

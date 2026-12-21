@@ -664,4 +664,89 @@ class ComicAgentTest {
         reject { reader.handle(call.copy(arguments = """{"first_page":13}"""), chat) { _, _ -> error("invalid") } }
         reject { reader.handle(ToolCall("page", ComicTools.READ, """{"book_id":"${book.id}","page":1}"""), chat) { _, _ -> ComicReview.Cancel } }
     }
+
+    @Test fun sendFeedbackInsteadOfApprovingComicReviewOrImageGeneration() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        val book = ComicBook("暂停之后", pages = List(84) {
+            ComicPage(fullArt = "private-$it.png", letters = listOf(Letter("原对白")))
+        })
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null && store.books.value != null }
+            store.save(book)
+            compose.setContent { MaterialTheme { ImageMotionRoot { ChatScreen(vm, { file }, { _, _ -> }) } } }
+            var round = 0
+            fixture.onReply = { messages, _ ->
+                fun calls(vararg tools: Pair<String, String>) = buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray {
+                        tools.forEachIndexed { i, (tool, args) ->
+                            add(buildJsonObject {
+                                // Deliberately reuse call IDs across turns.
+                                put("id", "call-$i"); put("type", "function")
+                                put("function", buildJsonObject { put("name", tool); put("arguments", args) })
+                            })
+                        }
+                    })
+                }
+                val draw = "generate_images" to """{"images":[{"prompt":"morning","negative_prompt":"blur"},{"prompt":"evening","negative_prompt":"blur"}]}"""
+                when (round++) {
+                    0 -> calls(ComicProjectTools.LIST to "{}",
+                        ComicTools.READ to """{"book_id":"${book.id}","page":3}""",
+                        ComicTools.READ to """{"book_id":"${book.id}","page":4}""", draw)
+                    1 -> {
+                        check(messages.last().string("role") == "user" && messages.last().string("content") == "不太行，先改第三页")
+                        val results = messages.filter { it.string("role") == "tool" }
+                        check(results.map { it.string("tool_call_id") } == List(4) { "call-$it" })
+                        check("books" in results.first().string("content").orEmpty())
+                        check(results.drop(1).all { "cancelled" in it.string("content").orEmpty() })
+                        check("private-" !in messages.toString() && "原对白" !in messages.toString())
+                        wireMessage("assistant", "先调整第三页。")
+                    }
+                    2 -> calls(draw)
+                    3 -> {
+                        check(messages.last().string("content") == "只改文字，别画图")
+                        check("cancelled" in messages[messages.lastIndex - 1].string("content").orEmpty())
+                        wireMessage("assistant", "已停止原计划。")
+                    }
+                    else -> error("Unexpected model request")
+                }
+            }
+            compose.runOnUiThread {
+                vm.selectComics(listOf(book.id))
+                vm.send("审图排字")
+            }
+            compose.waitUntil(10000) { vm.state.value.pendingComic != null }
+            val card = checkNotNull(vm.state.value.approvalId)
+            compose.onNodeWithTag("chat-stop").assertExists()
+            compose.onNodeWithTag("chat-input").performTextReplacement("   ")
+            compose.onNodeWithTag("chat-stop").assertExists()
+            compose.onNodeWithTag("chat-input").performTextReplacement("不太行，先改第三页")
+            compose.onNodeWithTag("chat-send").assertIsEnabled().performClick()
+            compose.runOnUiThread {
+                vm.confirmComic(card, ComicReview.Vision)
+                vm.send("旧卡重复提交", card)
+            }
+            fun waitForReply(expected: Int) {
+                compose.waitUntil(12000) { !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+                assertThat(round).isEqualTo(expected)
+                assertThat(vm.state.value.draftText).isEmpty()
+                assertThat(vm.state.value.approvalId).isNull()
+                assertThat(fixture.generated).isEqualTo(0)
+                assertThat(store.books.value!!.single()).isEqualTo(book)
+            }
+            waitForReply(2)
+            compose.runOnUiThread { vm.send("再给一份两张图的计划") }
+            compose.waitUntil(10000) { vm.state.value.pending != null }
+            compose.onNodeWithTag("chat-input").performTextReplacement("只改文字，别画图")
+            compose.onNodeWithTag("chat-input").performImeAction()
+            waitForReply(4)
+            val saved = fixture.savedChat()
+            assertThat(saved.entries.filter { it.role == "user" }.map { it.content }).containsExactly(
+                "审图排字", "不太行，先改第三页", "再给一份两张图的计划", "只改文字，别画图").inOrder()
+            assertThat(saved.entries.count { it.role == "tool" }).isEqualTo(5)
+            assertThat(saved.recoverInterruptedTools()).isEqualTo(saved)
+        } finally { fixture.close() }
+    }
 }
