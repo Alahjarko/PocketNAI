@@ -14,6 +14,7 @@ import net.pocketnai.data.local.ChatDraftEntity
 import net.pocketnai.domain.chat.ChatAttachment
 import net.pocketnai.domain.chat.ChatConversation
 import net.pocketnai.domain.chat.ChatEntry
+import net.pocketnai.domain.chat.allNestedEntries
 import net.pocketnai.domain.chat.ChatFailure
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -97,6 +98,28 @@ class ChatStore(
             })
         }
     }.flowOn(Dispatchers.IO)
+
+    // Only consult other conversations when editing a book attached from the shelf.
+    // Cache the outstanding IDs, never their messages, and refresh when the stored marker changes.
+    private val queuedBooks = mutableMapOf<String, Pair<String, Set<String>>>()
+
+    internal suspend fun otherComicPlans(currentId: String): Set<String> = withContext(Dispatchers.IO) {
+        fileLock.withLock {
+            val rows = dao.observeAll().first()
+            queuedBooks.keys.retainAll(rows.map { it.id }.toSet())
+            buildSet {
+                for (row in rows) {
+                    if (row.id == currentId || row.entriesJson == "[]") continue
+                    val marker = row.entriesJson.takeIf { it.startsWith(EXTERNAL_PREFIX) }
+                    val cached = queuedBooks[row.id]?.takeIf { marker != null && it.first == marker }
+                    val ids = cached?.second ?: decodeEntries(row).asSequence()
+                        .flatMap { it.allNestedEntries() }.mapNotNull { it.comicQueue?.work?.bookId }.toSet()
+                    if (marker != null) queuedBooks[row.id] = marker to ids
+                    addAll(ids)
+                }
+            }
+        }
+    }
 
     suspend fun load(id: String): ChatConversation? = withContext(Dispatchers.IO) {
         fileLock.withLock {

@@ -222,6 +222,12 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
                     DropdownMenuItem({ Text("重命名") }, { choose(Tool.Rename) })
                     DropdownMenuItem({ Text("合并漫画") }, { choose(Tool.Merge) },
                         enabled = book.pages.none { it.id == rendering } && store.books.value.orEmpty().any(book::canAppend))
+                    book.arrangement?.let { edit ->
+                        if (edit.after == book.pages.map { it.id }) DropdownMenuItem({ Text("撤销上次${edit.action}") }, {
+                            options = false
+                            if (!store.undoArrangement(book)) store.error.value = "页面或来源作品已变更，无法安全撤销"
+                        }, enabled = book.pages.none { it.id == rendering })
+                    }
                     DropdownMenuItem({ Text("复制本页") }, {
                         options = false
                         add(page.copy(id = java.util.UUID.randomUUID().toString()))

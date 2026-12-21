@@ -252,7 +252,7 @@ internal fun describeToolStep(
             connectTop,
             connectBottom,
         )
-        "read_comic_page", "letter_comic_page" -> ToolStepDescriptor(
+        "read_comic_outline", "list_comics", "edit_comic", "read_comic_page", "letter_comic_page" -> ToolStepDescriptor(
             name, entry.notice ?: "漫画排版", Icons.Default.EditNote, connectTop, connectBottom,
         )
         "generate_image", "generate_images", "generate_comic", "resume_comic" -> ToolStepDescriptor(

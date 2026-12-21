@@ -479,6 +479,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                             ) {
                                 ChatTimelineEntry(
                                     entry = entry,
+                                    openLinkedComic = onOpenComic,
                                     openComic = entry.comicBookId?.takeIf { comicLinks[it] == entry.id }?.let { id -> { onOpenComic(id) } },
                                     viewModel = viewModel,
                                     resolveImage = resolveImage,
@@ -570,6 +571,14 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                             Button({ viewModel.confirmReplacement(pending.id, true) },
                                                 Modifier.testTag("comic-replace")) { Text("替换底图") }
                                         }
+                                    } else if (pending.outline) {
+                                        Text("《${pending.title}》 · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)
+                                        Text("本轮向 ${pending.model} 发送画风、分镜和台词节选", style = MaterialTheme.typography.bodyMedium)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton({ viewModel.confirmComic(pending.id, ComicReview.Cancel) }) { Text("取消") }
+                                            Button({ viewModel.confirmComic(pending.id, ComicReview.Text) },
+                                                Modifier.testTag("comic-outline")) { Text("发送剧本摘要") }
+                                        }
                                     } else {
                                         Text("${pending.title} · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)
                                         Text("审图会把本轮漫画校样发给 ${pending.model}", style = MaterialTheme.typography.bodyMedium)
@@ -653,6 +662,19 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                         modifier = Modifier.height(28.dp),
                                     )
                                 }
+                            }
+                        }
+                        if (state.selectedComics.isNotEmpty()) LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(state.selectedComics.keys.toList(), key = { it }) { id ->
+                                InputChip(selected = true, enabled = !state.busy, onClick = {
+                                    viewModel.selectComics(state.selectedComics.keys.filterNot { it == id })
+                                }, label = {
+                                    Text(state.selectedComics[id].orEmpty(), Modifier.widthIn(max = 150.dp), maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }, trailingIcon = { Icon(Icons.Default.Close, "移除漫画", Modifier.size(14.dp)) })
                             }
                         }
                         if (state.draftAttachments.isNotEmpty()) LazyRow(Modifier.fillMaxWidth().testTag("chat-attachment-strip"),
@@ -959,6 +981,7 @@ private fun computeTimelineMetadata(entries: List<ChatEntry>): TimelineComputedM
 @Composable
 private fun ChatTimelineEntry(
     openComic: (() -> Unit)? = null,
+    openLinkedComic: (String) -> Unit = {},
     entry: ChatEntry?,
     viewModel: ChatViewModel,
     resolveImage: (String) -> File,
@@ -1018,6 +1041,18 @@ private fun ChatTimelineEntry(
                 onRetry = onRetry,
                 onBranch = onBranch,
             )
+            if (shown.linkedComicIds.isNotEmpty()) viewModel.comicShelf?.let { shelf ->
+                val books by shelf.collectAsStateWithLifecycle()
+                LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+                    items(shown.linkedComicIds, key = { it }) { id ->
+                        val book = books?.find { it.id == id }
+                        AssistChip(onClick = { openLinkedComic(id) }, enabled = book != null, label = {
+                            Text(book?.let { "${it.title} · ${it.pages.size} 页" } ?: "作品不可用",
+                                Modifier.widthIn(max = 180.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }, modifier = Modifier.testTag("linked-comic-$id"))
+                    }
+                }
+            }
             shown.comicQueue?.let { queue ->
                 if (!busy && queue.work.chatId == viewModel.state.value.current?.id) {
                     Button({ viewModel.resumeComic(queue.work.bookId) },

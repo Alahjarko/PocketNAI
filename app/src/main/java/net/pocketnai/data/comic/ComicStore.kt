@@ -71,10 +71,30 @@ internal class ComicStore(directory: File, private val scope: CoroutineScope) {
 
     fun mergeBooks(target: ComicBook, source: ComicBook): Boolean {
         val snapshot = state.value ?: return false
-        if (target !in snapshot || source !in snapshot || !target.canAppend(source) ||
-            target.pages.any { it.id == rendering.value } || source.pages.any { it.id == rendering.value }) return false
-        val merged = target.appendCopy(source)
-        return state.compareAndSet(snapshot, listOf(merged) + snapshot.filterNot { it.id == target.id })
+        if (source !in snapshot || !target.canAppend(source)) return false
+        return commitArrangement(snapshot, target, target.appendCopy(source), source)
+    }
+
+    private fun commitArrangement(
+        snapshot: List<ComicBook>, target: ComicBook, updated: ComicBook, source: ComicBook?,
+    ): Boolean {
+        val busy = rendering.value
+        if (target !in snapshot || updated.id != target.id ||
+            target.pages.any { it.id == busy } || source?.pages?.any { it.id == busy } == true) return false
+        return state.compareAndSet(snapshot, listOf(updated) + snapshot.filterNot { it.id == target.id })
+    }
+
+    fun undoArrangement(target: ComicBook): Boolean {
+        val snapshot = state.value ?: return false
+        val restored = target.arrangement?.restore(target, snapshot) ?: return false
+        return commitArrangement(snapshot, target, restored, null)
+    }
+
+    suspend fun arrange(snapshot: List<ComicBook>, target: ComicBook, updated: ComicBook, source: ComicBook?) {
+        if (!commitArrangement(snapshot, target, updated, source))
+            throw ChatFailure("漫画正在绘制或已变更，请重新查看作品")
+        try { flush() } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { throw ChatFailure("漫画保存失败，请检查存储空间") }
     }
 
     fun replacePage(bookId: String, index: Int, before: ComicPage, after: ComicPage): Boolean {

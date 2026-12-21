@@ -48,6 +48,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
     var editedPrompt: String? = null
     var gate: CompletableDeferred<Unit>? = null
     var onReply: ((List<JsonObject>, JsonArray) -> JsonObject)? = null
+    fun otherComicPlans() = runBlocking { store.otherComicPlans("another-conversation") }
     fun savedChat() = runBlocking { store.load(viewModel.state.value.current!!.id)!! }
     fun savedLayout() = LlmSettingsStore(context).comicLayout
     fun savedMode() = LlmSettingsStore(context).comicMode

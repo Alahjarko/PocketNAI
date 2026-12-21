@@ -78,7 +78,9 @@ data class ChatEntry(
     val siblingIndex: Int = 0,
     val comicBookId: String? = null,
     val comicQueue: ComicCheckpoint? = null,
+    val linkedComicIds: List<String> = emptyList(),
 ) {
+    val comicIds: List<String> get() = comicBookId?.let { linkedComicIds + it } ?: linkedComicIds
     val role: String get() = wire.string("role").orEmpty()
     val content: String get() = wire.string("content").orEmpty()
     val reasoning: String get() = wire.string("reasoning_content") ?: wire.string("reasoning").orEmpty()

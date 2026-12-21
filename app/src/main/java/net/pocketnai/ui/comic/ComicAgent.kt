@@ -27,6 +27,8 @@ class ComicAgent internal constructor(
     private val allowed: suspend (List<String>) -> Boolean,
 ) {
     private val approvals = mutableMapOf<String, ComicReview>()
+    private val scriptApprovals = mutableMapOf<String, ComicReview>()
+    private val edits = mutableSetOf<JsonObject>()
     private val versions = mutableMapOf<String, Pair<String, ComicPage>>()
     private val previews = mutableMapOf<String, Pair<String, String>>()
     private val json = Json { encodeDefaults = true }
@@ -38,20 +40,76 @@ class ComicAgent internal constructor(
 
     internal fun save(plan: ComicPlan, images: List<ChatImage>) = plan.assemble(images).also(store::save)
 
+    internal val shelf get() = store.books
+    internal var otherPlans: suspend (String) -> Set<String> = { emptySet() }
+
+    private suspend fun pendingBooks(chat: ChatConversation): Set<String> {
+        val pending = chat.entries.asSequence().flatMap { it.allNestedEntries() }
+            .mapNotNull { it.comicQueue?.work?.bookId }.toSet()
+        if (chat.entries.none { it.linkedComicIds.isNotEmpty() }) return pending
+        return pending + otherPlans(chat.id)
+    }
+
     internal fun currentBook(chat: ChatConversation): ComicBook? {
-        val linked = chat.entries.asReversed().mapNotNull { it.comicBookId }.toSet()
+        val linked = chat.entries.asReversed().asSequence().flatMap { it.comicIds.asReversed() }.toSet()
         val books = store.books.value.orEmpty().filter { it.id in linked }
         val latest = linked.firstNotNullOfOrNull { id -> books.find { it.id == id } } ?: return null
+        if (chat.entries.lastOrNull { it.comicIds.isNotEmpty() }?.linkedComicIds?.lastOrNull() == latest.id)
+            return latest
         // The second volume may be the latest tool result even after a manual merge.
         return books.find { book -> book.pages.any { it.sourceBookId == latest.id } } ?: latest
+    }
+
+    internal fun projectGuide(chat: ChatConversation) = buildString {
+        val picked = chat.entries.lastOrNull { it.role == "user" }?.linkedComicIds.orEmpty()
+        if (picked.isNotEmpty()) append("本轮用户按顺序选中 book_id：${picked.joinToString()}。优先使用这些作品。")
+        currentBook(chat)?.let { append("当前漫画 book_id=${it.id}，已有 ${it.pages.size} 页，续篇从第 ${it.pages.size + 1} 页开始。") }
+    }
+
+    internal data class ProjectResult(val data: String, val notice: String, val bookId: String? = null)
+
+    internal suspend fun project(call: ToolCall, chat: ChatConversation): ProjectResult {
+        ready()
+        val snapshot = checkNotNull(store.books.value)
+        val linked = ComicProjectTools.linked(chat, snapshot)
+        val paused = pendingBooks(chat)
+        val current = currentBook(chat)
+        val args = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
+        if (call.name == ComicProjectTools.LIST) {
+            if (args.isNotEmpty()) throw ChatFailure("查看作品无需参数")
+            val data = ComicProjectTools.describe(linked, current, paused)
+            return ProjectResult(data.toString(), "本对话共 ${linked.size} 本漫画")
+        }
+        if (call.name != ComicProjectTools.EDIT) throw ChatFailure("不支持该操作")
+        val picked = chat.entries.lastOrNull { it.role == "user" }?.linkedComicIds.orEmpty()
+        val change = ComicTools.parse {
+            ComicProjectTools.plan(args, linked, current, paused, picked)
+        }
+        if (!edits.add(args)) throw ChatFailure("本轮已处理相同的整理请求，请勿重复执行")
+        currentCoroutineContext().ensureActive()
+        store.arrange(snapshot, change.target, change.updated, change.source)
+        versions.clear()
+        previews.clear()
+        val updated = change.updated
+        val data = buildJsonObject {
+            put("status", "succeeded"); put("book_id", updated.id); put("title", updated.title)
+            put("pages", updated.pages.size); put("next_page", updated.pages.size + 1)
+            put("message", change.message)
+            change.source?.let {
+                put("source_preserved", true)
+                put("first_page", updated.pages.indexOfFirst { page -> page.id == updated.lastPage } + 1)
+                put("added_pages", updated.pages.size - change.target.pages.size)
+            }
+        }
+        return ProjectResult(data.toString(), change.message, updated.id)
     }
 
     internal suspend fun prepareQueue(
         plan: ComicPlan, chat: ChatConversation, images: ChatImageGenerator,
     ): ComicCheckpoint {
         val previous = plan.appendTo?.let { id ->
-            if (chat.entries.none { it.comicBookId == id }) throw ChatFailure("只能向本对话的漫画追加页面")
-            if (chat.entries.any { it.comicQueue?.work?.bookId == id }) throw ChatFailure("请先续画已有计划")
+            if (chat.entries.none { id in it.comicIds }) throw ChatFailure("只能向本对话的漫画追加页面")
+            if (id in pendingBooks(chat)) throw ChatFailure("请先在原对话完成已有计划")
             store.books.value?.find { it.id == id } ?: throw ChatFailure("漫画已删除")
         }
         val draft = if (previous == null) plan.draft else plan.draft.copy(id = previous.id, title = previous.title)
@@ -74,17 +132,58 @@ class ComicAgent internal constructor(
         return listOf(message)
     }
 
+    private suspend fun outline(
+        call: ToolCall, chat: ChatConversation, approve: suspend (String, Int) -> ComicReview,
+    ): Pair<String, String> {
+        ready()
+        val args = ComicTools.parse {
+            Json.parseToJsonElement(call.arguments).jsonObject.also {
+                require(it.keys.all { key -> key == "book_id" || key == "first_page" })
+            }
+        }
+        val book = if ("book_id" in args) {
+            ComicProjectTools.linked(chat, store.books.value.orEmpty()).find { it.id == args.string("book_id") }
+        } else currentBook(chat)
+        if (book == null) throw ChatFailure("请先关联漫画")
+        val start = ComicTools.parse {
+            args["first_page"]?.jsonPrimitive?.let { require(!it.isString); it.int }
+        } ?: (book.pages.size - 3).coerceAtLeast(1)
+        if (start !in 1..book.pages.size) throw ChatFailure("漫画页码无效")
+        val pages = book.pages.drop(start - 1).take(4)
+        val review = approvals[book.id] ?: scriptApprovals.getOrPut(book.id) { approve(book.title, book.pages.size) }
+        if (review == ComicReview.Cancel) throw ChatFailure("已取消读取，请勿重试")
+        if (!allowed(pages.flatMap { it.paths })) throw ChatFailure("当前页面受 SFW 模式保护")
+        if (store.books.value?.find { it.id == book.id } != book) throw ChatFailure("漫画已变化，请重新读取")
+        return book.id to buildJsonObject {
+            put("book_id", book.id); put("pages", book.pages.size); put("style", book.style.take(800))
+            put("review", "text_only"); put("next_page", book.pages.size + 1)
+            put("outline", buildJsonArray {
+                pages.forEachIndexed { i, page ->
+                    add(buildJsonObject {
+                        put("page", start + i); put("layout", page.layout.name.lowercase())
+                        put("right_to_left", page.rightToLeft)
+                        put("scenes", page.activeScenes.joinToString(" / ").take(480))
+                        put("dialogue", page.overlays.joinToString(" / ") {
+                            if (it.speaker.isBlank()) it.text else "${it.speaker}：${it.text}"
+                        }.take(300))
+                    })
+                }
+            })
+        }.toString()
+    }
+
     internal suspend fun handle(
         call: ToolCall, chat: ChatConversation,
         confirmReplacement: suspend (ArtChange) -> Boolean = { false },
         approve: suspend (String, Int) -> ComicReview,
     ): Pair<String, String> {
+        if (call.name == ComicProjectTools.OUTLINE) return outline(call, chat, approve)
         val replacement = if (call.name == ComicTools.REPLACE)
             ComicTools.parse { Json.decodeFromString<ComicReplacement>(call.arguments) } else null
         val req = replacement?.let { ComicEdit(it.book_id, it.page, it.revision) }
             ?: ComicTools.parse { Json.decodeFromString<ComicEdit>(call.arguments) }
         val edit = call.name == ComicTools.LETTER || replacement != null
-        if (chat.entries.none { it.comicBookId == req.book_id }) throw ChatFailure("仅可访问本对话关联的漫画")
+        if (chat.entries.none { req.book_id in it.comicIds }) throw ChatFailure("仅可访问本对话关联的漫画")
         ready()
         val book = store.books.value?.find { it.id == req.book_id } ?: throw ChatFailure("漫画已删除")
         val page = book.pages.getOrNull(req.page - 1) ?: throw ChatFailure("漫画页码无效")

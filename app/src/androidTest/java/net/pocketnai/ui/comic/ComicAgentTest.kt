@@ -75,7 +75,7 @@ class ComicAgentTest {
             assertThat(fixture.generated).isEqualTo(0)
             assertThat(vm.state.value.pinnedSkillIds).isEmpty()
             send("可以，开始吧")
-            val expected = listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE, ComicTools.RESUME)
+            val expected = listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE, ComicTools.RESUME, ComicProjectTools.LIST, ComicProjectTools.EDIT, ComicProjectTools.OUTLINE)
             assertThat(gemini[1]).containsAtLeastElementsIn(expected)
             assertThat(gemini).isEqualTo(compatible)
             assertThat(gemini).hasSize(3)
@@ -102,7 +102,7 @@ class ComicAgentTest {
             }
             compose.waitUntil(8000) { !vm.state.value.busy }
             assertThat(vm.state.value.error).isNull()
-            for (name in listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE, ComicTools.RESUME))
+            for (name in listOf(ComicTools.GENERATE, ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE, ComicTools.RESUME, ComicProjectTools.LIST, ComicProjectTools.EDIT, ComicProjectTools.OUTLINE))
                 assertThat(prompts.single()).doesNotContain(name)
             assertThat(fixture.generated).isEqualTo(0)
         } finally { fixture.close() }
@@ -464,6 +464,7 @@ class ComicAgentTest {
             assertThat(saved.attached).isEqualTo(1)
             assertThat(saved.uncertain).isFalse()
             id = saved.work.bookId
+            assertThat(fixture.otherComicPlans()).containsExactly(id)
             assertThat(store.books.value!!.single().id).isEqualTo(id)
             compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("comic-resume"))
             compose.onNodeWithTag("comic-resume").performClick()
@@ -476,6 +477,7 @@ class ComicAgentTest {
             val original = store.books.value!!.single()
             assertThat(original.pages).hasSize(13)
             assertThat(fixture.savedChat().entries.mapNotNull { it.comicQueue }).isEmpty()
+            assertThat(fixture.otherComicPlans()).isEmpty()
             compose.runOnUiThread { vm.send("继续追加一页") }
             waitCard(1)
             compose.runOnUiThread { vm.confirmImage(vm.state.value.pending!!.callId, true) }
@@ -545,5 +547,121 @@ class ComicAgentTest {
             assertThat(step).isEqualTo(4)
             assertThat(runBlocking { withTimeout(5000) { ComicStore(folder, scope).books.filterNotNull().first() } }.single()).isEqualTo(book)
         } finally { fixture.close() }
+    }
+
+    @Test fun selectOldBooksInChatMergeAndUndoWithoutGenerating() {
+        compose.waitUntil(5000) { store.books.value != null }
+        fun volume(tag: String) = ComicBook("灯塔", pages = List(12) {
+            ComicPage(fullArt = "$tag-$it.png", letters = listOf(Letter("对白 $it")))
+        })
+        val first = volume("first")
+        val second = volume("second")
+        val privateBook = ComicBook("另一段对话")
+        store.save(first)
+        store.save(second)
+        store.save(privateBook)
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            var sheet by mutableStateOf(true)
+            compose.setContent {
+                CompositionLocalProvider(net.pocketnai.ui.LocalAppContainer provides
+                    (context.applicationContext as net.pocketnai.PocketNaiApplication).container) {
+                    MaterialTheme {
+                        if (sheet) ChatSkillsSheet(vm) { sheet = false }
+                        else ImageMotionRoot { ChatScreen(vm, { file }, { _, _ -> }) }
+                    }
+                }
+            }
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("chat-link-comics"))
+            compose.onNodeWithTag("chat-link-comics").performScrollTo().performClick()
+            compose.onNodeWithTag("pick-comic-${first.id}").performScrollTo().performClick()
+            compose.onNodeWithTag("pick-comic-${second.id}").performScrollTo().performClick()
+            compose.onNodeWithText("关联 2 本").performClick()
+            compose.runOnIdle {
+                assertThat(vm.state.value.selectedComics.keys.toList()).containsExactly(first.id, second.id).inOrder()
+            }
+            var round = 0
+            fixture.onReply = { messages, tools ->
+                check(ComicProjectTools.LIST in tools.toString() && ComicProjectTools.EDIT in tools.toString())
+                check(privateBook.id !in messages.toString() && privateBook.title !in messages.toString())
+                fun tool(name: String, args: String) = buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray { add(buildJsonObject {
+                        put("id", "project-$round"); put("type", "function")
+                        put("function", buildJsonObject { put("name", name); put("arguments", args) })
+                    }) })
+                }
+                fun result() = Json.parseToJsonElement(messages.last().string("content")!!).jsonObject
+                when (round++) {
+                    0 -> tool(ComicProjectTools.LIST, "{}")
+                    1 -> {
+                        val books = result().getValue("books").jsonArray
+                        check(books.map { it.jsonObject.string("book_id") } == listOf(first.id, second.id))
+                        tool(ComicProjectTools.EDIT, """{"action":"merge"}""")
+                    }
+                    2 -> {
+                        check(result().string("pages") == "24" && result().string("book_id") == first.id)
+                        check(result().string("first_page") == "13")
+                        check("第 25 页" in messages.first().string("content").orEmpty())
+                        wireMessage("assistant", "已合并")
+                    }
+                    3 -> tool(ComicProjectTools.EDIT, """{"action":"undo"}""")
+                    else -> {
+                        check(result().string("pages") == "12")
+                        wireMessage("assistant", "已撤销")
+                    }
+                }
+            }
+            fun send(text: String) {
+                compose.runOnUiThread { vm.send(text) }
+                compose.waitUntil(15000) { !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+            }
+            send("把这两本合起来")
+            assertThat(vm.state.value.selectedComics).isEmpty()
+            val saved = fixture.savedChat()
+            assertThat(saved.entries.first().linkedComicIds).containsExactly(first.id, second.id).inOrder()
+            assertThat(agent().currentBook(saved)?.pages).hasSize(24)
+            compose.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("open-comic"))
+            compose.onNodeWithTag("open-comic").assertExists()
+            send("撤销刚才的合并")
+            assertThat(round).isEqualTo(5)
+            assertThat(store.books.value!!).containsExactly(first, second, privateBook)
+            assertThat(fixture.generated).isEqualTo(0)
+            val restored = runBlocking { withTimeout(5000) { ComicStore(folder, scope).books.filterNotNull().first() } }
+            assertThat(restored).containsExactly(first, second, privateBook)
+        } finally { fixture.close() }
+    }
+
+    @Test fun outlineOnlySendsApprovedPagesAndNeverIncludesImagesOrFilePaths() = runBlocking {
+        val reader = agent()
+        reader.ready()
+        val book = ComicBook("夜", style = "ink", pages = List(12) { i ->
+            ComicPage(fullArt = "private-$i.png", scenes = listOf("scene-$i"),
+                letters = listOf(Letter("对白 $i", speaker = "主角")))
+        })
+        store.save(book)
+        val chat = ChatConversation("story", updatedAt = 0,
+            entries = listOf(ChatEntry("u", wireMessage("user", "继续"), linkedComicIds = listOf(book.id))))
+        val call = ToolCall("outline", ComicProjectTools.OUTLINE, "{}")
+        suspend fun reject(block: suspend () -> Unit) {
+            assertThat(runCatching { block() }.exceptionOrNull()).isInstanceOf(ChatFailure::class.java)
+        }
+        reject { agent().handle(call, chat.copy(entries = emptyList())) { _, _ -> error("unlinked") } }
+        reject { agent().handle(call, chat) { _, _ -> ComicReview.Cancel } }
+        reject { ComicAgent(store, { file }, { false }).handle(call, chat) { _, _ -> ComicReview.Text } }
+        val result = reader.handle(call, chat) { _, _ -> ComicReview.Text }.second
+        assertThat(result).doesNotContain("private-")
+        assertThat(result).doesNotContain("scene-7")
+        assertThat(result).contains("主角：对白 11")
+        assertThat(Json.parseToJsonElement(result).jsonObject.getValue("outline").jsonArray
+            .map { it.jsonObject.string("page") }).containsExactly("9","10","11","12").inOrder()
+        assertThat(reader.takePreviews()).isEmpty()
+        val earlier = reader.handle(call.copy(arguments = """{"first_page":2}"""), chat) { _, _ -> error("repeated") }
+        assertThat(earlier.second).contains("scene-1")
+        reject { reader.handle(call.copy(arguments = """{"first_page":13}"""), chat) { _, _ -> error("invalid") } }
+        reject { reader.handle(ToolCall("page", ComicTools.READ, """{"book_id":"${book.id}","page":1}"""), chat) { _, _ -> ComicReview.Cancel } }
     }
 }

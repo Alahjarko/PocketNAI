@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.*
@@ -43,6 +44,12 @@ internal fun ChatSkillsSheet(
 ) {
     LaunchedEffect(Unit) { viewModel.refreshSkills() }
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var pickingBooks by remember { mutableStateOf(false) }
+    if (pickingBooks) ComicLinkPicker(viewModel, state.selectedComics.keys.toList(), { pickingBooks = false }) {
+        viewModel.selectComics(it)
+        pickingBooks = false
+        onDismiss()
+    }
     var editingSkill by remember { mutableStateOf<SkillDraft?>(null) }
     var viewingSkill by remember { mutableStateOf<Pair<String, String>?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -154,6 +161,18 @@ internal fun ChatSkillsSheet(
                                                 { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) }
                                             } else null,
                                             modifier = Modifier.testTag("comic-mode-${mode.name}"))
+                                    }
+                                }
+                                viewModel.comicShelf?.let { flow ->
+                                    val shelf by flow.collectAsStateWithLifecycle()
+                                    if (!shelf.isNullOrEmpty()) OutlinedButton(
+                                        onClick = { pickingBooks = true },
+                                        enabled = !state.busy && !state.switchingConversation,
+                                        modifier = Modifier.fillMaxWidth().testTag("chat-link-comics"),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.LibraryBooks, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("关联已有漫画")
                                     }
                                 }
                                 if (state.comicMode == ComicMode.Page) {
@@ -467,4 +486,37 @@ internal fun ChatSkillEditorSheet(
         }
         localError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
+}
+
+@Composable
+private fun ComicLinkPicker(
+    viewModel: ChatViewModel, initial: List<String>, close: () -> Unit, save: (List<String>) -> Unit,
+) {
+    val shelf by checkNotNull(viewModel.comicShelf).collectAsStateWithLifecycle()
+    var picked by remember { mutableStateOf(initial) }
+    AlertDialog(close, title = { Text("关联到本次对话") }, text = {
+        LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(shelf.orEmpty(), key = { it.id }) { book ->
+                val number = picked.indexOf(book.id) + 1
+                Surface(onClick = {
+                    picked = if (number > 0) picked - book.id else picked + book.id
+                }, shape = MaterialTheme.shapes.medium, modifier = Modifier.testTag("pick-comic-${book.id}"),
+                    color = if (number > 0) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Row(Modifier.padding(8.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        net.pocketnai.ui.comic.ComicPaper(book.pages.first(), Modifier.width(42.dp))
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${book.pages.size} 页", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (number > 0) Text(number.toString(), style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+        }
+    }, confirmButton = {
+        TextButton({ save(picked) }, enabled = picked != initial) {
+            Text(if (picked.isEmpty()) "清空" else "关联 ${picked.size} 本")
+        }
+    }, dismissButton = { TextButton(close) { Text("取消") } })
 }

@@ -215,7 +215,7 @@ class ComicEditorTest {
         assertThat(merged.pages).hasSize(24)
         merged.pages.drop(12).zip(second.pages).forEach { (copy, original) ->
             assertThat(copy.id).isNotEqualTo(original.id)
-            assertThat(copy).isEqualTo(original.copy(id = copy.id, sourceBookId = second.id))
+            assertThat(copy).isEqualTo(original.copy(id = copy.id, sourceBookId = second.id, sourcePageId = original.id))
         }
         assertThat(store.mergeBooks(first, second)).isFalse()
         assertThat(store.mergeBooks(merged, second)).isFalse()
@@ -225,5 +225,9 @@ class ComicEditorTest {
         }
         val restored = runBlocking { withTimeout(5000) { ComicStore(folder, scope).books.filterNotNull().first() } }
         assertThat(restored).containsExactly(merged, second)
+        compose.onNodeWithContentDescription("作品菜单").performClick()
+        compose.onNodeWithText("撤销上次合并").performClick()
+        compose.onNodeWithText("第 1 / 12 页").assertIsDisplayed()
+        assertThat(store.books.value!!).containsExactly(first, second)
     }
 }
