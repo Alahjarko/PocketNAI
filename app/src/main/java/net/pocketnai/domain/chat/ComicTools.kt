@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 import net.pocketnai.domain.comic.*
 
 enum class ComicMode(val title: String, val instruction: String) {
-    Page("整页多格", "每页只生成一张完整漫画，所有分镜放在同一页 scenes，保留原生分格"),
+    Page("整页生成", "每页只生成一张完整漫画，所有分镜放在同一页 scenes，保留原生分格"),
     Panels("逐格拼页", "每格单独生成一张，应用按 layout 拼成一页，按总格数计费"),
 }
 
@@ -34,18 +34,25 @@ internal object ComicTools {
     private val coordinate = field("number", "相对整页 0–1，左上为原点")
     private val generationFields = ImageChatTools.schema[1].jsonObject.getValue("function").jsonObject
         .getValue("parameters").jsonObject.getValue("properties").jsonObject - "prompt"
-    fun generate(mode: ComicMode) = ImageChatTools.function(GENERATE,
-        "按用户偏好「${mode.title}」创作可编辑的 NovelAI 漫画并保存。${mode.instruction}。会消耗额度，一次传全计划，最多 12 张。完成后逐页 read_comic_page 再嵌字。",
-        buildJsonObject {
-            put("title", field("string"))
-            put("style", field("string", "共用画风、人物和连续性描述"))
-            put("pages", array(record("layout", "scenes", "negative_prompt") {
-                put("layout", field("string", "单幅、上下双格、竖三格、田字四格", Layout.entries.map { it.name.lowercase() }))
-                put("scenes", array(field("string"), "每格一条英文画面描述，按阅读顺序，为文字留白，禁止写入台词或 Text:"))
-                put("right_to_left", field("boolean"))
-                generationFields.forEach { (key, value) -> put(key, value) }
-            }, "按页顺序，每页共用一组生图参数，宽高为单次出图尺寸"))
-        }, listOf("title", "style", "pages"))
+    fun generate(mode: ComicMode, preferred: Layout = Layout.Free): JsonObject {
+        val native = mode == ComicMode.Page
+        val choices = if (native) Layout.nativeChoices else Layout.entries.filterNot { it == Layout.Free }
+        val required = if (native) arrayOf("scenes", "negative_prompt") else arrayOf("layout", "scenes", "negative_prompt")
+        return ImageChatTools.function(GENERATE,
+            "按用户偏好「${mode.title}」创作可编辑的 NovelAI 漫画并保存。${mode.instruction}。会消耗额度，一次传全计划，最多 12 张。完成后逐页 read_comic_page 再嵌字。",
+            buildJsonObject {
+                put("title", field("string"))
+                put("style", field("string", "共用画风、人物和连续性描述"))
+                put("pages", array(record(*required) {
+                    val hint = if (native) "默认 ${preferred.name.lowercase()}。free 自由构图，不限固定格数，各页可不同。" else ""
+                    put("layout", field("string", hint + "single 单幅、pair 上下双格、strip 竖三格、grid 田字四格", choices.map { it.name.lowercase() }))
+                    if (native) put("composition", field("string", "仅 free 使用，英文描述各镜头空间关系、占比、插格或破框。"))
+                    put("scenes", array(field("string"), "按阅读顺序描述英文镜头，为文字留白，禁止写入台词或 Text:。固定版式每格恰好一条。"))
+                    put("right_to_left", field("boolean"))
+                    generationFields.forEach { (key, value) -> put(key, value) }
+                }, "按页顺序，每页共用一组生图参数，宽高为单次出图尺寸"))
+            }, listOf("title", "style", "pages"))
+    }
 
     val read = ImageChatTools.function(READ, "读取漫画页、图层和版本。用户选择审图后下一轮会收到合成图。一次最多四页。",
         pageArgs, pageArgs.keys.toList())
@@ -65,7 +72,7 @@ internal object ComicTools {
             }, "人脸、关键动作和格线所在矩形，每次更新重新提供"))
         }, listOf("book_id", "page", "revision", "letters"))
 
-    fun plan(call: ToolCall, mode: ComicMode): ComicPlan = parse {
+    fun plan(call: ToolCall, mode: ComicMode, preferred: Layout = Layout.Free): ComicPlan = parse {
         val args = Json.parseToJsonElement(call.arguments).jsonObject
         require(args.keys == setOf("title", "style", "pages"))
         val title = args.text("title", 80)
@@ -73,18 +80,25 @@ internal object ComicTools {
         val images = mutableListOf<JsonObject>()
         val pages = args.getValue("pages").jsonArray.also { require(it.size in 1..12) }.map { row ->
             val p = row.jsonObject
-            require(p.keys.all { it in generationFields || it in setOf("layout", "scenes", "right_to_left") })
-            val layout = Layout.entries.single { it.name.equals(p.string("layout"), true) }
+            require(p.keys.all { it in generationFields || it in setOf("layout", "composition", "scenes", "right_to_left") })
+            val layout = if ("layout" !in p && mode == ComicMode.Page) preferred
+                else Layout.entries.single { it.name.equals(p.string("layout"), true) }
+            if (layout == Layout.Free && mode != ComicMode.Page) throw ChatFailure("自由分镜需要整页生成")
+            val composition = if ("composition" in p) p.text("composition", 4000, true) else ""
+            if (composition.isNotEmpty() && layout != Layout.Free) throw ChatFailure("自定义构图请用 free 版式")
             val rtl = p["right_to_left"]?.jsonPrimitive?.boolean ?: false
             val scenes = p.getValue("scenes").jsonArray
-            if (scenes.size != layout.panels.size) throw ChatFailure("分镜数量与版式不符")
-            val slots = MutableList(4) { "" }
+            if (scenes.isEmpty() || (layout != Layout.Free && scenes.size != layout.panels.size))
+                throw ChatFailure("分镜数量与版式不符")
+            val slots = MutableList(if (layout == Layout.Free) scenes.size else 4) { "" }
             scenes.forEachIndexed { i, value ->
                 require(value.jsonPrimitive.isString && value.jsonPrimitive.content.length in 1..4000 && value.jsonPrimitive.content.isNotBlank())
                 slots[if (rtl && layout == Layout.Grid) i xor 1 else i] = value.jsonPrimitive.content
             }
-            val page = ComicPage(layout = layout, rightToLeft = rtl, scenes = slots)
+            val page = ComicPage(layout = layout, rightToLeft = rtl, scenes = slots, composition = composition)
             val whole = page.prompt(style, false)
+            if (layout == Layout.Free && net.pocketnai.domain.prompt.NovelAiTextPrompt.appendAutomatic(whole, emptyList(), false) != whole)
+                throw ChatFailure("请把引号内的台词移至排字工具")
             val prompts = if (mode == ComicMode.Page) listOf(whole) else slots.take(scenes.size).map {
                 "Single borderless manga panel, no text, no speech bubbles, $style\n$it"
             }

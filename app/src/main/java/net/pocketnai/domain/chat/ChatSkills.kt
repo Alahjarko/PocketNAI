@@ -76,8 +76,8 @@ object ChatSkillTool {
             id = "v5-comic-page",
             name = "V5 漫画",
             shortLabel = "漫画",
-            description = "分镜、角色站位、对白与旁白排版，生成可编辑的漫画草稿。",
-            fallbackBody = "# V5 漫画\n优先 generate_comic 按偏好自动生成整页或逐格拼页。用 read_comic_page 读取校样，再用 letter_comic_page 排字。仅要求原图直接出字时，一页四格只调用一次 generate_image。先写格数与阅读顺序，逐格写位置、动作、气泡归属与无尾旁白框。有字页加 text 和语言标签，主 prompt 末尾只写一次 Text:，按阅读顺序列原文，段间空一行，后面不加标签。无字页省略文字块。多页才用 generate_images 按页提交。只要提示词时不要出图。",
+            description = "按剧情自由分镜，编排角色、对白与旁白，生成可编辑的漫画草稿。",
+            fallbackBody = "# V5 漫画\n优先 generate_comic，整页默认 free，按故事逐页安排 composition 和 scenes。逐格拼页只用固定版式。用 read_comic_page 读取校样，再用 letter_comic_page 排字。仅要求原图直接出字时，一页四格只调用一次 generate_image。先写格数与阅读顺序，逐格写位置、动作、气泡归属与无尾旁白框。有字页加 text 和语言标签，主 prompt 末尾只写一次 Text:，按阅读顺序列原文，段间空一行，后面不加标签。无字页省略文字块。多页才用 generate_images 按页提交。只要提示词时不要出图。",
         ),
     )
 

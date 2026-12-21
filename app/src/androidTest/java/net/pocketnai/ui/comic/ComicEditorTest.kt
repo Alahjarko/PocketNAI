@@ -38,6 +38,33 @@ class ComicEditorTest {
         folder.deleteRecursively()
     }
 
+    @Test fun freeScriptPreservesTheFifthShotInTheEditorAndRenderPreview() {
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides app) {
+                MaterialTheme { ComicScreen(app.generateViewModel, false, store) {} }
+            }
+        }
+        compose.waitUntil(5000) { store.books.value != null }
+        compose.onNodeWithText("新建漫画").performClick()
+        compose.onNodeWithTag("comic-name").performTextInput("站台")
+        compose.onNodeWithText("确定").performClick()
+        compose.onNodeWithText("分镜").performClick()
+        compose.onNodeWithTag("comic-layout-Free").assertIsSelected()
+        compose.onNodeWithTag("comic-composition").performTextInput("diagonal insets")
+        compose.onNodeWithTag("comic-script").performScrollTo().performTextInput("one\ntwo\nthree\nfour\nlast train")
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("分镜").performClick()
+        compose.onNodeWithTag("comic-layout-Pair").performClick()
+        compose.onNodeWithTag("scene-0").assertTextContains("one")
+        compose.onNodeWithTag("comic-layout-Free").performClick()
+        compose.onNodeWithTag("comic-script").assertTextContains("last train", substring = true)
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("生成").performClick()
+        compose.onNodeWithText("生成 1 张").assertIsNotEnabled()
+        compose.onNodeWithText("diagonal insets", substring = true).assertExists()
+        compose.onNodeWithText("last train", substring = true).assertExists()
+    }
+
     @Test fun scriptLettersDragReadAndReopen() {
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides app) {

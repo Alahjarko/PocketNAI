@@ -60,6 +60,11 @@ class ComicAgentTest {
             compose.waitUntil { fixture.savedMode() == ComicMode.Panels }
             compose.onNodeWithTag("comic-mode-Page").performClick()
             compose.waitUntil { fixture.savedMode() == ComicMode.Page }
+            compose.onNodeWithTag("comic-layout-Free").performScrollTo().assertIsSelected()
+            compose.onNodeWithTag("comic-layout-Pair").performClick()
+            compose.waitUntil { fixture.savedLayout() == Layout.Pair }
+            compose.onNodeWithTag("comic-layout-Free").performClick()
+            compose.waitUntil { fixture.savedLayout() == Layout.Free }
             val previews = mutableListOf<String>()
             var step = 0
             fixture.onReply = { messages, tools ->
@@ -77,15 +82,19 @@ class ComicAgentTest {
                 }
                 when (step++) {
                     0 -> {
-                        check("整页多格" in messages.first().toString() && "generate_comic" in tools.toString())
-                        call(ComicTools.GENERATE, """{"title":"风","style":"ink","pages":[{"layout":"pair","scenes":["sea","sky"],"negative_prompt":"lowres"}]}""")
+                        check("整页生成" in messages.first().toString() && "generate_comic" in tools.toString() && "composition" in tools.toString())
+                        call(ComicTools.GENERATE, """{"title":"风","style":"ink","pages":[{"layout":"free","composition":"diagonal insets","scenes":["sea","sky","wind","gull","wave"],"negative_prompt":"lowres"}]}""")
                     }
                     1 -> call(ComicTools.READ, """{"book_id":"$id","page":1}""")
-                    2 -> call(ComicTools.LETTER, """{"book_id":"$id","page":1,"revision":"$token","letters":[{"text":"起风了。","kind":"speech","x":0.25,"y":0.1,"tail":"up_left"}]}""")
+                    2 -> {
+                        check(checkNotNull(data).string("composition") == "diagonal insets")
+                        check(data.getValue("scenes").jsonArray.size == 5)
+                        call(ComicTools.LETTER, """{"book_id":"$id","page":1,"revision":"$token","letters":[{"text":"起风了。","kind":"speech","x":0.25,"y":0.1,"tail":"up_left"}]}""")
+                    }
                     else -> wireMessage("assistant", "已完成")
                 }
             }
-            compose.runOnUiThread { sheet = false; vm.send("请制作两格漫画并排字") }
+            compose.runOnUiThread { sheet = false; vm.send("请制作带斜切插格的漫画并排字") }
             compose.waitUntil(12000) { vm.state.value.pendingComic != null || !vm.state.value.busy }
             assertThat(vm.state.value.error).isNull()
             assertThat(vm.state.value.pendingComic).isNotNull()

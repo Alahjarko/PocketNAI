@@ -65,7 +65,8 @@ class ComicAgent internal constructor(
                 put("book_id", book.id); put("page", req.page); put("revision", revision)
                 put("layout", page.layout.name.lowercase()); put("right_to_left", page.rightToLeft)
                 put("art", if (page.fullArt != null) "whole_page" else "assembled")
-                put("scenes", JsonArray(page.scenes.take(page.layout.panels.size).map(::JsonPrimitive)))
+                if (page.layout == Layout.Free) put("composition", page.composition)
+                put("scenes", JsonArray(page.activeScenes.map(::JsonPrimitive)))
                 put("review", if (vision) "preview_attached" else "text_only 未看图，不可声称已检查画面")
                 put("letters", buildJsonArray {
                     updated.letters.forEach { l ->

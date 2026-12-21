@@ -10,6 +10,7 @@ import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.model.GenerationParams
 import net.pocketnai.domain.model.CharacterPrompt
 import java.util.UUID
+import net.pocketnai.domain.comic.Layout
 import net.pocketnai.ui.comic.ComicAgent
 import net.pocketnai.ui.comic.ComicReview
 
@@ -31,6 +32,15 @@ class ChatViewModel(
 
     fun confirmComic(id: String, choice: ComicReview) {
         if (_state.value.pendingComic?.id == id) review?.complete(choice)
+    }
+
+    private val preferredLayout = MutableStateFlow(settings.comicLayout)
+    internal val comicLayout = preferredLayout.asStateFlow()
+
+    internal fun selectComicLayout(layout: Layout) {
+        if (_state.value.busy) return
+        settings.comicLayout = layout
+        preferredLayout.value = layout
     }
 
     fun selectComicMode(mode: ComicMode) {
@@ -667,10 +677,14 @@ class ChatViewModel(
                     .mapNotNull { skill -> runCatching { skill to files.readSkillBody(skill.id) }.getOrNull() }
                 val skillPromptSection = ChatSkillTool.buildSystemSkillPrompt(enabledSkills, pinnedSkillBodies)
                 val mode = settings.comicMode
+                val layout = comicLayout.value
                 val canDrawComic = !isOpenAiProvider && enabledSkills.any { it.id == ComicTools.SKILL }
                 val comic = comicAgent?.takeIf { canDrawComic || chat.entries.any { it.comicBookId != null } }?.invoke()
                 val comicGuide = if (comic == null) "" else buildString {
                     if (canDrawComic) append("创作可编辑漫画时先加载 v5-comic-page 再用 generate_comic，当前偏好${mode.title}，${mode.instruction}。")
+                    if (canDrawComic && mode == ComicMode.Page) {
+                        append("整页分镜偏好「${layout.title}」(${layout.name.lowercase()})，用户明确指定的构图优先。自由时根据叙事节奏逐页安排镜头和格形。")
+                    }
                     append("只有用户要求排字或制作有字漫画时才读取和修改漫画页。未实际看到校样不可声称已审图。")
                 }
                 val systemPrompt = files.systemPrompt() + skillPromptSection + "\n\n当前应用能力：" +
@@ -709,7 +723,7 @@ class ChatViewModel(
                 val comicSchema by lazy {
                     buildJsonArray {
                         standardTools.forEach(::add)
-                        if (canDrawComic) add(ComicTools.generate(mode))
+                        if (canDrawComic) add(ComicTools.generate(mode, layout))
                         add(ComicTools.read)
                         add(ComicTools.letter)
                     }
@@ -833,7 +847,10 @@ class ChatViewModel(
                                         val profile = net.pocketnai.domain.model.ModelCatalog.profileOf(p.model)
                                         buildJsonObject {
                                             put("image_provider", "novelai")
-                                            if (comicActive && canDrawComic) put("comic_mode", mode.title)
+                                            if (comicActive && canDrawComic) {
+                                                put("comic_mode", mode.title)
+                                                if (mode == ComicMode.Page) put("comic_layout", layout.name.lowercase())
+                                            }
                                             put("model", p.model.apiModelId); put("width", p.size.width); put("height", p.size.height)
                                             put("effort", p.effort.name.lowercase())
                                             put("steps", p.steps); put("guidance", p.guidance); put("max_images_per_message", ImageChatTools.MAX_IMAGES)
@@ -921,7 +938,7 @@ class ChatViewModel(
                                         if (!comicActive || !canDrawComic || images.openAiParams() != null ||
                                             secrets.any { it in call.arguments }) throw ChatFailure("当前无法创建漫画")
                                         comic.ready()
-                                        ComicTools.plan(call, mode)
+                                        ComicTools.plan(call, mode, layout)
                                     } else null
                                     if (labRequested || assistant.calls.any { it.name == "propose_artist_lab" })
                                         throw ChatFailure("抽卡需单独确认，不能混用普通生图")

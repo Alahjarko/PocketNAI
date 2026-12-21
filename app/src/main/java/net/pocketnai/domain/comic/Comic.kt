@@ -8,7 +8,7 @@ internal data class ComicBook(
     val title: String,
     val id: String = UUID.randomUUID().toString(),
     val style: String = "",
-    val pages: List<ComicPage> = listOf(ComicPage()),
+    val pages: List<ComicPage> = listOf(ComicPage(layout = Layout.Free)),
     val lastPage: String = "",
 ) {
     fun edit(page: ComicPage) = copy(pages = pages.map { if (it.id == page.id) page else it })
@@ -23,13 +23,19 @@ internal data class Panel(val name: String, val left: Float, val top: Float, val
 
 @Serializable
 internal enum class Layout(val title: String, val description: String, val panels: List<Panel>) {
-    Single("整页", "single full-page illustration", listOf(Panel("Full page", 0f, 0f, 1f, 1f))),
+    Single("单幅", "single full-page illustration", listOf(Panel("Full page", 0f, 0f, 1f, 1f))),
     Pair("双格", "two stacked panels", listOf(Panel("Top", 0f, 0f, 1f, .49f), Panel("Bottom", 0f, .51f, 1f, .49f))),
     Strip("三格", "three wide panels stacked vertically", listOf(
         Panel("Top", 0f, 0f, 1f, .32f), Panel("Middle", 0f, .34f, 1f, .32f), Panel("Bottom", 0f, .68f, 1f, .32f))),
     Grid("四格", "four panels, 2 by 2 grid", listOf(
         Panel("Top left", 0f, 0f, .49f, .49f), Panel("Top right", .51f, 0f, .49f, .49f),
         Panel("Bottom left", 0f, .51f, .49f, .49f), Panel("Bottom right", .51f, .51f, .49f, .49f))),
+    // The model draws all gutters in one image. There are no physical slots for individual shots.
+    Free("自由", "dynamic manga composition", Single.panels);
+
+    companion object {
+        val nativeChoices = listOf(Free, Single, Pair, Strip, Grid)
+    }
 }
 
 @Serializable
@@ -67,11 +73,27 @@ internal data class ComicPage(
     val letters: List<Letter> = emptyList(),
     val fullArt: String? = null,
     val bakedLetters: Boolean = false,
+    val composition: String = "",
 ) {
     val frames: List<Panel> get() = if (fullArt != null) Layout.Single.panels else layout.panels
     val paths: List<String> get() = fullArt?.let { listOf(it) } ?: pictures.take(frames.size)
     val overlays: List<Letter> get() = if (bakedLetters && fullArt != null) emptyList() else letters
-    val hasScene: Boolean get() = scenes.take(layout.panels.size).any { it.isNotBlank() }
+    val activeScenes: List<String> get() = if (layout == Layout.Free) scenes.filter { it.isNotBlank() }
+        else scenes.take(layout.panels.size)
+    val hasScene: Boolean get() = activeScenes.any { it.isNotBlank() }
+
+    fun switchLayout(next: Layout): ComicPage {
+        if (layout == next) return this
+        // Free scripts are in reading order. Grid slots are stored left-to-right, even on right-read pages.
+        val slots = scenes.toMutableList()
+        while (slots.size < 4) slots.add("")
+        if (rightToLeft && (layout == Layout.Grid || next == Layout.Grid) &&
+            (layout == Layout.Free || next == Layout.Free)) {
+            java.util.Collections.swap(slots, 0, 1)
+            java.util.Collections.swap(slots, 2, 3)
+        }
+        return copy(layout = next, scenes = slots)
+    }
     fun withLetter(value: Letter) = copy(letters = letters.map { if (it.id == value.id) value else it })
     fun panelFor(l: Letter): Int = layout.panels.indices.minBy { i ->
         val p = layout.panels[i]
@@ -90,8 +112,11 @@ internal data class ComicPage(
         val literal = entries.joinToString("\n\n") { it.text.trim().replace(Regex("\\n[ \\t]*\\n+"), "\n") }
         val visual = buildString {
             append("Manga page, ")
-            if (layout == Layout.Single) append("single full-page illustration, ")
-            else append("exactly ${layout.description}, narrow white gutters, ")
+            when (layout) {
+                Layout.Free -> append("${composition.trim().ifEmpty { layout.description }}, ")
+                Layout.Single -> append("single full-page illustration, ")
+                else -> append("exactly ${layout.description}, narrow white gutters, ")
+            }
             append(if (rightToLeft) "read right to left" else "read left to right")
             append(", top to bottom. ")
             if (entries.isEmpty()) append("Silent comic, no text, no speech bubbles. ")
@@ -106,7 +131,9 @@ internal data class ComicPage(
             val panels = if (rightToLeft && layout == Layout.Grid) listOf(1, 0, 3, 2) else layout.panels.indices.toList()
             for (i in panels) {
                 val p = layout.panels[i]
-                append("${p.name}: ${scenes[i].trim()}")
+                if (layout == Layout.Free) {
+                    append(activeScenes.joinToString("\n") { it.trim() })
+                } else append("${p.name}: ${scenes[i].trim()}")
                 for (l in entries.filter { panelFor(it) == i }) {
                     val row = when ((l.y - p.top) / p.height) { in 0f..0.33f -> "upper"; in .67f..1f -> "lower"; else -> "middle" }
                     val col = when ((l.x - p.left) / p.width) { in 0f..0.33f -> "left"; in .67f..1f -> "right"; else -> "center" }

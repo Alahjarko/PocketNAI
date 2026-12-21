@@ -23,6 +23,7 @@ import net.pocketnai.domain.chat.LlmProviderCatalog
 import net.pocketnai.domain.chat.ThinkingEffort
 import java.security.MessageDigest
 import java.util.UUID
+import net.pocketnai.domain.comic.Layout
 
 class LlmSettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("pocketnai_llm", Context.MODE_PRIVATE)
@@ -30,6 +31,10 @@ class LlmSettingsStore(context: Context) {
         get() = net.pocketnai.domain.chat.ComicMode.entries.firstOrNull { it.name == prefs.getString("comic_mode", null) }
             ?: net.pocketnai.domain.chat.ComicMode.Page
         set(value) { prefs.edit().putString("comic_mode", value.name).apply() }
+
+    internal var comicLayout: Layout
+        get() = Layout.entries.firstOrNull { it.name == prefs.getString("comic_layout", null) } ?: Layout.Free
+        set(value) { prefs.edit().putString("comic_layout", value.name).apply() }
 
     private val box = SecretBox("pocketnai_llm_secret_key")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }

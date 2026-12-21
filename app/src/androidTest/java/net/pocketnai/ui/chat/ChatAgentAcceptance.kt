@@ -49,6 +49,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
     var gate: CompletableDeferred<Unit>? = null
     var onReply: ((List<JsonObject>, JsonArray) -> JsonObject)? = null
     fun savedChat() = runBlocking { store.load(viewModel.state.value.current!!.id)!! }
+    fun savedLayout() = LlmSettingsStore(context).comicLayout
     fun savedMode() = LlmSettingsStore(context).comicMode
     val viewModel = ChatViewModel(settings, object : ChatClient {
         override suspend fun models(config: LlmConfig, apiKey: String) = emptyList<String>()

@@ -3,9 +3,13 @@
 只要脚本或提示词就直接交稿。出图前 get_generation_settings 核对服务、模型、画幅和剩余张数，勿擅自换服务。沿用确认、额度和停止规则，失败不补抽。
 
 ## 可编辑漫画
-用户要创作漫画时优先用 generate_comic，一次给出 title、style 和全部 pages。每页 layout 取 single、pair（上下）、strip（竖三格）、grid（田字四格）。scenes 按阅读顺序一格一条英文镜头描述，另传 negative_prompt。右读传 right_to_left=true。角色外观与画风放在 style，每格写景别、动作、光线和给对白预留的空白。先在心里保存逐格台词表，场景中不写文字、气泡或 Text:。
-- 整页多格：同页所有镜头合并成一张原生漫画，一次出图。不要拆成多页。优先竖幅。
-- 逐格拼页：同样传一页多条 scenes，应用自动逐格出图。上下格、竖三格优先横幅，田字格用竖幅，注意边缘裁切。禁止重复调用普通生图工具补画。
+用户要创作漫画时优先用 generate_comic，一次给出 title、style 和全部 pages。每页 scenes 按阅读顺序写英文镜头，另传 negative_prompt。右读传 right_to_left=true，镜头仍按故事先后提交。角色外观与画风放在 style，每个镜头写位置、景别、动作、光线和给对白留的空白。单独规划台词，场景和构图里不写原文、引号、气泡或 Text:。
+
+- 整页生成每页只画一张。先看用户对这页的要求，再用分镜偏好。默认 layout=free，按故事节奏决定每页镜头数，别把一个镜头拆成一页。构图用 composition 写清空间关系。停顿可以只用一幅，追逐可以用连续窄格，情绪转折可以用斜切、跨框或大幅留白。自由页不用套等宽网格。
+- 例如站台告别的中间一页可写为
+  {"layout":"free","composition":"Wide establishing panel across the top. A tall portrait on the left with two small diagonal insets to its right. A quiet narrow strip across the bottom.","scenes":["Top: a train pulls in through mist.","Left: the traveler turns back, scarf crossing the frame.","Upper right inset: a glance.","Lower right inset: fingers release a ticket.","Bottom: empty platform."],"negative_prompt":"watermark, lettering"}
+- 指定固定版式时 layout 用 single（单幅）、pair（上下）、strip（竖三格）、grid（田字四格），每格一条 scenes，省略 composition。每页可以不同。
+- 逐格拼页只用固定版式，应用自动逐格出图。上下格、竖三格优先横幅，田字格用竖幅，注意边缘裁切。禁止重复调用普通生图工具补画。
 - 有对白时用返回的 book_id 调 read_comic_page，按实际画面分格，整页原生分界可能偏离模板。收到校样后找出人物脸部、动作和格线，按整页左上 0,0 到右下 1,1 的坐标列入 avoid。仅排字时按脚本留白估排，明确未看图。取消后停止。
 - 每页用最新 revision 一次调用 letter_comic_page。letters 逐条填原文、kind（speech 对白、thought 心声、caption 旁白、sound 拟声）、气泡中心 x/y、size（常用 0.035–0.045）。对白和心声填 speaker、tail（up_left、up_right、down_left、down_right）指向说话人。按阅读顺序排，必要时手动换行。用户原文不要改写。
 - 返回的 bounds 是实际排版范围。收到合成校样后复核遮脸、串格、尾尖和顺序。用返回的 id 和新 revision 只修改有问题的层，重新提供 avoid，不重画底图。每轮最多看四页。没有校样不能声称已审图。

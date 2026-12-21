@@ -22,17 +22,27 @@ import net.pocketnai.ui.generate.GenerateViewModel
 import net.pocketnai.ui.settings.SettingsEditorSheet
 
 @Composable
+internal fun ComicLayoutPicker(selected: Layout, enabled: Boolean = true, select: (Layout) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Layout.nativeChoices.forEach { layout ->
+            FilterChip(selected == layout, { if (layout != selected) select(layout) }, { Text(layout.title) },
+                enabled = enabled, modifier = Modifier.testTag("comic-layout-${layout.name}"))
+        }
+    }
+}
+
+@Composable
 internal fun ScriptSheet(book: ComicBook, page: ComicPage, close: () -> Unit, save: (ComicBook) -> Unit) {
     var style by remember { mutableStateOf(book.style) }
     var script by remember { mutableStateOf(page) }
+    var freeText by remember { mutableStateOf<String?>(null) }
     SettingsEditorSheet("分镜", Icons.Outlined.Dashboard, close, onSave = {
         save(book.copy(style = style).edit(script))
         true
     }) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Layout.entries.forEach { layout ->
-                FilterChip(script.layout == layout, { script = script.copy(layout = layout) }, { Text(layout.title) })
-            }
+        ComicLayoutPicker(script.layout) { layout ->
+            script = script.switchLayout(layout)
+            freeText = null
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("从右向左读", Modifier.weight(1f))
@@ -40,9 +50,16 @@ internal fun ScriptSheet(book: ComicBook, page: ComicPage, close: () -> Unit, sa
         }
         OutlinedTextField(style, { style = it }, Modifier.fillMaxWidth(),
             label = { Text("全书画风与设定") }, minLines = 2)
-        script.layout.panels.indices.forEach { i ->
+        if (script.layout == Layout.Free) {
+            OutlinedTextField(script.composition, { script = script.copy(composition = it) },
+                Modifier.fillMaxWidth().testTag("comic-composition"), label = { Text("页面构图") }, minLines = 2)
+            OutlinedTextField(freeText ?: script.scenes.joinToString("\n").trimEnd('\n'), { text ->
+                freeText = text
+                script = script.copy(scenes = text.lines())
+            }, Modifier.fillMaxWidth().testTag("comic-script"), label = { Text("分镜脚本") }, minLines = 4)
+        } else script.layout.panels.indices.forEach { i ->
             val label = when (script.layout) {
-                Layout.Single -> "整页画面"
+                Layout.Free, Layout.Single -> "整页画面"
                 Layout.Pair -> listOf("上格", "下格")[i]
                 Layout.Strip -> listOf("上格", "中格", "下格")[i]
                 Layout.Grid -> listOf("左上", "右上", "左下", "右下")[i]

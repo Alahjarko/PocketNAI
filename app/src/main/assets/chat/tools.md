@@ -6,7 +6,7 @@
 
 ## generate_comic
 
-用户要创作可编辑的漫画时优先使用此工具，按当前偏好提交分镜。整页多格每页一张，逐格拼页每格一张。完成后按需 read_comic_page 查看画面，用 letter_comic_page 本地嵌字。只改文字不重新生图。
+用户要创作可编辑的漫画时优先使用此工具，按当前偏好提交分镜。整页生成每页一张，默认 free，由剧情决定每页格数与构图。逐格拼页按固定版式每格一张。完成后按需 read_comic_page 查看画面，用 letter_comic_page 本地嵌字。只改文字不重新生图。
 
 ## generate_image
 

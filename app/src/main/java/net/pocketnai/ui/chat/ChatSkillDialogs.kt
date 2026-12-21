@@ -24,6 +24,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.pocketnai.domain.chat.ChatSkill
+import net.pocketnai.domain.chat.ComicMode
+import net.pocketnai.ui.comic.ComicLayoutPicker
 import net.pocketnai.domain.chat.ChatSkillTool
 import net.pocketnai.ui.settings.*
 
@@ -145,7 +147,7 @@ internal fun ChatSkillsSheet(
                             )
                             if (skill.id == net.pocketnai.domain.chat.ComicTools.SKILL) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    net.pocketnai.domain.chat.ComicMode.entries.forEach { mode ->
+                                    ComicMode.entries.forEach { mode ->
                                         FilterChip(state.comicMode == mode, { viewModel.selectComicMode(mode) },
                                             label = { Text(mode.title) }, enabled = !state.busy,
                                             leadingIcon = if (state.comicMode == mode) {
@@ -153,6 +155,10 @@ internal fun ChatSkillsSheet(
                                             } else null,
                                             modifier = Modifier.testTag("comic-mode-${mode.name}"))
                                     }
+                                }
+                                if (state.comicMode == ComicMode.Page) {
+                                    val layout by viewModel.comicLayout.collectAsStateWithLifecycle()
+                                    ComicLayoutPicker(layout, !state.busy, viewModel::selectComicLayout)
                                 }
                             }
                             Row(
