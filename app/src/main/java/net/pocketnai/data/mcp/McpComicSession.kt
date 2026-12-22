@@ -5,29 +5,53 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.mcp.McpProtocol
+import net.pocketnai.domain.comic.ComicPage
 import net.pocketnai.ui.comic.ComicAgent
 import net.pocketnai.ui.comic.ComicReview
 
 /** One explicitly selected draft per connection. Re-selecting it invalidates old revisions. */
-internal class McpComicSession(val bookId: String, val lettering: Boolean, private val agent: ComicAgent) {
+internal class McpComicSession(
+    val bookId: String, val lettering: Boolean, internal val agent: ComicAgent, val append: Boolean = false,
+    val starter: ComicPage? = null,
+) {
     private val lock = Mutex()
     private val chat = ChatConversation("mcp", updatedAt = 0, entries = listOf(
         ChatEntry("shared", wireMessage("tool", ""), comicBookId = bookId)
     ))
 
+    // A newly attached page can be lettered without downloading a proof first. A read,
+    // edit, or permission change invalidates its initial token, just like a normal revision.
+    private val initial = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, String>>()
+
+    suspend fun added(job: String, first: Int, pages: List<ComicPage>) = lock.withLock {
+        if (lettering) pages.forEachIndexed { i, page ->
+            initial[first + i] = job to agent.issueRevision(page)
+        }
+    }
+
+    fun revisions(job: String, first: Int, count: Int) = buildJsonArray {
+        for (number in first until first + count) {
+            val (owner, revision) = initial[number] ?: continue
+            if (owner == job) add(buildJsonObject { put("page", number); put("revision", revision) })
+        }
+    }
+
     fun info(): JsonObject? = agent.shelf.value?.find { it.id == bookId }?.let { book ->
+        val count = if (starter != null && book.pages.singleOrNull() == starter) 0 else book.pages.size
         buildJsonObject {
-            put("book_id", bookId); put("title", book.title); put("pages", book.pages.size)
-            put("can_letter", lettering)
+            put("book_id", bookId); put("title", book.title); put("pages", count)
+            put("can_letter", lettering); put("can_append", append); put("next_page", count + 1)
         }
     }
 
     suspend fun call(name: String, args: JsonObject, active: () -> Boolean): JsonObject = lock.withLock {
         if (!active() || args.string("book_id") != bookId) throw McpToolFailure("请在本机助手连接中选择要共享的漫画")
         if (name == ComicTools.LETTER && !lettering) throw McpToolFailure("本次漫画仅供审图，未授权修改文字")
-        if (name !in setOf(ComicTools.READ, ReviewTools.REGION, ComicTools.LETTER)) throw McpToolFailure("不支持此操作")
+        if (name !in setOf(ComicTools.READ, ReviewTools.REGION, ComicTools.LETTER, ComicProjectTools.OUTLINE)) throw McpToolFailure("不支持此操作")
         try {
             val (_, data) = agent.handle(ToolCall("mcp", name, args.toString()), chat, canCommit = active) { _, _ -> ComicReview.Vision }
+            if (name == ComicTools.READ || name == ComicTools.LETTER)
+                args.getValue("page").jsonPrimitive.intOrNull?.let { initial.remove(it) }
             val images = agent.takeToolImages()
             if (!active()) throw McpToolFailure("本次漫画共享已结束")
             McpProtocol.visual(Json.parseToJsonElement(data).jsonObject, images)

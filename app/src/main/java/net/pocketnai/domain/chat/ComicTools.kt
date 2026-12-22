@@ -120,25 +120,11 @@ internal object ComicTools {
         val pages = args.getValue("pages").jsonArray.also { if (it.size !in 1..MAX_PAGES) throw ChatFailure("一次请规划 1–$MAX_PAGES 页") }.map { row ->
             val p = row.jsonObject
             require(p.keys.all { it in generationFields || it in setOf("layout", "composition", "scenes", "right_to_left") })
-            val layout = if ("layout" !in p && mode == ComicMode.Page) preferred
-                else Layout.entries.single { it.name.equals(p.string("layout"), true) }
-            if (layout == Layout.Free && mode != ComicMode.Page) throw ChatFailure("自由分镜需要整页生成")
-            val composition = if ("composition" in p) p.text("composition", 4000, true) else ""
-            if (composition.isNotEmpty() && layout != Layout.Free) throw ChatFailure("自定义构图请用 free 版式")
-            val rtl = p["right_to_left"]?.jsonPrimitive?.boolean ?: false
-            val scenes = p.getValue("scenes").jsonArray
-            if (scenes.isEmpty() || (layout != Layout.Free && scenes.size != layout.panels.size))
-                throw ChatFailure("分镜数量与版式不符")
-            val slots = MutableList(if (layout == Layout.Free) scenes.size else 4) { "" }
-            scenes.forEachIndexed { i, value ->
-                require(value.jsonPrimitive.isString && value.jsonPrimitive.content.length in 1..4000 && value.jsonPrimitive.content.isNotBlank())
-                slots[if (rtl && layout == Layout.Grid) i xor 1 else i] = value.jsonPrimitive.content
-            }
-            val page = ComicPage(layout = layout, rightToLeft = rtl, scenes = slots, composition = composition)
+            val page = parsePage(p, mode, preferred)
             val whole = page.prompt(style, false)
-            if (layout == Layout.Free && net.pocketnai.domain.prompt.NovelAiTextPrompt.appendAutomatic(whole, emptyList(), false) != whole)
+            if (page.layout == Layout.Free && net.pocketnai.domain.prompt.NovelAiTextPrompt.appendAutomatic(whole, emptyList(), false) != whole)
                 throw ChatFailure("请把引号内的台词移至排字工具")
-            val prompts = if (mode == ComicMode.Page) listOf(whole) else slots.take(scenes.size).map {
+            val prompts = if (mode == ComicMode.Page) listOf(whole) else page.activeScenes.map {
                 "Single borderless manga panel, no text, no speech bubbles, $style\n$it"
             }
             for (prompt in prompts) images += buildJsonObject {
@@ -151,7 +137,27 @@ internal object ComicTools {
         ComicPlan(ComicBook(title, style = style, pages = pages), mode, batch, images.size, appendTo, newBook)
     }
 
-    private fun JsonObject.text(key: String, max: Int, blank: Boolean = false) =
+    fun parsePage(p: JsonObject, mode: ComicMode, preferred: Layout, existingArt: Boolean = false): ComicPage {
+        val layout = if ("layout" !in p && mode == ComicMode.Page) preferred
+            else Layout.entries.single { it.name.equals(p.string("layout"), true) }
+        if (layout == Layout.Free && mode != ComicMode.Page) throw ChatFailure("自由分镜需要整页生成")
+        val composition = if ("composition" in p) p.text("composition", 4000, true) else ""
+        if (composition.isNotEmpty() && layout != Layout.Free) throw ChatFailure("自定义构图请用 free 版式")
+        val rtl = p["right_to_left"]?.jsonPrimitive?.boolean ?: false
+        if (existingArt && "scenes" !in p)
+            return ComicPage(layout = layout, rightToLeft = rtl, composition = composition)
+        val scenes = p.getValue("scenes").jsonArray
+        if (scenes.isEmpty() || (layout != Layout.Free && scenes.size != layout.panels.size))
+            throw ChatFailure("分镜数量与版式不符")
+        val slots = MutableList(if (layout == Layout.Free) scenes.size else 4) { "" }
+        scenes.forEachIndexed { i, value ->
+            require(value.jsonPrimitive.isString && value.jsonPrimitive.content.length in 1..4000 && value.jsonPrimitive.content.isNotBlank())
+            slots[if (rtl && layout == Layout.Grid) i xor 1 else i] = value.jsonPrimitive.content
+        }
+        return ComicPage(layout = layout, rightToLeft = rtl, scenes = slots, composition = composition)
+    }
+
+    fun JsonObject.text(key: String, max: Int, blank: Boolean = false) =
         getValue(key).jsonPrimitive.let { require(it.isString && (blank || it.content.isNotBlank()) && it.content.length <= max); it.content.trim() }
 
     inline fun <T> parse(block: () -> T): T = try { block() }

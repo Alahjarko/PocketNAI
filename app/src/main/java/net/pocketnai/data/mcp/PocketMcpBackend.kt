@@ -60,6 +60,8 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
     }
     private fun secrets() = listOfNotNull(container.credentialStore.load()?.token, container.openAiImageSettings.apiKey()).filter { it.isNotBlank() }
     private fun rejectSecrets(text: String) { if (secrets().any { text.contains(it) }) throw McpToolFailure("生成内容不能包含账户凭据") }
+    override fun newComicAgent() = container.newComicAgent().also { it.otherPlans = container.chatStore::otherComicPlans }
+    override suspend fun comicPath(imageId: String) = referencePath(imageId)
     private suspend fun referencePath(imageId: String): String {
         val detail = container.generationRepository.loadDetail(imageId) ?: throw McpToolFailure("参考图已被删除")
         if (container.settingsStore.sfwMode.value && SfwPolicy.isSensitive(detail.generation))

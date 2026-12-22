@@ -23,6 +23,10 @@ data class McpImageJob(
     val imageIds: List<String> = emptyList(),
     val characterDetails: String = "",
     val imageCount: Int = 1,
+    val bookId: String? = null,
+    val firstPage: Int = 0,
+    val pagesAdded: Int = 0,
+    val plannedPages: Int = 0,
     val region: net.pocketnai.domain.chat.Area? = null,
 ) {
     companion object {

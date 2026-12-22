@@ -47,7 +47,15 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
     val bitmap = Bitmap.createBitmap(16, 24, Bitmap.Config.ARGB_8888).apply { eraseColor(0xff3e5c82.toInt()) }
     val imageBytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     bitmap.recycle()
+    val launch = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val shelf = net.pocketnai.data.comic.ComicStore(context.filesDir, launch)
+    File(context.filesDir, "proof.png").writeBytes(imageBytes)
     val backend = object : McpImageBackend {
+        override fun newComicAgent() = net.pocketnai.ui.comic.ComicAgent(shelf, { File(context.filesDir, it) }) { true }
+        override suspend fun comicPath(imageId: String): String {
+            check(imageId == "offline-image" || imageId == "private-image-id")
+            return "proof.png"
+        }
         override suspend fun inspect(imageId: String, beforeId: String?, region: net.pocketnai.domain.chat.Area?): List<Pair<String, String>> {
             check(imageId == "private-image-id" && beforeId == "offline-image" && region?.left == .2f)
             return listOf("局部" to "data:image/jpeg;base64,YQ==", "原图" to "data:image/jpeg;base64,Yg==")
@@ -79,7 +87,6 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
             return McpImageData(imageBytes, "image/png", 16, 24)
         }
     }
-    val launch = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val manager = LocalMcpManager(context, backend, serviceStart = { launch.launch { it.attach() } })
     var token = ""
     suspend fun awaitState(predicate: () -> Boolean) { withTimeout(6000) { while (!predicate()) delay(20) } }
@@ -262,6 +269,11 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
             put("ref_id", galleryRef); put("before_ref_id", reference); put("region", region)
         }
         check(tool("inspect_image", inspect).getValue("isError").jsonPrimitive.boolean)
+        val restricted = buildJsonObject {
+            put("request_id", "comic-gallery"); put("title", "restricted")
+            put("pages", buildJsonArray { add(buildJsonObject { put("ref_ids", buildJsonArray { add(galleryRef) }) }) })
+        }
+        check(tool("create_comic", restricted).getValue("isError").jsonPrimitive.boolean)
         manager.allowView(galleryRef.jsonPrimitive.content, true)
         val proof = tool("inspect_image", inspect)
         check(proof.getValue("structuredContent").jsonObject.getValue("image_order").jsonArray.size == 2)
@@ -289,6 +301,73 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val second = tool("get_image_result", buildJsonObject { put("job_id", batchId); put("image_index", 2) })
         assertThat(second.toString()).contains("$batchId:2")
         assertThat(generated.get()).isEqualTo(4)
+        // Drive the entire authoring workflow through JSON-RPC, including direct-generation mode.
+        fun json(s: String) = Json.parseToJsonElement(s).jsonObject
+        fun failed(name: String, params: JsonObject) = tool(name, params).getValue("isError").jsonPrimitive.boolean
+        val create = json("""{"request_id":"comic-01","title":"海","pages":[{"ref_ids":["$reference"],
+            "letters":[{"text":"早安","kind":"caption","x":0.5,"y":0.25}]}]}""")
+        val created = info(tool("create_comic", create))
+        val bookId = created.getValue("book_id").jsonPrimitive.content
+        check(created.getValue("pages_added").jsonPrimitive.int == 1)
+        check(info(tool("create_comic", create)) == created)
+        check(shelf.books.value!!.single().pages.single().letters.single().text == "早安")
+        val append = json("""{"request_id":"comic-02","book_id":"$bookId","mode":"panels",
+            "pages":[{"layout":"pair","ref_ids":["$batchId:1","$batchId:2"]}]}""")
+        check(info(tool("append_comic_pages", append)).getValue("first_page").jsonPrimitive.int == 2)
+        val appended = info(tool("append_comic_pages", append))
+        check(appended.getValue("next_page").jsonPrimitive.int == 3)
+        check(failed("append_comic_pages", JsonObject(append + ("book_id" to JsonPrimitive("another")))))
+        check(shelf.books.value!!.single().pages.size == 2)
+        val page = json("""{"book_id":"$bookId","page":2}""")
+        val issued = appended.getValue("page_revisions").jsonArray.single().jsonObject
+        val letter = JsonObject(page + ("revision" to issued.getValue("revision")) + ("letters" to
+            Json.parseToJsonElement("""[{"text":"出发","kind":"speech","x":0.45,"y":0.2}]""")))
+        val proofAfter = tool("letter_comic_page", letter)
+        check(proofAfter.getValue("content").jsonArray.size >= 3)
+        check(failed("letter_comic_page", letter))
+        check("出发" in info(tool("read_comic_page", page)).toString())
+        check("出发" in info(tool("read_comic_outline", json("{}"))).toString())
+        check(generated.get() == 4)
+        val generate = json("""{"request_id":"comic-03","pages":[{"scenes":["waves","sunset"],
+            "letters":[{"text":"黄昏","kind":"caption","x":0.5,"y":0.2}]}]}""")
+        val planned = info(tool("generate_comic", generate))
+        val draw = planned.getValue("job_id").jsonPrimitive.content
+        delay(200)
+        check(store.read(draw)!!.state == McpImageJob.PENDING && generated.get() == 4)
+        check("黄昏" !in store.read(draw)!!.prompt)
+        manager.approve(draw)
+        awaitState { store.read(draw)?.state == McpImageJob.SUCCEEDED }
+        val drawn = info(tool("get_image_task", buildJsonObject { put("job_id", draw) }))
+        check(drawn["book_id"] == JsonPrimitive(bookId) && drawn["next_page"] == JsonPrimitive(4))
+        check(shelf.books.value!!.single().pages.last().letters.single().text == "黄昏")
+        check(info(tool("generate_comic", generate)) == drawn && generated.get() == 5)
+        val fresh = json("""{"request_id":"comic-04","new_book":true,"title":"风",
+            "mode":"panels","pages":[{"layout":"pair","scenes":["sky","field"]}]}""")
+        val next = info(tool("generate_comic", fresh)).getValue("job_id").jsonPrimitive.content
+        awaitState { !manager.state.value.executing }
+        manager.approve(next)
+        awaitState { store.read(next)?.state == McpImageJob.SUCCEEDED }
+        check(shelf.books.value!!.size == 2 && shelf.books.value!!.first().pages.single().paths.size == 2)
+        val list = info(tool("list_comics", json("{}")))
+        check(list.getValue("books").jsonArray.size == 1 && bookId !in list.toString())
+        check(failed("read_comic_page", page))
+        val pending = info(tool("generate_comic", JsonObject(generate + ("request_id" to JsonPrimitive("comic-05")))))
+        manager.shareComic(McpComicSession(bookId, false, backend.newComicAgent()))
+        check(failed("append_comic_pages", JsonObject(append + ("request_id" to JsonPrimitive("comic-06")))))
+        val pendingDraw = pending.getValue("job_id").jsonPrimitive.content
+        awaitState { !manager.state.value.executing }
+        manager.approve(pendingDraw)
+        awaitState { store.read(pendingDraw)?.state == McpImageJob.FAILED }
+        check(generated.get() == 7)
+        val blankArgs = json("""{"request_id":"comic-07","title":"短篇"}""")
+        val blank = info(tool("create_comic", blankArgs))
+        check(blank["next_page"] == JsonPrimitive(1) && blank["pages_added"] == JsonPrimitive(0))
+        val blankId = blank.getValue("book_id")
+        val first = JsonObject(append + ("request_id" to JsonPrimitive("comic-08")) + ("book_id" to blankId))
+        check(info(tool("append_comic_pages", first))["first_page"] == JsonPrimitive(1))
+        check(shelf.books.value!!.first().pages.single().paths == listOf("proof.png", "proof.png"))
+        check(info(tool("create_comic", blankArgs))["book_id"] == blankId)
+        check(generated.get() == 7 && shelf.books.value!!.size == 3)
         val pendingId = McpJobStore.digest("recovered-task-003")
         store.write(McpImageJob(pendingId, "fixture", 0, "fixture", "test", description = "fixture", quote = "none"))
         store.recover()

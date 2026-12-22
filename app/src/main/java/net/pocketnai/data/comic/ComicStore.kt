@@ -65,6 +65,31 @@ internal class ComicStore(directory: File, private val scope: CoroutineScope) {
         catch (_: Exception) { throw ChatFailure("漫画保存失败，已停止续画") }
     }
 
+    /** Compare the page order, retaining any concurrent local edits to existing pages. */
+    suspend fun addPages(draft: ComicBook, expected: List<String>, starter: ComicPage?, active: () -> Boolean) {
+        require(draft.pages.isNotEmpty())
+        withContext(Dispatchers.Main.immediate) {
+            state.update { list ->
+                val books = list ?: throw ChatFailure("漫画草稿暂不可用")
+                val current = books.find { it.id == draft.id }
+                if (!active()) throw ChatFailure("本次漫画授权已结束")
+                if ((current == null) != expected.isEmpty() || current?.pages.orEmpty().map { it.id } != expected)
+                    throw ChatFailure("漫画已删除或页序已变化，请重新检查")
+                if (current?.pages?.any { it.id == rendering.value } == true)
+                    throw ChatFailure("漫画正在绘制，请稍后再试")
+                if (starter != null && current?.pages?.singleOrNull() != starter)
+                    throw ChatFailure("空白首页已修改，请重新检查")
+                val updated = when {
+                    current == null -> draft
+                    starter != null -> current.copy(pages = draft.pages, lastPage = draft.pages.first().id)
+                    else -> current.copy(pages = current.pages + draft.pages)
+                }
+                listOf(updated) + books.filterNot { it.id == draft.id }
+            }
+        }
+        flush()
+    }
+
     fun save(book: ComicBook) {
         state.update { books -> books?.let { listOf(book) + it.filterNot { old -> old.id == book.id } } }
     }

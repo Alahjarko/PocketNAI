@@ -223,7 +223,7 @@ private fun SharedComicCard(manager: LocalMcpManager, state: LocalMcpManager.Sta
     SettingsCard {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("共享漫画校样", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text("漫画创作", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 TextButton(onClick = { selecting = true }) { Text(if (book == null) "选择漫画" else "更换") }
                 if (state.comicId != null) IconButton(onClick = { manager.shareComic(null) }) {
                     Icon(Icons.Default.Close, "结束共享")
@@ -232,9 +232,15 @@ private fun SharedComicCard(manager: LocalMcpManager, state: LocalMcpManager.Sta
             if (book != null) {
                 Text("${book.title} · ${book.pages.size} 页")
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("允许追加页面", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(state.appending, { enabled ->
+                        manager.shareComic(McpComicSession(book.id, state.lettering, manager.newComicAgent(), enabled))
+                    })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("允许修改文字图层", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(state.lettering, { enabled ->
-                        manager.shareComic(McpComicSession(book.id, enabled, container.newComicAgent()))
+                        manager.shareComic(McpComicSession(book.id, enabled, manager.newComicAgent(), state.appending))
                     })
                 }
             }
@@ -246,7 +252,7 @@ private fun SharedComicCard(manager: LocalMcpManager, state: LocalMcpManager.Sta
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(books.orEmpty(), key = { it.id }) { choice ->
                     TextButton(onClick = {
-                        manager.shareComic(McpComicSession(choice.id, false, container.newComicAgent()))
+                        manager.shareComic(McpComicSession(choice.id, false, manager.newComicAgent()))
                         selecting = false
                     }, modifier = Modifier.fillMaxWidth()) {
                         Text("${choice.title} · ${choice.pages.size} 页")

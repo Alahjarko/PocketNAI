@@ -43,6 +43,32 @@ class ComicAgent internal constructor(
     internal val shelf get() = store.books
     internal var otherPlans: suspend (String) -> Set<String> = { emptySet() }
 
+    internal fun issueRevision(page: ComicPage): String = UUID.randomUUID().toString().also {
+        versions[page.id] = it to page
+    }
+
+    internal suspend fun checkAppend(bookId: String, expected: List<String>, starter: ComicPage?) {
+        if (bookId in otherPlans("mcp")) throw ChatFailure("请先在绘伴完成已有漫画计划")
+        val current = shelf.value?.find { it.id == bookId }
+        if (starter != null && current?.pages?.singleOrNull() != starter) throw ChatFailure("空白首页已修改，请重新检查")
+        if ((current == null) != expected.isEmpty() || current?.pages.orEmpty().map { it.id } != expected)
+            throw ChatFailure("漫画已删除或页序已变化，请重新检查")
+    }
+
+    internal suspend fun addPages(draft: ComicBook, expected: List<String>, starter: ComicPage?, active: () -> Boolean) {
+        checkAppend(draft.id, expected, starter)
+        val paths = draft.pages.flatMap { it.paths }.filter { it.isNotBlank() }.distinct()
+        if (!allowed(paths)) throw ChatFailure("当前页面受 SFW 模式保护")
+        withContext(Dispatchers.IO) {
+            for (path in paths) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(resolve(path).path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw ChatFailure("漫画底图已失效")
+            }
+        }
+        store.addPages(draft, expected, starter, active)
+    }
+
     private suspend fun pendingBooks(chat: ChatConversation): Set<String> {
         val pending = chat.entries.asSequence().flatMap { it.allNestedEntries() }
             .mapNotNull { it.comicQueue?.work?.bookId }.toSet()
