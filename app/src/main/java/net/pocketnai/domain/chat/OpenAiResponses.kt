@@ -28,7 +28,29 @@ internal object OpenAiResponses {
         private val outputs = mutableMapOf<String, JsonArray>()
 
         fun remember(id: String, reply: JsonObject) {
-            (reply[OUTPUT] as? JsonArray)?.let { outputs[id] = it }
+            val output = reply[OUTPUT] as? JsonArray ?: return
+            // Native replay bypasses the persisted assistant wire. Never reinsert
+            // echoed notes from commentary alongside an otherwise valid tool call.
+            val text = reply.string("content").orEmpty()
+            val visible = ComicEcho.visible(text)
+            if (visible == text) {
+                outputs[id] = output
+                return
+            }
+            outputs[id] = buildJsonArray {
+                var added = false
+                for (item in output) {
+                    if (item.jsonObject.string("type") != "message") add(item)
+                    else if (!added && visible.isNotBlank()) {
+                        add(buildJsonObject {
+                            put("role", "assistant")
+                            put("phase", "commentary")
+                            put("content", visible)
+                        })
+                        added = true
+                    }
+                }
+            }
         }
 
         fun project(entries: List<ChatEntry>): List<ChatEntry> {

@@ -9,7 +9,7 @@ internal object ComicContext {
     private data class PageResult(val book: String, val number: Int, val data: JsonObject) {
         val key get() = book to number
 
-        fun summary(latest: Boolean, active: Boolean) = buildJsonObject {
+        fun summary(latest: Boolean) = buildJsonObject {
             put("book_id", book)
             put("page", number)
             data["ref_id"]?.let { put("ref_id", it) }
@@ -17,15 +17,32 @@ internal object ComicContext {
             if (!latest) {
                 put("superseded", true)
             } else {
-                if (active) put("revision", data.getValue("revision"))
+                put("revision", data.getValue("revision"))
                 put("review", if (data.string("review") == "preview_attached") "previous_preview" else "text_only")
                 put("letters", buildJsonArray {
                     for (letter in data.getValue("letters").jsonArray) {
                         add(JsonObject(letter.jsonObject.filterKeys {
-                            it == "speaker" || it == "text" || (active && it == "id")
+                            it == "speaker" || it == "text" || it == "id"
                         }))
                     }
                 })
+            }
+        }
+
+        fun note(latest: Boolean) = buildString {
+            append("第${number}页")
+            data["panel"]?.let { append(" 格$it") }
+            data["ref_id"]?.let { append(" $it") }
+            if (!latest) {
+                append("（已替换）")
+                return@buildString
+            }
+            if (data.string("review") == "preview_attached") append("（曾附校样）")
+            for (item in data.getValue("letters").jsonArray) {
+                val letter = item.jsonObject
+                append(' ')
+                letter.string("speaker")?.takeIf { it.isNotBlank() }?.let { append(JsonPrimitive(it)).append('·') }
+                append(JsonPrimitive(letter.string("text").orEmpty()))
             }
         }
     }
@@ -40,7 +57,7 @@ internal object ComicContext {
     }
 
     fun project(entries: List<ChatEntry>, activeStart: Int = entries.indexOfLast { it.role == "user" }): List<ChatEntry> {
-        if (entries.none { it.comicBookId != null }) return entries
+        if (entries.none { it.comicBookId != null || it.hasComicEcho }) return entries
         // Only compact complete, successful page-only batches. Never split parallel calls or hide an error.
         val batches = mutableMapOf<Int, List<PageResult>>()
         for ((i, entry) in entries.withIndex()) {
@@ -54,7 +71,6 @@ internal object ComicContext {
             }
             if (results.size == calls.size) batches[i] = results
         }
-        if (batches.isEmpty()) return entries
         // Retain full geometry for the latest four pages. On long reviews, retire only
         // complete batches before the working window, never individual parallel calls.
         val latest = mutableMapOf<Pair<String, Int>, Int>()
@@ -67,19 +83,42 @@ internal object ComicContext {
         }
         val longReview = latest.values.count { it >= activeStart } > ImageChatTools.MAX_IMAGES
         val keepFrom = if (longReview) full.minOrNull() ?: activeStart else activeStart
-        return buildList {
+        return buildList<ChatEntry> {
+            // Like attachment metadata, quote retired pages as reference data on the
+            // originating request. Never teach the model to reply with a page dump.
+            var origin = -1
+            val notes = linkedMapOf<String, MutableList<String>>()
+            fun flushNotes() {
+                if (notes.isEmpty()) return
+                val request = get(origin)
+                val text = buildString {
+                    append(request.content).append("\n\n").append(ComicEcho.NOTES_START)
+                    for ((book, pages) in notes) {
+                        append("\n作品 ").append(JsonPrimitive(book))
+                        pages.forEach { append('\n').append(it.replace("【", "\\u3010")) }
+                    }
+                    append('\n').append(ComicEcho.NOTES_END)
+                }
+                set(origin, request.copy(wire = JsonObject(request.wire + ("content" to JsonPrimitive(text)))))
+                notes.clear()
+            }
             var i = 0
             while (i < entries.size) {
                 val entry = entries[i]
                 val batch = batches[i]
                 if (batch == null) {
-                    add(entry)
+                    if (entry.role == "user") {
+                        flushNotes()
+                        origin = size
+                    }
+                    if (!entry.hasComicEcho || entry.content.isNotBlank() || entry.calls.isNotEmpty()) {
+                        add(entry.withoutComicEcho())
+                    }
                     i++
                     continue
                 }
-                val active = i + batch.size >= keepFrom
-                if (active) add(entry)
-                val history = mutableListOf<JsonObject>()
+                val active = origin < 0 || i + batch.size >= keepFrom
+                if (active) add(entry.withoutComicEcho())
                 for ((j, page) in batch.withIndex()) {
                     val index = i + 1 + j
                     val last = latest[page.key] == index
@@ -88,20 +127,19 @@ internal object ComicContext {
                         if (index in full) {
                             add(reply)
                         } else {
-                            val content = JsonPrimitive(page.summary(last, true).toString())
+                            val content = JsonPrimitive(page.summary(last).toString())
                             add(reply.copy(wire = JsonObject(reply.wire + ("content" to content))))
                         }
-                    } else if (last || "ref_id" in page.data) history += page.summary(last, false)
+                    } else if (last || "ref_id" in page.data) {
+                        notes.getOrPut(page.book) { mutableListOf() }.add(page.note(last))
+                    }
                 }
-                if (!active) {
-                    val text = buildString {
-                        append(entry.content)
-                        if (history.isNotEmpty()) append("\n漫画页历史快照（修改前重新读取）：${JsonArray(history)}")
-                    }.trim()
-                    if (text.isNotEmpty()) add(entry.copy(wire = wireMessage("assistant", text)))
+                if (!active && entry.content.isNotBlank()) {
+                    add(entry.copy(wire = wireMessage("assistant", entry.content)))
                 }
                 i += batch.size + 1
             }
+            flushNotes()
         }
     }
 }

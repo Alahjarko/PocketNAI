@@ -84,7 +84,12 @@ data class ChatEntry(
 ) {
     val comicIds: List<String> get() = comicBookId?.let { linkedComicIds + it } ?: linkedComicIds
     val role: String get() = wire.string("role").orEmpty()
-    val content: String get() = wire.string("content").orEmpty()
+    @kotlinx.serialization.Transient
+    val content: String = wire.string("content").orEmpty().let { if (role == "assistant") ComicEcho.visible(it) else it }
+    internal val hasComicEcho: Boolean get() = role == "assistant" && content != wire.string("content").orEmpty()
+    internal fun withoutComicEcho(): ChatEntry =
+        if (!hasComicEcho) this else copy(wire = JsonObject(wire + ("content" to JsonPrimitive(content))))
+
     val reasoning: String get() = wire.string("reasoning_content") ?: wire.string("reasoning").orEmpty()
     val calls: List<ToolCall> get() = (wire["tool_calls"] as? JsonArray).orEmpty().mapNotNull {
         val obj = it as? JsonObject ?: return@mapNotNull null
@@ -98,7 +103,7 @@ data class ChatEntry(
 fun interruptedChatEntry(id: String, partial: JsonObject?, notice: String): ChatEntry? {
     if (partial == null) return null
     val wire = JsonObject(ChatProtocol.assistant(partial).filterKeys { it != "tool_calls" })
-    val entry = ChatEntry(id, wire, notice = notice)
+    val entry = ChatEntry(id, wire, notice = notice).withoutComicEcho()
     return entry.takeIf { it.content.isNotBlank() || it.reasoning.isNotBlank() }
 }
 

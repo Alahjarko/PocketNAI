@@ -35,6 +35,27 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class ChatShortReplyTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @Test fun comicEchoNeverAppearsInStreamOrSavedReply() {
+        val snapshot = """漫画页历史快照（修改前重新读取）：[{"book_id":"abc","page":14,"review":"previous_preview","letters":[]}]"""
+        var text by mutableStateOf("已读取。\n" + snapshot.take(45))
+        var streaming by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            MaterialTheme {
+                ChatMessageBubble(ChatEntry("reply", wireMessage("assistant", text)),
+                    { File(it) }, { _, _ -> }, streaming = streaming)
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("已读取。", substring = true).assertExists()
+        compose.onNodeWithText("漫画页历史快照", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("book_id", substring = true).assertDoesNotExist()
+        compose.runOnIdle { text = "$snapshot\n第 14 页已校对。"; streaming = false }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("第 14 页已校对。", substring = true).assertExists()
+        compose.onNodeWithText("previous_preview", substring = true).assertDoesNotExist()
+    }
+
     @Test fun 聊天图文及键盘往返保持输入区稳定() {
         val text = (1..12).joinToString("\n\n") { "$it. 角色、服装、场景与光线的要点" }
         var replyText by mutableStateOf(text)

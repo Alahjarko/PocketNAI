@@ -117,4 +117,78 @@ class ComicContextTest {
         for (n in 1..100) assertThat(text).contains("灯又亮了。$n-2")
         assertThat(result.flatMap { it.calls }.map { it.id }).isEqualTo(result.mapNotNull { it.wire.string("tool_call_id") })
     }
+
+    @Test fun retiredDialogueIsQuotedOnceAsReferenceNeverAsAnAssistantReply() {
+        val user = ChatEntry("u", wireMessage("user", "校对"))
+        val follow = ChatEntry("u2", wireMessage("user", "继续"))
+        val messages = listOf(user) + batch(ComicTools.LETTER, 14..17) + follow
+        val projected = ComicContext.project(messages)
+        assertThat(projected.last()).isEqualTo(follow)
+        assertThat(projected.first().content).startsWith("校对")
+        assertThat(projected.first().content).contains("灯又亮了。14-0")
+        assertThat(projected.first().content.split(ComicEcho.NOTES_START)).hasSize(2)
+        assertThat(projected.filter { it.role == "assistant" }.map { it.content }).containsExactly("处理第14页")
+        val wires = projected.map { it.wire }
+        val gemini = GeminiProtocol.request(LlmConfig(model = "gemini-4-neon"), wires, JsonArray(emptyList()))
+        val responses = OpenAiResponses.request(LlmConfig(model = "gpt-6.2-sol"), wires, JsonArray(emptyList()))
+        val compatible = ChatProtocol.request(LlmConfig(model = "local"), wires, JsonArray(emptyList()))
+        for (request in listOf(gemini, responses, compatible)) {
+            val turns = (request["contents"] ?: request["input"] ?: request.getValue("messages")).jsonArray
+            val replies = turns.filter { it.jsonObject.string("role") in setOf("model", "assistant") }
+            assertThat(replies.toString()).doesNotContain("灯又亮了")
+            assertThat(request.toString()).doesNotContain("漫画页历史快照")
+            assertThat(request.toString()).doesNotContain("previous_preview")
+        }
+        assertThat(user.content).isEqualTo("校对")
+    }
+
+    @Test fun oldSnapshotsDoNotReappearInDisplayOrReplayAndPreserveNormalJson() {
+        val snapshot = """漫画页历史快照（修改前重新读取）：[{"book_id":"a","page":14,"review":"previous_preview","letters":[{"text":"等 ] \"好\"","speaker":"哲"}]},{"book_id":"a","page":17,"letters":[]}]"""
+        val real = """可用的参数 [{"page":2,"letters":[]}]"""
+        val old = ChatEntry("old", wireMessage("assistant", "正文前\n$snapshot\n$real\n$snapshot"))
+        val restored = Json.decodeFromString(ChatEntry.serializer(), Json.encodeToString(ChatEntry.serializer(), old))
+        assertThat(restored.content).isEqualTo("正文前\n\n$real")
+        assertThat(restored.wire.string("content")).contains("previous_preview")
+        val empty = ChatEntry("empty", wireMessage("assistant", snapshot))
+        assertThat(empty.content).isEmpty()
+        val next = ComicContext.project(listOf(restored, empty))
+        assertThat(next.single().wire.string("content")).isEqualTo(restored.content)
+        assertThat(ChatEntry("u", wireMessage("user", snapshot)).content).isEqualTo(snapshot)
+        assertThat(ChatEntry("t", wireMessage("tool", snapshot, "call")).content).isEqualTo(snapshot)
+        assertThat(ChatEntry("a", wireMessage("assistant", real)).content).isEqualTo(real)
+        val partial = snapshot.substringBefore("等 ]")
+        assertThat(interruptedChatEntry("draft", wireMessage("assistant", partial), "已停止")).isNull()
+        val entry = interruptedChatEntry("draft", wireMessage("assistant", "前言\n$partial"), "已停止")
+        assertThat(entry?.wire?.string("content")).isEqualTo("前言")
+    }
+
+    @Test fun echoedNotesNeitherChangeToolCallsNorHideTextFollowingTheBlock() {
+        val entries = listOf(ChatEntry("u", wireMessage("user", "排字"))) + batch(ComicTools.LETTER, 1..2)
+        val notes = ComicContext.project(entries, entries.size).first().content.substringAfter("排字\n\n")
+        val assistant = entries[1]
+        val echoed = assistant.copy(wire = JsonObject(assistant.wire + ("content" to JsonPrimitive("$notes\n请看第 1 页。"))))
+        val projected = ComicContext.project(listOf(entries.first(), echoed) + entries.drop(2))
+        assertThat(projected[1].wire.string("content")).isEqualTo("请看第 1 页。")
+        assertThat(projected[1].calls).isEqualTo(assistant.calls)
+        assertThat(projected.drop(2)).isEqualTo(entries.drop(2))
+        assertThat(ComicEcho.visible(notes.substringBefore(ComicEcho.NOTES_END))).isEmpty()
+    }
+
+    @Test fun nativeReplayKeepsEncryptedReasoningAndCallsButNotEchoedCommentary() {
+        val notes = "${ComicEcho.NOTES_START}旧台词${ComicEcho.NOTES_END}"
+        val output = Json.parseToJsonElement(
+            """{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"message","content":[{"type":"output_text","text":"已检查$notes"}]},{"type":"function_call","name":"read_comic_page","call_id":"c1","arguments":"{}"}]}"""
+        ).jsonObject
+        val reply = OpenAiResponses.completed(output)
+        val turn = OpenAiResponses.Turn()
+        turn.remember("a", reply)
+        val entry = ChatEntry("a", ChatProtocol.assistant(reply)).withoutComicEcho()
+        val request = OpenAiResponses.request(LlmConfig(model = "gpt-6.2-sol"),
+            turn.project(listOf(entry)).map { it.wire } + wireMessage("tool", "ok", "c1"), JsonArray(emptyList()))
+        val input = request.getValue("input").jsonArray
+        assertThat(input[0].jsonObject.string("encrypted_content")).isEqualTo("opaque")
+        assertThat(input[1].jsonObject.string("content")).isEqualTo("已检查")
+        assertThat(input[2].jsonObject.string("call_id")).isEqualTo("c1")
+        assertThat(input.toString()).doesNotContain("旧台词")
+    }
 }
