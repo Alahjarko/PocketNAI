@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import net.pocketnai.domain.mcp.McpProtocol
+import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.task.BackgroundTasks
 import java.io.File
 
@@ -21,6 +22,7 @@ interface McpImagePlan {
     val description: String
     val quote: String
     val characterDetails: String
+    val maskBase: net.pocketnai.domain.model.ReferenceImage? get() = null
     val galleryRefs: Set<String> get() = emptySet()
 }
 interface McpImageBackend {
@@ -29,6 +31,8 @@ interface McpImageBackend {
     suspend fun quote(plan: McpImagePlan): String
     suspend fun generate(plan: McpImagePlan, protection: BackgroundTasks.Task,
         beforeSend: suspend () -> Unit, onImage: suspend (String) -> Unit)
+    suspend fun inspect(imageId: String, beforeId: String?, region: Area?): List<Pair<String, String>> =
+        throw McpToolFailure("图片审阅暂不可用")
     suspend fun image(imageId: String): McpImageData
 }
 class McpToolFailure(message: String) : IllegalStateException(message)
@@ -45,6 +49,8 @@ class LocalMcpManager(
     data class State(
         val running: Boolean = false, val starting: Boolean = false, val stopping: Boolean = false,
         val references: Map<String, net.pocketnai.domain.model.GalleryItem> = emptyMap(),
+        val viewable: Set<String> = emptySet(),
+        val comicId: String? = null, val lettering: Boolean = false,
         val directGeneration: Boolean = false, val jobs: List<McpImageJob> = emptyList(),
         val message: String? = null, val executing: Boolean = false,
     ) { val active get() = if (executing) 1 else 0
@@ -62,6 +68,17 @@ class LocalMcpManager(
     @Volatile private var lastActivity = SystemClock.elapsedRealtime()
     private val plans = mutableMapOf<String, List<McpImagePlan>>()
     @Volatile private var stoppingBatch: String? = null
+    @Volatile private var comic: McpComicSession? = null
+    internal fun shareComic(session: McpComicSession?) {
+        if (!_state.value.running) return
+        comic = session
+        _state.update { it.copy(comicId = session?.bookId, lettering = session?.lettering == true) }
+    }
+    internal fun allowView(refId: String, enabled: Boolean) {
+        _state.update { if (refId !in it.references) it else
+            it.copy(viewable = if (enabled) it.viewable + refId else it.viewable - refId) }
+    }
+    internal fun maskBase(jobId: String) = plans[jobId]?.singleOrNull()?.maskBase
     private val preparing = Mutex()
     private val imageLinks = McpImageLinks()
     private val ready = scope.async {
@@ -111,14 +128,16 @@ class LocalMcpManager(
     }
 
     fun removeReference(refId: String) {
-        _state.update { it.copy(references = it.references - refId) }
+        _state.update { it.copy(references = it.references - refId, viewable = it.viewable - refId) }
     }
 
     fun stop() { scope.launch { stopListening() } }
     private fun operationFailed() { _state.update { it.copy(message = "本机操作未完成，请检查存储和任务状态；没有自动重试") } }
     private suspend fun stopListening() = mutex.withLock {
         serial++
-        _state.update { it.copy(running = false, starting = false, stopping = attached, directGeneration = false, references = emptyMap()) }
+        _state.update { it.copy(running = false, starting = false, stopping = attached, directGeneration = false, references = emptyMap(),
+            viewable = emptySet(), comicId = null, lettering = false) }
+        comic = null
         imageLinks.clear()
         withContext(Dispatchers.IO) { server?.stop() }; server = null
         _state.value.jobs.filter { it.state == McpImageJob.PENDING }.forEach { job ->
@@ -141,22 +160,34 @@ class LocalMcpManager(
         ready.await()
         if (!_state.value.running) return McpProtocol.failure("本机服务已关闭，请先在 PocketNAI 开启")
         return try {
-            val allowed = when (name) {
-                "submit_image_task" -> McpProtocol.imageFields.keys
-                "submit_image_batch" -> setOf("request_id", "provider", "images")
-                "get_image_task" -> setOf("job_id", "wait_seconds")
-                "get_image_result" -> setOf("job_id", "image_index")
-                "cancel_image_task" -> setOf("job_id")
-                else -> emptySet()
-            }
+            val schema = McpProtocol.schema.firstOrNull { it.jsonObject.string("name") == name }
+                ?.jsonObject?.get("inputSchema")?.jsonObject ?: throw McpToolFailure("未知工具")
+            val allowed = schema.getValue("properties").jsonObject.keys
             if (arguments.keys.any { it !in allowed }) throw McpToolFailure("工具参数包含不支持的字段")
+            if (schema.getValue("required").jsonArray.any { it.jsonPrimitive.content !in arguments })
+                throw McpToolFailure("请补齐工具所需参数")
             when (name) {
+                ComicTools.READ, ComicTools.LETTER, ReviewTools.REGION -> {
+                    val shared = comic ?: throw McpToolFailure("请先在本机助手连接中共享一本漫画")
+                    shared.call(name, arguments) { _state.value.running && comic === shared }
+                }
+                ReviewTools.IMAGE -> inspect(arguments)
+                ReviewTools.INPAINT -> {
+                    val session = serial
+                    val args = buildJsonObject {
+                        (arguments - "ref_id").forEach { (k, v) -> put(k, v) }
+                        put("img2img_ref", arguments.getValue("ref_id")); put("provider", "novelai")
+                    }
+                    McpProtocol.text(preparing.withLock { submit(args, session) }.publicInfo())
+                }
                 "get_image_capabilities" -> McpProtocol.text(buildJsonObject {
                     backend.capabilities().forEach { (key, value) -> put(key, value) }
+                    comic?.info()?.let { put("shared_comic", it) }
+                    put("review", "inspect_image accepts job results and gallery refs with can_view. inpaint_image always requires confirmation. Only shared_comic is accessible, edits require can_letter.")
                     put("available_images", buildJsonArray {
                         _state.value.references.entries.forEachIndexed { index, (ref, item) ->
                             add(buildJsonObject {
-                                put("ref_id", ref); put("position", index + 1)
+                                put("ref_id", ref); put("position", index + 1); put("can_view", ref in _state.value.viewable)
                                 put("width", item.width); put("height", item.height)
                             })
                         }
@@ -173,7 +204,10 @@ class LocalMcpManager(
                         ?: throw McpToolFailure("wait_seconds 须为 0–20 的整数") } ?: 0
                     val initial = read(id)
                     if (seconds > 0 && initial.state in setOf(McpImageJob.PENDING, McpImageJob.RUNNING)) {
-                        withTimeoutOrNull(seconds * 1000L) { state.first { s -> s.jobs.firstOrNull { it.id == id }?.state != initial.state } }
+                        withTimeoutOrNull(seconds * 1000L) { state.first { s ->
+                            val current = s.jobs.firstOrNull { it.id == id }
+                            current?.state != initial.state || current.imageIds.size != initial.imageIds.size
+                        } }
                     }
                     McpProtocol.text(read(id).publicInfo())
                 }
@@ -189,21 +223,25 @@ class LocalMcpManager(
                     mutex.withLock {
                         if (!_state.value.running || session != serial) throw McpToolFailure("连接已结束，请重新开启后查询原任务")
                         val url = BASE_URL + imageLinks.issue(imageId)
+                        val data = buildJsonObject {
+                            put("ref_id", "${job.id}:$index")
+                            put("image_url", url)
+                            put("markdown", "![生成的图片]($url)")
+                            put("display_instructions", "Copy markdown into your final answer outside code fences. The link works locally while connected. Query this job again to refresh, never regenerate for display.")
+                            put("width", image.width); put("height", image.height)
+                            job.region?.let { put("edited_region", Json.encodeToJsonElement(it)) }
+                            put("message", "正文图片预览；完整原图保存在 PocketNAI 画廊")
+                        }
                         buildJsonObject {
+                            put("structuredContent", data)
                             put("content", buildJsonArray {
                                 add(buildJsonObject {
                                     put("type", "image"); put("mimeType", image.mimeType)
                                     put("data", Base64.encodeToString(image.bytes, Base64.NO_WRAP))
                                 })
-                                add(buildJsonObject { put("type", "text"); put("text", buildJsonObject {
-                                    put("ref_id", "${job.id}:$index")
-                                    put("image_url", url)
-                                    put("markdown", "![生成的图片]($url)")
-                                    put("display_instructions", "Copy markdown exactly into your final answer, outside code fences, to display the large image in the conversation. Do not only describe the image or refer to the small tool thumbnail. The URL is local to this phone; first loading requires PocketNAI's connection to remain on. If unavailable, query this same job again; never generate a replacement just to display it.")
-                                    put("width", image.width); put("height", image.height)
-                                    put("message", "正文图片预览；完整原图保存在 PocketNAI 画廊")
-                                }.toString()) })
-                            }); put("isError", false)
+                                add(buildJsonObject { put("type", "text"); put("text", data.toString()) })
+                            })
+                            put("isError", false)
                         }
                     }
                 }
@@ -214,6 +252,21 @@ class LocalMcpManager(
         catch (failure: net.pocketnai.domain.chat.ChatFailure) { McpProtocol.failure(failure.userMessage) }
         catch (_: Exception) { McpProtocol.failure("操作未完成，请核对任务状态；没有自动重试") }
     }
+    private suspend fun inspect(args: JsonObject): JsonObject {
+        val session = serial
+        val region = args["region"]?.let { ComicTools.parse { Json.decodeFromJsonElement<Area>(it) } }
+        val refs = listOfNotNull(args["ref_id"], args["before_ref_id"]).map { value ->
+            val id = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw McpToolFailure("需要 ref_id")
+            if (id.startsWith("gallery_") && id !in _state.value.viewable) throw McpToolFailure("这张参考图尚未允许外部审图")
+            id to resolveSources(buildJsonObject { put("img2img_ref", id) }).getValue(id)
+        }
+        val images = backend.inspect(refs.first().second, refs.getOrNull(1)?.second, region)
+        if (serial != session || !_state.value.running || refs.any { (key, id) ->
+            key.startsWith("gallery_") && (key !in _state.value.viewable || _state.value.references[key]?.imageId != id)
+        }) throw McpToolFailure("审图授权已结束")
+        return McpProtocol.visual(args, images)
+    }
+
     private suspend fun sharedImage(path: String): McpImageData? {
         val session = serial
         if (!_state.value.running) return null
@@ -259,6 +312,7 @@ class LocalMcpManager(
         }
         mutex.withLock { previous()?.let { return it } }
         if (args.toString().contains(connectionToken())) throw McpToolFailure("生成参数不能包含连接令牌")
+        val mask = args["region"]?.let { ComicTools.parse { Json.decodeFromJsonElement<Area>(it) } }
         val rows = if ("images" !in args) listOf(args) else {
             val items = args["images"] as? JsonArray ?: throw McpToolFailure("images 必须是数组")
             if (items.size !in 2..net.pocketnai.domain.chat.ImageChatTools.MAX_IMAGES) throw McpToolFailure("每批 2–12 张")
@@ -272,7 +326,9 @@ class LocalMcpManager(
         }
         val items = rows.map { row ->
             if (!_state.value.running || session != serial) throw McpToolFailure("连接已结束，未发送")
-            backend.prepare(row, resolveSources(row))
+            backend.prepare(row, resolveSources(row)).also {
+                if (mask != null && it.maskBase == null) throw McpToolFailure("未能创建重绘蒙版")
+            }
         }
         val job = mutex.withLock {
             previous()?.let { return it }
@@ -287,9 +343,9 @@ class LocalMcpManager(
                 single?.prompt ?: details.numbered(), single?.negative.orEmpty(),
                 single?.description ?: "批量生成 · ${items.size} 张 · 逐张执行",
                 items.map { it.quote }.numbered(), characterDetails = single?.characterDetails.orEmpty(),
-                imageCount = items.size).also { save(it); plans[id] = items }
+                imageCount = items.size, region = mask).also { save(it); plans[id] = items }
         }
-        if (items.size == 1 && _state.value.directGeneration) scope.launch { approveNow(id, true) }
+        if (mask == null && items.size == 1 && _state.value.directGeneration) scope.launch { approveNow(id, true) }
         return job
     }
     private suspend fun approveNow(id: String, automatic: Boolean) {
@@ -298,7 +354,7 @@ class LocalMcpManager(
         val work = mutex.withLock {
             val job = read(id)
             if (job.state != McpImageJob.PENDING || !_state.value.running || !attached) return
-            if (automatic && (!_state.value.directGeneration || job.imageCount != 1)) return
+            if (automatic && (!_state.value.directGeneration || job.imageCount != 1 || job.region != null)) return
             if (_state.value.active > 0) { _state.update { it.copy(message = "请等待正在生成的任务完成") }; return }
             val plan = plans[id] ?: return
             try {
@@ -360,7 +416,7 @@ class LocalMcpManager(
             _state.update { it.copy(executing = false) }
             mutex.withLock { if (read(id).state != McpImageJob.PENDING) plans.remove(id) }
             if (_state.value.running && _state.value.directGeneration) {
-                _state.value.jobs.lastOrNull { it.state == McpImageJob.PENDING && it.imageCount == 1 }?.let { scope.launch { approveNow(it.id, true) } }
+                _state.value.jobs.lastOrNull { it.state == McpImageJob.PENDING && it.imageCount == 1 && it.region == null }?.let { scope.launch { approveNow(it.id, true) } }
             }
         }
     }
@@ -389,6 +445,16 @@ class LocalMcpManager(
         put("job_id", id); put("state", state); put("provider", provider); put("parameters", description)
         put("image_count", imageCount); put("completed", imageIds.size)
         put("quote", quote); put("message", message); put("has_image", imageIds.isNotEmpty())
+        put("results", buildJsonArray {
+            imageIds.indices.forEach { index -> add(buildJsonObject {
+                put("image_index", index + 1); put("ref_id", "$id:${index + 1}")
+            }) }
+        })
+        put("next_action", when (state) {
+            McpImageJob.PENDING -> "wait_for_user"
+            McpImageJob.RUNNING -> "get_image_task"
+            else -> if (imageIds.isNotEmpty()) "get_image_result" else "stop"
+        })
         if (characterDetails.isNotBlank()) put("character_details", characterDetails)
     }
     companion object {

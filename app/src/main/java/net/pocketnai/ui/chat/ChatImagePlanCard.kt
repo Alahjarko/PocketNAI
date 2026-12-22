@@ -2,6 +2,11 @@ package net.pocketnai.ui.chat
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import net.pocketnai.domain.chat.Area
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -30,6 +35,9 @@ internal fun ChatImagePlanCard(
     onRead: (String, String) -> Unit,
     resolveImage: ((String) -> File)? = null,
     comicTitle: String? = null,
+    region: Area? = null,
+    reviewModel: String? = null,
+    onConfirmReview: (() -> Unit)? = null,
 ) {
     Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -131,8 +139,26 @@ internal fun ChatImagePlanCard(
                     }
                 }
             }
+            val base = plan.items.singleOrNull()?.references?.firstOrNull { it.role == ReferenceRole.IMG2IMG }
+            if (region != null && base != null && resolveImage != null) {
+                Text("局部重绘", style = MaterialTheme.typography.titleSmall)
+                MaskPreview(base, region, resolveImage(base.relativePath))
+            }
+            var inspect by remember(plan) { mutableStateOf(false) }
+            if (reviewModel != null && onConfirmReview != null) {
+                val what = when {
+                    region != null -> "重绘前后对比"
+                    plan.items.size > 4 -> "前 4 张校样"
+                    else -> "生成结果"
+                }
+                Row(Modifier.fillMaxWidth().clickable(role = Role.Checkbox) { inspect = !inspect },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = inspect, onCheckedChange = { inspect = it }, modifier = Modifier.testTag("review-result"))
+                    Text("发送$what 给 $reviewModel 复核", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onConfirm, modifier = Modifier.testTag("chat-confirm-image")) { Text("确认生成 ${plan.items.size} 张") }
+                Button(onClick = if (inspect && onConfirmReview != null) onConfirmReview else onConfirm, modifier = Modifier.testTag("chat-confirm-image")) { Text("确认生成 ${plan.items.size} 张") }
                 TextButton(onClick = onCancel) { Text("取消") }
             }
         }
@@ -149,5 +175,23 @@ private fun referenceSummaryLabel(ref: ReferenceImage, isOpenAi: Boolean): Strin
         ReferenceRole.DIRECTOR -> "${ref.directorKind?.apiValue} ×${ref.strength} · 保真 ${ref.secondaryStrength} · 信息 ${ref.informationExtracted}"
         ReferenceRole.VIBE -> "Vibe ×${ref.strength} · 信息 ${ref.informationExtracted}"
         ReferenceRole.INPAINT_MASK -> "蒙版"
+    }
+}
+
+@Composable
+internal fun MaskPreview(base: net.pocketnai.domain.model.ReferenceImage, region: Area, file: File) {
+    Column(Modifier.fillMaxWidth()) {
+        val tint = MaterialTheme.colorScheme.primary
+        Box(Modifier.align(Alignment.CenterHorizontally).heightIn(max = 176.dp)
+            .aspectRatio(base.width.toFloat() / base.height, matchHeightConstraintsFirst = true)) {
+            net.pocketnai.ui.safety.SfwAsyncImage(file = file,
+                contentDescription = "重绘范围", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            Canvas(Modifier.fillMaxSize()) {
+                val start = Offset(region.left * size.width, region.top * size.height)
+                val rect = Size((region.right - region.left) * size.width, (region.bottom - region.top) * size.height)
+                drawRect(tint.copy(alpha = .32f), start, rect)
+                drawRect(tint, start, rect, style = Stroke(2.dp.toPx()))
+            }
+        }
     }
 }

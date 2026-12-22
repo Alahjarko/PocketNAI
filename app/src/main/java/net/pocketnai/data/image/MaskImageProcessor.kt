@@ -16,6 +16,9 @@ import net.pocketnai.data.files.GenerationFileStore
 import net.pocketnai.domain.image.ImageGeometry
 import net.pocketnai.domain.image.PreparedReference
 import net.pocketnai.domain.image.PixelSize
+import net.pocketnai.domain.chat.ChatFailure
+import net.pocketnai.domain.model.ReferenceImage
+import net.pocketnai.domain.model.ReferenceRole
 import net.pocketnai.domain.inpaint.MaskConvention
 import net.pocketnai.domain.inpaint.MaskGeometry
 import net.pocketnai.domain.inpaint.MaskPoint
@@ -54,7 +57,29 @@ class MaskImageProcessor(
         strokes: List<MaskStroke>,
         size: PixelSize,
         dilationPx: Float,
-    ): Outcome<PreparedReference> {
+    ): Outcome<PreparedReference> = renderBitmap(size) { paintStrokes(it, strokes, dilationPx) }
+
+    internal fun forChat(original: ReferenceImage, area: net.pocketnai.domain.chat.Area, width: Int, height: Int): List<ReferenceImage> {
+        if (original.width != width || original.height != height || original.role != ReferenceRole.IMG2IMG)
+            throw ChatFailure("底图与重绘画布尺寸不一致")
+        if ((area.right - area.left) * width < 16 || (area.bottom - area.top) * height < 16)
+            throw ChatFailure("局部重绘区域过小")
+        val mask = (rectangle(PixelSize(width, height), area) as? Outcome.Success)?.value
+            ?: throw ChatFailure("无法生成重绘蒙版")
+        return listOf(original, ReferenceImage(id = mask.sha256, role = ReferenceRole.INPAINT_MASK,
+            ordinal = 0, relativePath = mask.relativePath, width = width, height = height,
+            byteSize = mask.byteSize, sha256 = mask.sha256, createdAt = System.currentTimeMillis()))
+    }
+
+    private fun rectangle(size: PixelSize, area: net.pocketnai.domain.chat.Area) = renderBitmap(size) { bitmap ->
+        paintStrokes(bitmap, emptyList(), 0f)
+        val paint = Paint()
+        applyStyle(paint, false)
+        Canvas(bitmap).drawRect(area.left * size.width, area.top * size.height,
+            area.right * size.width, area.bottom * size.height, paint)
+    }
+
+    private fun renderBitmap(size: PixelSize, draw: (Bitmap) -> Unit): Outcome<PreparedReference> {
         if (size.width <= 0 || size.height <= 0) {
             return Outcome.Failure(AppError.of(ErrorCode.INVALID_PARAMS))
         }
@@ -62,7 +87,7 @@ class MaskImageProcessor(
         var bitmap: Bitmap? = null
         return try {
             bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
-            paintStrokes(bitmap, strokes, dilationPx)
+            draw(bitmap)
             // 提交前把蒙版对齐到隐空间网格（8×8 像素一格）。编辑器里的实时预览
             // 仍是平滑的；落盘的这份才是提交图，必须与服务端的下采样对齐。
             val output = snapInpaintMaskToLatentGrid(bitmap)

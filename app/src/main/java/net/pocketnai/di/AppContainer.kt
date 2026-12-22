@@ -89,6 +89,13 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                         specs: List<net.pocketnai.domain.chat.ChatReferenceSpec>,
                         model: net.pocketnai.domain.model.ImageModel?,
                     ): List<net.pocketnai.domain.model.ReferenceImage> = prepareImageReferences(specs, model)
+                    override suspend fun prepareInpaint(
+                        source: net.pocketnai.domain.chat.ChatReferenceCandidate,
+                        area: net.pocketnai.domain.chat.Area,
+                        params: net.pocketnai.domain.model.GenerationParams,
+                    ): List<net.pocketnai.domain.model.ReferenceImage> {
+                        return prepareMaskedImage(source.refId, source.relativePath, area, params)
+                    }
                     override fun authorizationKey() = if (openAiImageSettings.provider.value == net.pocketnai.domain.openai.ImageProvider.OPEN_AI) {
                         "openai:${openAiImageSettings.hasKey.value}:${openAiImageSettings.apiKey()?.hashCode() ?: 0}:${openAiImageSettings.gifEnabled.value}"
                     } else generateViewModel.artistLabAccount()
@@ -168,14 +175,28 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                     }
                 }, settingsStore.chatEnabled, chatAttachmentStore, backgroundTasks = backgroundTasks,
                 artistLab = artistLabViewModel,
-                comicAgent = {
-                    net.pocketnai.ui.comic.ComicAgent(comicStore, fileStore::resolve) { paths ->
-                        if (!settingsStore.sfwMode.value) true else {
-                            val safety = generationRepository.observeImageSafety().first().associate { it.first.relativePath to it.second }
-                            paths.all { safety[it] == false }
-                        }
-                    }
-                })
+                comicAgent = ::newComicAgent)
+    }
+    internal fun newComicAgent() =
+        net.pocketnai.ui.comic.ComicAgent(comicStore, fileStore::resolve) { paths ->
+            if (!settingsStore.sfwMode.value) true else {
+                val safety = generationRepository.observeImageSafety().first().associate { it.first.relativePath to it.second }
+                paths.all { safety[it] == false }
+            }
+        }
+    private val chatMasks by lazy { net.pocketnai.data.image.MaskImageProcessor(application, fileStore) }
+    internal suspend fun prepareMaskedImage(
+        refId: String, path: String, area: net.pocketnai.domain.chat.Area,
+        params: net.pocketnai.domain.model.GenerationParams,
+    ): List<net.pocketnai.domain.model.ReferenceImage> {
+        net.pocketnai.domain.chat.ReviewTools.checkMask(area, params)
+        val strength = net.pocketnai.domain.model.ModelCatalog.profileOf(params.model).defaultInpaintStrength
+        val spec = net.pocketnai.domain.chat.ChatReferenceSpec(refId, path,
+            net.pocketnai.domain.model.ReferenceRole.IMG2IMG, strength)
+        val original = prepareImageReferences(listOf(spec), params.model).single()
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            chatMasks.forChat(original, area, params.size.width, params.size.height)
+        }
     }
     private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val startupPreparation by lazy {

@@ -341,12 +341,18 @@ interface ChatImageGenerator {
         specs: List<ChatReferenceSpec>,
         model: net.pocketnai.domain.model.ImageModel?,
     ): List<net.pocketnai.domain.model.ReferenceImage> = emptyList()
+    suspend fun prepareInpaint(source: ChatReferenceCandidate, area: Area, params: net.pocketnai.domain.model.GenerationParams):
+        List<net.pocketnai.domain.model.ReferenceImage> = throw ChatFailure("局部重绘暂不可用")
     fun authorizationKey(): String?
     suspend fun quote(params: net.pocketnai.domain.model.GenerationParams): ChatImageQuote
     suspend fun quote(
         params: net.pocketnai.domain.model.GenerationParams,
         references: List<net.pocketnai.domain.model.ReferenceImage>,
-    ): ChatImageQuote = quote(params)
+    ): ChatImageQuote {
+        if (references.any { it.role == net.pocketnai.domain.model.ReferenceRole.INPAINT_MASK })
+            throw ChatFailure("当前生图服务不支持局部重绘报价")
+        return quote(params)
+    }
     suspend fun generate(params: net.pocketnai.domain.model.GenerationParams, account: String?, beforeSend: suspend () -> Unit, onImage: (ChatImage) -> Unit): List<ChatImage>
     suspend fun generate(
         params: net.pocketnai.domain.model.GenerationParams,
@@ -354,7 +360,11 @@ interface ChatImageGenerator {
         account: String?,
         beforeSend: suspend () -> Unit,
         onImage: (ChatImage) -> Unit,
-    ): List<ChatImage> = generate(params, account, beforeSend, onImage)
+    ): List<ChatImage> {
+        if (references.any { it.role == net.pocketnai.domain.model.ReferenceRole.INPAINT_MASK })
+            throw ChatFailure("当前生图服务不支持局部重绘")
+        return generate(params, account, beforeSend, onImage)
+    }
     suspend fun quoteOpenAi(params: net.pocketnai.domain.openai.OpenAiImageParams): ChatImageQuote =
         throw ChatFailure("OpenAI 图片生成未配置")
     suspend fun quoteOpenAi(

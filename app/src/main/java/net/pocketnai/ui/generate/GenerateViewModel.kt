@@ -1656,6 +1656,7 @@ class GenerateViewModel(
         val fakeState = UiState(
             params = params,
             referenceSource = references.firstOrNull { it.role == ReferenceRole.IMG2IMG },
+            inpaintReferences = references.filter { it.role == ReferenceRole.INPAINT_MASK },
             directorReferences = references.filter { it.role == ReferenceRole.DIRECTOR },
             vibeReferences = references.filter { it.role == ReferenceRole.VIBE },
         )
@@ -1778,6 +1779,7 @@ class GenerateViewModel(
                 generationCoordinator.runNovelAi {
                     val profile = ModelCatalog.profileOf(params.model)
                     val mode = when {
+                        references.any { it.role == ReferenceRole.INPAINT_MASK } -> GenerationMode.INPAINT
                         references.any { it.role == ReferenceRole.IMG2IMG } -> GenerationMode.IMG2IMG
                         references.any { it.role == ReferenceRole.DIRECTOR } && profile.supportsDirectorReference -> GenerationMode.PRECISE_REFERENCE
                         else -> GenerationMode.TXT2IMG
@@ -1810,7 +1812,7 @@ class GenerateViewModel(
                             is GenerationEvent.Completed -> {
                                 previewStore.clear(event.generationId)
                                 runCatching { refreshBalanceAfterGeneration(billing, event.status != GenerationStatus.FAILED,
-                                    event.generationId, "$description ${params.model.displayName} ${params.size.label}") }
+                                    event.generationId, "$description ${if (mode == GenerationMode.INPAINT) "局部重绘 " else ""}${params.model.displayName} ${params.size.label}") }
                             }
                             is GenerationEvent.Intermediate -> Unit
                             is GenerationEvent.ItemError -> _state.update { it.copy(error = event.error) }

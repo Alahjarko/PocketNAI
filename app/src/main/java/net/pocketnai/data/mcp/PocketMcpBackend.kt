@@ -9,6 +9,10 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import net.pocketnai.di.AppContainer
 import net.pocketnai.domain.chat.ChatFailure
+import net.pocketnai.domain.chat.Area
+import net.pocketnai.domain.chat.ComicTools
+import net.pocketnai.ui.comic.makeProof
+import net.pocketnai.ui.comic.decodeReviewImage
 import net.pocketnai.domain.chat.ImageChatTools
 import net.pocketnai.domain.chat.ToolCall
 import net.pocketnai.domain.mcp.McpNovelAiParams
@@ -28,6 +32,8 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
         val references: List<ReferenceImage>, val sources: Map<String, String>,
         val nai: GenerationParams? = null, val openai: OpenAiImageParams? = null, val account: String,
     ) : McpImagePlan {
+        override val maskBase = if (references.any { it.role == ReferenceRole.INPAINT_MASK })
+            references.single { it.role == ReferenceRole.IMG2IMG } else null
         override val galleryRefs = sources.keys.filter { it.startsWith("gallery_") }.toSet()
     }
     override suspend fun capabilities() = buildJsonObject {
@@ -73,7 +79,16 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
             if (arguments.keys.any { it in setOf("size", "quality") }) throw McpToolFailure("NovelAI 请使用 width、height，质量沿用当前生图设置")
             val account = container.generateViewModel.artistLabAccount() ?: throw McpToolFailure("请先连接 NovelAI 账户")
             val base = container.generateViewModel.state.value.params
-            val parsed = try { McpNovelAiParams.parseWithReferences(arguments, base, available) }
+            val area = arguments["region"]?.let { ComicTools.parse { Json.decodeFromJsonElement<Area>(it) } }
+            val request = if (area == null) arguments else {
+                val source = container.generationRepository.loadDetail(sourceIds.values.single())?.image
+                    ?: throw McpToolFailure("原图已被删除")
+                buildJsonObject {
+                    (arguments - "region" - "img2img_ref").forEach { (key, value) -> put(key, value) }
+                    put("width", source.width); put("height", source.height)
+                }
+            }
+            val parsed = try { McpNovelAiParams.parseWithReferences(request, base, available) }
                 catch (e: ChatFailure) { throw McpToolFailure(e.message ?: "NovelAI 参数不合法") }
             val params = ModelCatalog.profileOf(parsed.params.model).normalize(net.pocketnai.domain.prompt.PromptTemplates.resolve(
                 parsed.params, container.promptFavoriteRepository.snapshot(), kotlin.random.Random.Default))
@@ -81,9 +96,10 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
                 throw McpToolFailure("V5 Medium 不支持角色排除词，请切换 High")
             rejectSecrets(naiTexts(params))
             if (SfwPolicy.blocks(container.settingsStore.sfwMode.value, params)) throw McpToolFailure(SfwPolicy.BLOCK_MESSAGE)
-            val references = container.prepareImageReferences(parsed.references, params.model)
+            val references = if (area == null) container.prepareImageReferences(parsed.references, params.model)
+                else container.prepareMaskedImage(available.keys.single(), available.values.single(), area, params)
             val quote = container.generateViewModel.quoteForChat(params, references).label
-            val referenceLabel = references.joinToString("、") { ref ->
+            val referenceLabel = if (area != null) "局部重绘" else references.joinToString("、") { ref ->
                 "${ref.directorKind?.apiValue ?: ref.role.name} ×${ref.strength}" +
                     (ref.secondaryStrength?.let { " 保真 $it" } ?: "") +
                     (ref.informationExtracted?.let { " 信息 $it" } ?: "")
@@ -150,6 +166,18 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
         }
         Unit
     }
+    override suspend fun inspect(imageId: String, beforeId: String?, region: Area?) = previews.withPermit {
+        val path = referencePath(imageId)
+        val original = beforeId?.let { referencePath(it) }
+        val proof = makeProof("当前图", listOfNotNull(path, original), region,
+            original?.let { { decodeReviewImage(container.fileStore.resolve(it)) } },
+            { decodeReviewImage(container.fileStore.resolve(path)) })
+        if (referencePath(imageId) != path || beforeId?.let { referencePath(it) } != original)
+            throw McpToolFailure("图片已变化，请重新审图")
+        listOfNotNull("当前图" to proof.whole, proof.detail?.let { "当前局部" to it },
+            proof.previous?.let { "修改前同区域" to it })
+    }
+
     override suspend fun image(imageId: String): McpImageData = previews.withPermit { withContext(Dispatchers.IO) {
         val detail = container.generationRepository.loadDetail(imageId) ?: throw McpToolFailure("图片已从画廊移除")
         if (container.settingsStore.sfwMode.value && SfwPolicy.isSensitive(detail.generation)) throw McpToolFailure("当前 SFW 模式下请在 PocketNAI 详情中查看此图")

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -38,6 +39,7 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
     }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var showSetup by rememberSaveable { mutableStateOf(false) }
     var direct by rememberSaveable { mutableStateOf(false) }
     var reset by remember { mutableStateOf(false) }
     var picking by remember(state.running) { mutableStateOf(false) }
@@ -76,7 +78,7 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("本次连接直接生成", style = MaterialTheme.typography.bodyLarge)
-                                Text("单张直接计费，批量仍需确认", style = MaterialTheme.typography.bodySmall,
+                                Text("单张直接计费，批量与重绘需确认", style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(direct, { direct = it }, enabled = !state.stopping || state.active > 0,
@@ -94,54 +96,36 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
             }
             state.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
             item(key = "client-configuration") {
-                SettingsSection("连接到 RikkaHub")
                 SettingsCard {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("添加 Streamable HTTP 类型的 MCP 服务", style = MaterialTheme.typography.bodyMedium)
-                        Text(LocalMcpManager.URL, style = MaterialTheme.typography.bodyMedium)
-                        MotionOutlinedButton(onClick = { copy("服务地址", LocalMcpManager.URL) }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(8.dp)); Text(if (copied == "服务地址") "已复制地址" else "复制地址")
-                        }
-                        Text("请求头：Authorization（认证值已包含 Bearer）", style = MaterialTheme.typography.bodyMedium)
-                        MotionOutlinedButton(onClick = { scope.launch { runCatching {
-                            copy("认证值", "Bearer ${manager.connectionToken()}", true)
-                        } } }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.Key, null); Spacer(Modifier.width(8.dp)); Text(if (copied == "认证值") "已复制认证值" else "复制认证值")
-                        }
-                        Text("配置一次即可。服务在锁屏或闲置后关闭，下次使用重新开启。", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = { reset = true }) { Text("重置连接令牌") }
-                    }
-                }
-            }
-            if (state.running) item(key = "reference-images") {
-                SettingsCard {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("本次参考图 · ${state.references.size}/16", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                            TextButton(onClick = { picking = true }, enabled = state.references.size < 16) {
-                                Icon(Icons.Default.Add, null)
-                                Text("从画廊选")
+                    if (state.running) ListItem(
+                        headlineContent = { Text("连接设置") },
+                        supportingContent = { Text(LocalMcpManager.URL) },
+                        leadingContent = { SettingsIcon(Icons.Default.Link, true) },
+                        trailingContent = {
+                            IconButton(onClick = { showSetup = !showSetup }) {
+                                Icon(if (showSetup) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    if (showSetup) "收起连接设置" else "展开连接设置")
                             }
-                        }
-                        if (state.references.isNotEmpty()) {
-                            val container = net.pocketnai.ui.LocalAppContainer.current
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(state.references.entries.toList(), key = { it.key }) { (ref, item) ->
-                                    Surface(onClick = { manager.removeReference(ref) }, shape = MaterialTheme.shapes.medium) {
-                                        Box(Modifier.size(80.dp)) {
-                                            net.pocketnai.ui.safety.SfwAsyncImage(
-                                                container.fileStore.resolve(item.relativePath), null, Modifier.fillMaxSize(),
-                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop, sensitive = item.sensitivePrompt,
-                                            )
-                                            Surface(Modifier.align(Alignment.TopEnd), shape = MaterialTheme.shapes.small) {
-                                                Icon(Icons.Default.Close, "移除参考图", Modifier.padding(4.dp).size(16.dp))
-                                            }
-                                        }
-                                    }
-                                }
+                        },
+                        modifier = Modifier.clickable { showSetup = !showSetup },
+                        colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent))
+                    else SettingsSection("连接到 RikkaHub")
+                    net.pocketnai.ui.common.AnimatedDisclosure(!state.running || showSetup) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("添加 Streamable HTTP 类型的 MCP 服务", style = MaterialTheme.typography.bodyMedium)
+                            if (!state.running) Text(LocalMcpManager.URL, style = MaterialTheme.typography.bodyMedium)
+                            MotionOutlinedButton(onClick = { copy("服务地址", LocalMcpManager.URL) }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(8.dp)); Text(if (copied == "服务地址") "已复制地址" else "复制地址")
                             }
-                            Text("助手可按选择顺序引用，断开后清空。", style = MaterialTheme.typography.bodySmall)
+                            Text("请求头：Authorization（认证值已包含 Bearer）", style = MaterialTheme.typography.bodyMedium)
+                            MotionOutlinedButton(onClick = { scope.launch { runCatching {
+                                copy("认证值", "Bearer ${manager.connectionToken()}", true)
+                            } } }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Key, null); Spacer(Modifier.width(8.dp)); Text(if (copied == "认证值") "已复制认证值" else "复制认证值")
+                            }
+                            Text("配置一次即可。服务在锁屏或闲置后关闭，下次使用重新开启。", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { reset = true }) { Text("重置连接令牌") }
                         }
                     }
                 }
@@ -154,6 +138,12 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                         Text(job.quote, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                         Text(job.message, style = MaterialTheme.typography.bodySmall)
                         if (job.state == McpImageJob.PENDING) {
+                            job.region?.let { region ->
+                                manager.maskBase(job.id)?.let { base ->
+                                    net.pocketnai.ui.chat.MaskPreview(base, region,
+                                        net.pocketnai.ui.LocalAppContainer.current.fileStore.resolve(base.relativePath))
+                                }
+                            }
                             MotionButton(onClick = { manager.approve(job.id) }, enabled = state.running && state.active == 0,
                                 modifier = Modifier.fillMaxWidth().testTag("mcp-approve-${job.id}")) { Text("确认生成 ${job.imageCount} 张") }
                             TextButton(onClick = { manager.reject(job.id) }, modifier = Modifier.fillMaxWidth()) { Text("取消此任务") }
@@ -176,6 +166,44 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                     }
                 }
             }
+            if (state.running) item(key = "shared-comic") { SharedComicCard(manager, state) }
+            if (state.running) item(key = "reference-images") {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("本次参考图 · ${state.references.size}/16", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            TextButton(onClick = { picking = true }, enabled = state.references.size < 16) {
+                                Icon(Icons.Default.Add, null)
+                                Text("从画廊选")
+                            }
+                        }
+                        if (state.references.isNotEmpty()) {
+                            val container = net.pocketnai.ui.LocalAppContainer.current
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(state.references.entries.toList(), key = { it.key }) { (ref, item) ->
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Surface(onClick = { manager.removeReference(ref) }, shape = MaterialTheme.shapes.medium) {
+                                            Box(Modifier.size(80.dp)) {
+                                                net.pocketnai.ui.safety.SfwAsyncImage(
+                                                    container.fileStore.resolve(item.relativePath), null, Modifier.fillMaxSize(),
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop, sensitive = item.sensitivePrompt,
+                                                )
+                                                Surface(Modifier.align(Alignment.TopEnd), shape = MaterialTheme.shapes.small) {
+                                                    Icon(Icons.Default.Close, "移除参考图", Modifier.padding(4.dp).size(16.dp))
+                                                }
+                                            }
+                                        }
+                                        FilterChip(selected = ref in state.viewable, onClick = {
+                                            manager.allowView(ref, ref !in state.viewable)
+                                        }, label = { Text("允许审图") })
+                                    }
+                                }
+                            }
+                            Text("助手可按选择顺序引用，断开后清空。", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
 
         }
     }
@@ -183,4 +211,48 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
         text = { Text("当前连接将停止，客户端需要重新配置认证值。已发送的任务继续尽力保存。") },
         confirmButton = { TextButton(onClick = { reset = false; manager.resetConnection() }) { Text("重置") } },
         dismissButton = { TextButton(onClick = { reset = false }) { Text("取消") } })
+}
+
+@Composable
+private fun SharedComicCard(manager: LocalMcpManager, state: LocalMcpManager.State) {
+    val container = net.pocketnai.ui.LocalAppContainer.current
+    val books by container.comicStore.books.collectAsStateWithLifecycle()
+    if (books.orEmpty().isEmpty() && state.comicId == null) return
+    val book = books?.find { it.id == state.comicId }
+    var selecting by remember { mutableStateOf(false) }
+    SettingsCard {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("共享漫画校样", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { selecting = true }) { Text(if (book == null) "选择漫画" else "更换") }
+                if (state.comicId != null) IconButton(onClick = { manager.shareComic(null) }) {
+                    Icon(Icons.Default.Close, "结束共享")
+                }
+            }
+            if (book != null) {
+                Text("${book.title} · ${book.pages.size} 页")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("允许修改文字图层", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(state.lettering, { enabled ->
+                        manager.shareComic(McpComicSession(book.id, enabled, container.newComicAgent()))
+                    })
+                }
+            }
+        }
+    }
+    if (selecting) AlertDialog(onDismissRequest = { selecting = false },
+        title = { Text("与本次连接共享校样和分镜") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(books.orEmpty(), key = { it.id }) { choice ->
+                    TextButton(onClick = {
+                        manager.shareComic(McpComicSession(choice.id, false, container.newComicAgent()))
+                        selecting = false
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text("${choice.title} · ${choice.pages.size} 页")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ selecting = false }) { Text("取消") } })
 }

@@ -48,16 +48,22 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
     val imageBytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     bitmap.recycle()
     val backend = object : McpImageBackend {
+        override suspend fun inspect(imageId: String, beforeId: String?, region: net.pocketnai.domain.chat.Area?): List<Pair<String, String>> {
+            check(imageId == "private-image-id" && beforeId == "offline-image" && region?.left == .2f)
+            return listOf("局部" to "data:image/jpeg;base64,YQ==", "原图" to "data:image/jpeg;base64,Yg==")
+        }
         override suspend fun capabilities() = buildJsonObject { put("offline", true) }
         override suspend fun prepare(arguments: JsonObject, sourceIds: Map<String, String>) = object : McpImagePlan {
             override val provider = "fixture"
+            override val maskBase = if ("region" in arguments) net.pocketnai.domain.model.ReferenceImage(
+                "test", net.pocketnai.domain.model.ReferenceRole.IMG2IMG, 0, "sample", 832, 1216, 42, "sample", 1) else null
             override val galleryRefs = sourceIds.keys.filter { it.startsWith("gallery_") }.toSet()
             override val prompt = arguments["prompt"]!!.jsonPrimitive.content
             override val negative = ""
             override val description = "offline image"
             override val quote = quoteLabel
             override val characterDetails = net.pocketnai.domain.mcp.McpNovelAiParams.characterDetails(
-                net.pocketnai.domain.mcp.McpNovelAiParams.parseWithReferences(arguments,
+                net.pocketnai.domain.mcp.McpNovelAiParams.parseWithReferences(JsonObject(arguments - "region"),
                     net.pocketnai.domain.model.GenerationParams.defaultsFor(net.pocketnai.domain.model.ModelCatalog.defaultProfile()), sourceIds).params)
         }
         override suspend fun quote(plan: McpImagePlan) = quoteLabel
@@ -251,7 +257,26 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val listed = info(tool("get_image_capabilities", buildJsonObject {}))["available_images"]!!.jsonArray
         assertThat(listed.toString()).doesNotContain("private")
         val galleryRef = listed.single().jsonObject.getValue("ref_id")
+        val region = Json.parseToJsonElement("""{"left":0.2,"top":0.1,"right":0.6,"bottom":0.4}""")
+        val inspect = buildJsonObject {
+            put("ref_id", galleryRef); put("before_ref_id", reference); put("region", region)
+        }
+        check(tool("inspect_image", inspect).getValue("isError").jsonPrimitive.boolean)
+        manager.allowView(galleryRef.jsonPrimitive.content, true)
+        val proof = tool("inspect_image", inspect)
+        check(proof.getValue("structuredContent").jsonObject.getValue("image_order").jsonArray.size == 2)
+        check(proof.getValue("content").jsonArray.size == 3 && "private" !in proof.toString())
+        check(tool("inspect_image", JsonObject(inspect + ("ref_id" to JsonPrimitive("/tmp/file")))).getValue("isError").jsonPrimitive.boolean)
+        val repair = buildJsonObject {
+            put("request_id", "mask-test-001"); put("ref_id", reference); put("region", region); put("prompt", "blue sky")
+        }
+        val maskId = info(tool("inpaint_image", repair)).getValue("job_id").jsonPrimitive.content
+        check(info(tool("inpaint_image", repair)).getValue("job_id").jsonPrimitive.content == maskId)
+        delay(150)
+        check(store.read(maskId)!!.state == McpImageJob.PENDING && generated.get() == 2)
+        tool("cancel_image_task", buildJsonObject { put("job_id", maskId) })
         manager.removeReference(galleryRef.jsonPrimitive.content)
+        check(tool("inspect_image", inspect).getValue("isError").jsonPrimitive.boolean)
         val withdrawn = JsonObject(args("withdrawn-01") + ("img2img_ref" to galleryRef))
         assertThat(tool("submit_image_task", withdrawn)["isError"]!!.jsonPrimitive.boolean).isTrue()
         val batchId = info(tool("submit_image_batch", batch))["job_id"]!!.jsonPrimitive.content

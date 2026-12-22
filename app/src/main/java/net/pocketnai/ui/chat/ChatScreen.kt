@@ -549,13 +549,25 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                         state.pending?.let { pending -> item(key = "pending-plan") {
                             ChatImagePlanCard(pending.plan, { viewModel.confirmImage(pending.callId, true) },
                                 { viewModel.confirmImage(pending.callId, false) }, { title, text -> reading = title to text },
-                                resolveImage = resolveImage, comicTitle = pending.comicTitle)
+                                resolveImage = resolveImage, comicTitle = pending.comicTitle,
+                                region = pending.region, reviewModel = pending.reviewModel,
+                                onConfirmReview = { viewModel.confirmImage(pending.callId, true, inspect = true) })
                         } }
                         state.pendingComic?.let { pending -> item(key = pending.id) {
                             Card(Modifier.fillMaxWidth().testTag("comic-approval")) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val change = pending.change
-                                    if (change != null) {
+                                    if (pending.imagePath != null) {
+                                        Text("发送 ${pending.title} 给 ${pending.model} 复核", style = MaterialTheme.typography.titleMedium)
+                                        net.pocketnai.ui.safety.SfwAsyncImage(file = resolveImage(pending.imagePath),
+                                            contentDescription = "待复核图片", modifier = Modifier.fillMaxWidth().height(148.dp),
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton({ viewModel.confirmComic(pending.id, ComicReview.Cancel) }) { Text("取消") }
+                                            Button({ viewModel.confirmComic(pending.id, ComicReview.Vision) },
+                                                Modifier.testTag("image-approve")) { Text("本轮允许审图") }
+                                        }
+                                    } else if (change != null) {
                                         val slot = change.panel?.let { " · 第${it}格" }.orEmpty()
                                         Text("${change.title} · 第${change.page}页$slot", style = MaterialTheme.typography.titleMedium)
                                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

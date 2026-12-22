@@ -203,7 +203,7 @@ internal data class Layer(
 }
 
 @Serializable
-internal data class Area(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+data class Area(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     init { require(left >= 0f && right <= 1f && top >= 0f && bottom <= 1f && left < right && top < bottom) }
     fun intersects(o: Area) = left < o.right + .006f && right > o.left - .006f && top < o.bottom + .004f && bottom > o.top - .004f
 }

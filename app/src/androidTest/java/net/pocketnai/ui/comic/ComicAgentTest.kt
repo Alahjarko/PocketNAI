@@ -36,6 +36,223 @@ class ComicAgentTest {
         folder.deleteRecursively()
     }
 
+    private fun reviewArt() {
+        val bitmap = Bitmap.createBitmap(832, 1216, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.LTGRAY)
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    @Test fun externalComicEditsAreScopedAndRevisionChecked() = runBlocking {
+        reviewArt()
+        agent().ready()
+        val book = ComicBook("共享", pages = listOf(ComicPage(fullArt = "page.png")))
+        store.save(book)
+        val view = net.pocketnai.data.mcp.McpComicSession(book.id, false, agent())
+        val edit = net.pocketnai.data.mcp.McpComicSession(book.id, true, agent())
+        val args = buildJsonObject { put("book_id", book.id); put("page", 1) }
+        check(runCatching { view.call(ComicTools.READ, JsonObject(args + ("book_id" to JsonPrimitive("other")))) { true } }.isFailure)
+        check(runCatching { view.call(ComicTools.LETTER, args) { true } }.isFailure)
+        val page = edit.call(ComicTools.READ, args) { true }
+        val data = page.getValue("structuredContent").jsonObject
+        check(data.getValue("image_order").jsonArray.size == 1 && "page.png" !in page.toString())
+        val zoom = JsonObject(args + ("region" to Json.parseToJsonElement("""{"left":0.3,"top":0.5,"right":0.7,"bottom":0.9}""")))
+        val detail = edit.call(ReviewTools.REGION, zoom) { true }.getValue("structuredContent").jsonObject
+        check(detail["revision"] == data["revision"] && detail.getValue("image_order").jsonArray.size == 2)
+        val letter = JsonObject(args + ("revision" to data.getValue("revision")) +
+            ("letters" to Json.parseToJsonElement("""[{"text":"晴","kind":"caption","x":0.5,"y":0.35}]""")))
+        var checks = 0
+        check(runCatching { edit.call(ComicTools.LETTER, letter) { ++checks == 1 } }.isFailure)
+        check(store.books.value!!.single().pages.single().letters.isEmpty())
+        val result = edit.call(ComicTools.LETTER, letter) { true }
+        check(result.getValue("content").jsonArray.size == 4)
+        check(runCatching { edit.call(ComicTools.LETTER, letter) { true } }.isFailure)
+        check(store.books.value!!.single().pages.single().letters.single().text == "晴")
+    }
+
+    @Test fun reviewZoomCompareRevisionAndBoundedMemory() = runBlocking {
+        reviewArt()
+        val agent = agent()
+        agent.ready()
+        val book = ComicBook("海", pages = listOf(ComicPage(fullArt = "page.png")))
+        store.save(book)
+        val chat = ChatConversation("1", updatedAt = 1, entries = listOf(ChatEntry("1", wireMessage("tool", ""), comicBookId = book.id)))
+        val read = ToolCall("r", ComicTools.READ, """{"book_id":"${book.id}","page":1}""")
+        val zoom = ToolCall("z", ReviewTools.REGION, """{"book_id":"${book.id}","page":1,"region":{"left":0.2,"top":0.1,"right":0.5,"bottom":0.3}}""")
+        val textOnly = agent()
+        textOnly.handle(read, chat) { _, _ -> ComicReview.Text }
+        check(runCatching { textOnly.handle(zoom, chat) { _, _ -> error("twice") } }.exceptionOrNull() is ChatFailure)
+        check(textOnly.takePreviews().isEmpty())
+        var approvals = 0
+        suspend fun handle(call: ToolCall): JsonObject {
+            val data = agent.handle(call, chat) { _, _ -> approvals++; ComicReview.Vision }.second
+            return Json.parseToJsonElement(data).jsonObject
+        }
+        suspend fun proof() = agent.takePreviews().single().getValue("content").jsonArray
+        var token = handle(read).string("revision")!!
+        check(proof().size == 2)
+        check(handle(zoom).string("revision") == token)
+        val zoomed = proof()
+        check(zoomed.size == 3)
+        val bytes = android.util.Base64.decode(zoomed.last().jsonObject.getValue("image_url").jsonObject.string("url")!!.substringAfter(','), 0)
+        val crop = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        check(crop.width in 498..501 && crop.height in 485..489)
+        crop.recycle()
+        fun edit(n: Int) = ToolCall("e$n", ComicTools.LETTER,
+            """{"book_id":"${book.id}","page":1,"revision":"$token","letters":[{"text":"晴$n","kind":"caption","x":0.5,"y":${0.2 * n}}]}""")
+        for (n in 1..3) {
+            val response = handle(edit(n))
+            token = response.string("revision")!!
+            check(response.string("corrections_left") == (3 - n).toString())
+            val images = proof()
+            check(images.size == 4 && images[2] != images[3])
+            check(images.first().jsonObject.string("text")!!.contains("修改前"))
+        }
+        check(runCatching { handle(edit(4)) }.exceptionOrNull() is ChatFailure)
+        check(proof().size == 2)
+        check(agent.takePreviews().isEmpty())
+        check(approvals == 1)
+        check(store.books.value!!.single().pages.single().letters.size == 3)
+    }
+
+    @Test fun verifyGeneratedImagesRequireConsentAndRecheckProtection() = runBlocking {
+        reviewArt()
+        var safe = true
+        val reader = ComicAgent(store, { file }) { safe }
+        val ref = ChatReferenceCandidate("ref_1", "art", "generated")
+        check(runCatching { reader.inspectImage(ref, null) { false } }.exceptionOrNull() is ChatFailure)
+        check(reader.takePreviews().isEmpty())
+        val allowed = ComicAgent(store, { file }) { safe }
+        allowed.inspectImage(ref, null) { true }
+        check(allowed.takePreviews().single().toString().contains("ref_1"))
+        allowed.inspectImage(ref, Area(.3f, .2f, .6f, .4f)) { error("duplicate permission") }
+        safe = false
+        check(runCatching { allowed.takePreviews() }.exceptionOrNull() is ChatFailure)
+        check(allowed.takePreviews().isEmpty())
+    }
+
+    @Test fun repairRequiresCardAndMissingProofNeverRetries() {
+        reviewArt()
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        fixture.pictureSize = 832 to 1216
+        val vm = fixture.viewModel
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            var step = 0
+            fixture.onReply = { messages, _ ->
+                val turn = step++
+                val name = when (turn) {
+                    0 -> "generate_image"
+                    2 -> "inpaint_image"
+                    4 -> "generate_images"
+                    else -> null
+                }
+                if (name != null) {
+                    val args = when (name) {
+                        "inpaint_image" -> """{"prompt":"island","negative_prompt":"","ref_id":"ref_1","region":{"left":0.1,"top":0.2,"right":0.4,"bottom":0.6}}"""
+                        "generate_image" -> """{"prompt":"island","negative_prompt":""}"""
+                        else -> """{"images":[{"prompt":"sky","negative_prompt":""}]}"""
+                    }
+                    buildJsonObject {
+                        put("role", "assistant")
+                        put("tool_calls", buildJsonArray { add(buildJsonObject {
+                            put("id", "m$turn"); put("type", "function")
+                            put("function", buildJsonObject { put("name", name); put("arguments", args) })
+                        }) })
+                    }
+                } else {
+                    if (turn == 3) check(messages.last().getValue("content").jsonArray.size == 4)
+                    if (turn == 5) check("校样不可用" in messages.toString() && "data:image" !in messages.toString())
+                    wireMessage("assistant", "完成")
+                }
+            }
+            for (i in 0..2) {
+                compose.runOnUiThread { vm.send(listOf("画海岛","重绘右上角","再画天空")[i]) }
+                if (i > 0) {
+                    compose.waitUntil(8000) { vm.state.value.pending != null || !vm.state.value.busy }
+                    val pending = checkNotNull(vm.state.value.pending)
+                    check((pending.region != null) == (i == 1) && fixture.generated == i)
+                    if (i == 2) file.writeText("invalid sample")
+                    compose.runOnUiThread { vm.confirmImage(pending.callId, true, true) }
+                }
+                compose.waitUntil(10000) { !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+            }
+            check(step == 6 && fixture.generated == 3 && fixture.masked == 1)
+        } finally { fixture.close() }
+    }
+
+    @Test fun reviewOptInResetsForEveryPlan() {
+        var checked = false
+        var plan by mutableStateOf(ChatImagePlan(listOf(ChatPlannedImage(
+            net.pocketnai.domain.model.GenerationParams.defaultsFor(net.pocketnai.domain.model.ModelCatalog.defaultProfile()),
+            ChatImageQuote("预计 1 Anlas", 1)))))
+        compose.setContent {
+            MaterialTheme {
+                ChatImagePlanCard(plan, { checked = false }, {}, { _, _ -> },
+                    reviewModel = "offline", onConfirmReview = { checked = true })
+            }
+        }
+        compose.onNodeWithTag("review-result").assertIsOff().performClick()
+        compose.onNodeWithTag("chat-confirm-image").performClick()
+        compose.runOnIdle { check(checked); plan = plan.copy(changed = true) }
+        compose.onNodeWithTag("review-result").assertIsOff()
+        compose.onNodeWithTag("chat-confirm-image").performClick()
+        compose.runOnIdle { check(!checked) }
+    }
+
+    @Test fun generatorChecksResultOnlyWhenSelected() {
+        reviewArt()
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            var step = 0
+            fixture.onReply = { messages, tools ->
+                check(ReviewTools.IMAGE in tools.toString() && ReviewTools.INPAINT in tools.toString())
+                if (step++ % 2 == 0) {
+                    val args = """{"images":[{"prompt":"island","negative_prompt":""}]}"""
+                    buildJsonObject {
+                        put("role", "assistant")
+                        put("tool_calls", buildJsonArray { add(buildJsonObject {
+                            put("id", "c$step")
+                            put("type", "function")
+                            put("function", buildJsonObject { put("name", "generate_images"); put("arguments", args) })
+                        }) })
+                    }
+                } else {
+                    check(("data:image/jpeg" in messages.toString()) == (step == 4))
+                    wireMessage("assistant", "完成")
+                }
+            }
+            for (inspect in listOf(false, true)) {
+                compose.runOnUiThread { vm.send("画海岛") }
+                compose.waitUntil(10000) { vm.state.value.pending != null || !vm.state.value.busy }
+                val pending = checkNotNull(vm.state.value.pending)
+                check(pending.reviewModel != null)
+                compose.runOnUiThread { vm.confirmImage(pending.callId, true, inspect) }
+                compose.waitUntil(10000) { !vm.state.value.busy }
+                assertThat(vm.state.value.error).isNull()
+            }
+            check(step == 4 && fixture.generated == 2)
+            assertThat(fixture.savedChat().entries.toString()).doesNotContain("base64")
+        } finally { fixture.close() }
+    }
+
+    @Test fun rectangularMaskOnlyPaintsApprovedRegion() {
+        val files = net.pocketnai.data.files.GenerationFileStore(context)
+        val processor = net.pocketnai.data.image.MaskImageProcessor(context, files)
+        val original = net.pocketnai.domain.model.ReferenceImage("a", net.pocketnai.domain.model.ReferenceRole.IMG2IMG,
+            0, "original", 832, 1216, 100L, "b", 0L)
+        val refs = processor.forChat(original, Area(.25f, .25f, .75f, .75f), 832, 1216)
+        val mask = android.graphics.BitmapFactory.decodeFile(files.resolve(refs.last().relativePath).path)
+        try {
+            check(mask.getPixel(416, 608) == Color.WHITE)
+            check(mask.getPixel(12, 24) == Color.BLACK)
+            check(mask.width == 832 && mask.height == 1216)
+        } finally { mask.recycle() }
+    }
+
     @Test fun shortConfirmationKeepsComicToolsBeforeAnyProjectExists() {
         val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
         val vm = fixture.viewModel
@@ -321,7 +538,11 @@ class ComicAgentTest {
                     5 -> wireMessage("assistant", "已替换")
                     else -> {
                         check(messages.none { it.string("content")?.contains("revision") == true && it.string("role") == "tool" })
-                        check(messages.any { it.string("content")?.contains("风") == true && it.string("role") == "assistant" })
+                        val note = messages.single { it.string("role") == "user" && ComicEcho.NOTES_START in it.string("content").orEmpty() }
+                        val saved = note.string("content")!!.substringAfter(ComicEcho.NOTES_START).substringBefore(ComicEcho.NOTES_END)
+                        check("风" in saved && "海" in saved && "ref_1" in saved)
+                        check(messages.none { it.string("role") == "assistant" && "风" in it.string("content").orEmpty() })
+                        check("data:image" !in messages.toString())
                         wireMessage("assistant", "已保留")
                     }
                 }

@@ -23,6 +23,7 @@ data class McpImageJob(
     val imageIds: List<String> = emptyList(),
     val characterDetails: String = "",
     val imageCount: Int = 1,
+    val region: net.pocketnai.domain.chat.Area? = null,
 ) {
     companion object {
         const val PENDING = "awaiting_confirmation"

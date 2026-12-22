@@ -40,6 +40,8 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
     }
     private val store = ChatStore(database.chatConversationDao(), context.filesDir)
     var generated = 0
+    var masked = 0
+    var pictureSize = 400 to 1000
     var searches = 0
     var plannedCount = 3
     var failOn = -1
@@ -115,12 +117,27 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
         override fun undoPromptEdit(provider: String, revision: Int): Boolean { editedPrompt = null; return true }
         override fun authorizationKey() = "offline-account"
         override suspend fun quote(params: GenerationParams) = ChatImageQuote("预计 2 Anlas", 2)
+        override suspend fun prepareInpaint(source: ChatReferenceCandidate, area: Area, params: GenerationParams): List<ReferenceImage> {
+            val base = ReferenceImage("source", ReferenceRole.IMG2IMG, 0, source.relativePath,
+                params.size.width, params.size.height, 10, "test", 0)
+            return net.pocketnai.data.image.MaskImageProcessor(context, net.pocketnai.data.files.GenerationFileStore(context))
+                .forChat(base, area, base.width, base.height)
+        }
+        override suspend fun quote(params: GenerationParams, references: List<ReferenceImage>) = quote(params)
+        override suspend fun generate(params: GenerationParams, references: List<ReferenceImage>, account: String?,
+            beforeSend: suspend () -> Unit, onImage: (ChatImage) -> Unit): List<ChatImage> {
+            if (references.any { it.role == ReferenceRole.INPAINT_MASK }) {
+                check(references.map { it.role } == listOf(ReferenceRole.IMG2IMG, ReferenceRole.INPAINT_MASK))
+                masked++
+            }
+            return generate(params, account, beforeSend, onImage)
+        }
         override suspend fun generate(params: GenerationParams, account: String?, beforeSend: suspend () -> Unit, onImage: (ChatImage) -> Unit): List<ChatImage> {
             beforeSend()
             generated++
             gate?.await()
             if (generated == failOn) throw ChatFailure("模拟断流 TIMEOUT_UNCERTAIN，未自动重试")
-            return listOf(ChatImage("offline-$generated", image.path, 400, 1000)).onEach(onImage)
+            return listOf(ChatImage("offline-$generated", image.path, pictureSize.first, pictureSize.second)).onEach(onImage)
         }
     }, MutableStateFlow(true), ChatAttachmentStore(context), object : ChatSearchClient {
         override suspend fun search(config: ChatSearchConfig, key: String, query: String): List<ChatSearchSource> {

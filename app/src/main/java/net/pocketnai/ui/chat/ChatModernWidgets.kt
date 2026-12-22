@@ -252,10 +252,10 @@ internal fun describeToolStep(
             connectTop,
             connectBottom,
         )
-        "read_comic_outline", "list_comics", "edit_comic", "read_comic_page", "letter_comic_page" -> ToolStepDescriptor(
+        "read_comic_outline", "list_comics", "edit_comic", "read_comic_page", "letter_comic_page", "inspect_image", "inspect_comic_region" -> ToolStepDescriptor(
             name, entry.notice ?: "漫画排版", Icons.Default.EditNote, connectTop, connectBottom,
         )
-        "generate_image", "generate_images", "generate_comic", "resume_comic" -> ToolStepDescriptor(
+        "generate_image", "generate_images", "generate_comic", "resume_comic", "inpaint_image" -> ToolStepDescriptor(
             name,
             entry.notice ?: if (entry.images.isNotEmpty()) "已完成 ${entry.images.size} 张图片生成" else "已提交图片生成任务",
             Icons.Default.Brush,
