@@ -60,9 +60,8 @@ class OpenAiCompatibleChatClient(
         fun messageHasImage(msg: JsonObject): Boolean =
             (msg["content"] as? JsonArray)?.any { part -> (part as? JsonObject)?.string("type") == "image_url" } == true
         val hasImages = messages.any(::messageHasImage)
-        val latestUserHasImages = messages.lastOrNull { it.string("role") == "user" }?.let(::messageHasImage) == true
         if (ChatProtocol.dialect(config) == LlmDialect.GEMINI) {
-            return@withContext completeGemini(config, apiKey, messages, tools, hasImages, latestUserHasImages, onPartial)
+            return@withContext completeGemini(config, apiKey, messages, tools, hasImages, onPartial)
         }
         val native = OpenAiResponses.matches(config)
         val resource = if (native) "responses" else "chat/completions"
@@ -73,7 +72,7 @@ class OpenAiCompatibleChatClient(
             .header("Authorization", "Bearer $apiKey")
             .header("Accept", "text/event-stream")
             .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-        execute(request, hasImages = hasImages, latestUserHasImages = latestUserHasImages) { response ->
+        execute(request, hasImages = hasImages) { response ->
             val body = response.body ?: throw ChatFailure("供应商返回空响应")
             if (response.header("Content-Type").orEmpty().contains("application/json")) {
                 val bytes = readBounded(body)
@@ -140,7 +139,6 @@ class OpenAiCompatibleChatClient(
         messages: List<JsonObject>,
         tools: JsonArray,
         hasImages: Boolean,
-        latestUserHasImages: Boolean,
         onPartial: (JsonObject) -> Unit,
     ): JsonObject {
         val request = Request.Builder().url(geminiStreamEndpoint(config.baseUrl, config.model))
@@ -149,7 +147,7 @@ class OpenAiCompatibleChatClient(
             .header("Accept", "text/event-stream")
             .post(GeminiProtocol.request(config, messages, tools).toString().toRequestBody("application/json".toMediaType()))
             .build()
-        return execute(request, hasImages = hasImages, latestUserHasImages = latestUserHasImages) { response ->
+        return execute(request, hasImages = hasImages) { response ->
             val body = response.body ?: throw ChatFailure("供应商返回空响应")
             val contentType = response.header("Content-Type").orEmpty()
             if (contentType.contains("application/json")) {
@@ -221,7 +219,6 @@ class OpenAiCompatibleChatClient(
     private suspend fun <T> execute(
         request: Request,
         hasImages: Boolean = false,
-        latestUserHasImages: Boolean = hasImages,
         read: suspend (okhttp3.Response) -> T,
     ): T = coroutineScope {
         val call = client.newCall(request)
@@ -231,32 +228,28 @@ class OpenAiCompatibleChatClient(
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
-                    val errorHint = if (response.code == 400 || response.code == 413) {
-                        runCatching {
-                            val snippet = okio.Buffer()
-                            response.body?.source()?.read(snippet, 16 * 1024)
-                            snippet.readUtf8().lowercase()
-                        }.getOrDefault("")
-                    } else ""
-                    val contextExceeded = response.code == 413 || CONTEXT_LIMIT_MARKERS.any { it in errorHint }
-                    val maxTokensRejected = response.code == 400 && MAX_TOKENS_MARKERS.any { it in errorHint }
-                    val signatureOrReasoningHistoryRejected = response.code == 400 && HISTORY_SIGNATURE_MARKERS.any { it in errorHint }
-                    val toolsRejected = response.code == 400 &&
-                        ("tool" in errorHint || "function call" in errorHint) &&
-                        ("responses" in errorHint || "reasoning_effort" in errorHint || "chat completions" in errorHint)
-                    val thinkingLevelRejected = response.code == 400 && THINKING_PARAM_MARKERS.any { it in errorHint }
-                    val imageRejected = response.code == 400 && hasImages &&
-                        (latestUserHasImages || IMAGE_REJECT_MARKERS.any { it in errorHint })
+                    val rejected = response.code == 400 || response.code == 422
+                    // Use only known categories. A response may echo credentials, messages or image data.
+                    val hint = if (rejected || response.code == 413) runCatching {
+                        response.peekBody(16L * 1024).string().lowercase()
+                    }.getOrDefault("") else ""
+                    val contextExceeded = response.code == 413 || CONTEXT_LIMIT_MARKERS.any { it in hint }
+                    val toolsRejected = ("tool" in hint || "function call" in hint) &&
+                        ("responses" in hint || "reasoning_effort" in hint || "chat completions" in hint)
                     throw ChatFailure(when {
                         response.code in setOf(401, 403) -> "API Key 无效或没有模型访问权限"
                         response.code == 429 -> "供应商额度不足或请求限流，请稍后再试"
                         contextExceeded -> "已超出该模型的服务端上下文上限，可从近期消息创建分支或新建对话"
-                        maxTokensRejected -> "供应商拒绝当前最大输出 Tokens 设置，建议在模型配置中留空跟随默认上限"
-                        signatureOrReasoningHistoryRejected -> "供应商校验历史思考签名或推理字段未通过，可重试或从近期消息创建分支"
+                        MAX_TOKENS_MARKERS.any { it in hint } -> "供应商拒绝当前最大输出 Tokens 设置，建议在模型配置中留空跟随默认上限"
+                        HISTORY_SIGNATURE_MARKERS.any { it in hint } -> "供应商校验历史思考签名或推理字段未通过，可重试或从近期消息创建分支"
                         toolsRejected -> "当前接口不支持此模型的工具调用，请核对供应商地址与 Responses API 支持"
-                        thinkingLevelRejected -> "当前模型不支持所选思考强度档位，请在底部思考面板切换为自动或其他档位"
-                        imageRejected -> "供应商拒绝图片或参数，请核对模型是否支持识图及思考协议"
-                        response.code == 400 -> "供应商拒绝参数，请核对模型和思考协议"
+                        THINKING_PARAM_MARKERS.any { it in hint } -> "当前模型不支持所选思考强度档位，请在底部思考面板切换为自动或其他档位"
+                        "thinking" in hint -> "供应商拒绝思考参数，请核对模型与供应商协议（HTTP ${response.code}）"
+                        TOOL_HISTORY_MARKERS.any { it in hint } -> "供应商拒绝工具调用记录，请核对工具结果与调用编号（HTTP ${response.code}）"
+                        hasImages && IMAGE_REJECT_MARKERS.any { it in hint } -> "供应商拒绝图片输入，请核对识图支持、图片格式和大小（HTTP ${response.code}）"
+                        "tool" in hint || "function call" in hint -> "供应商拒绝工具参数（HTTP ${response.code}）"
+                        "messages" in hint -> "供应商拒绝对话消息格式（HTTP ${response.code}）"
+                        rejected -> "供应商拒绝请求，未能识别具体原因（HTTP ${response.code}）"
                         response.code in 300..399 -> "API 地址发生重定向，请填写供应商最终 Base URL"
                         else -> "LLM 服务请求失败（HTTP ${response.code}）"
                     })
@@ -303,12 +296,23 @@ class OpenAiCompatibleChatClient(
             "reasoning_effort",
             "reasoning.effort",
         )
+        val TOOL_HISTORY_MARKERS = listOf("tool_call_id", "tool_calls", "tool message", "tool result", "role 'tool'")
         val IMAGE_REJECT_MARKERS = listOf(
             "image_url",
             "inline_data",
             "inlinedata",
             "multimodal",
-            "vision",
+            "vision model",
+            "support vision",
+            "image input",
+            "invalid image",
+            "image size",
+            "too many images",
+            "image format",
+            "support image",
+            "image data",
+            "图片格式",
+            "不支持图片",
             "unsupported image",
         )
     }

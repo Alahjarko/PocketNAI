@@ -58,6 +58,7 @@ object ChatProtocol {
             "googleapis.com" in base && "/openai" !in base -> LlmDialect.GEMINI
             "kimi" in value || "moonshot" in value -> LlmDialect.KIMI
             "deepseek" in value -> LlmDialect.DEEPSEEK
+            KnownModelCatalog.isKimiK3Model(config.model) && "openrouter.ai" !in base -> LlmDialect.KIMI
             else -> LlmDialect.OPENAI_COMPATIBLE
         }
     }
@@ -67,7 +68,7 @@ object ChatProtocol {
      * - Google Gemini（含 `/v1beta/openai` 兼容端点）：全程保留每轮 `extra_content.google.thought_signature`
      *   （Gemini 3 / 4 会跨多轮校验历史 `tool_calls` 签名，剥离即触发 400）；若对话中途从无签名模型切到 Gemini 3/4，
      *   自动为缺少签名的历史工具调用首项补上官方 `skip_thought_signature_validator` 占位。
-     * - Kimi / Moonshot：开启思考时，对所有含 `tool_calls` 的助手消息完整保留原始 `reasoning_content`
+     * - Kimi K3 保留普通回复和工具轮次的推理字段。其他 Kimi 模型开启思考时，对所有含 `tool_calls` 的助手消息完整保留原始 `reasoning_content`
      *   （若该轮来自未开启思考或其他模型而缺失该字段，则自动补 `" "`，避免触发 `reasoning_content is missing` 400）；
      *   关闭思考时统一剥离历史推理字段。
      * - 其他协议的已完成旧轮次（最后一条 `user` 之前）剥离冗余长思考文本，节约传输与上下文开销；
@@ -82,18 +83,11 @@ object ChatProtocol {
         val deepseekThinkingActive = activeDialect == LlmDialect.DEEPSEEK && config.effectiveThinkingEffort.isEnabled
         val requireGoogleCallSig = google && KnownModelCatalog.isGemini3OrNewer(config.model)
         val lastUserIndex = messages.indexOfLast { it.string("role") == "user" }
-        val toolNames = if (google) {
-            mutableMapOf<String, String>().also { map ->
-                messages.forEach { msg ->
-                    (msg["tool_calls"] as? JsonArray)?.forEach { call ->
-                        val obj = call as? JsonObject ?: return@forEach
-                        val id = obj.string("id") ?: return@forEach
-                        val name = (obj["function"] as? JsonObject)?.string("name") ?: return@forEach
-                        if (id.isNotEmpty() && name.isNotEmpty()) map[id] = name
-                    }
-                }
-            }
-        } else emptyMap()
+        val preserveK3 = KnownModelCatalog.isKimiK3Model(config.model) &&
+            (activeDialect == LlmDialect.KIMI || (activeDialect == LlmDialect.OPENAI_COMPATIBLE && !openRouter))
+        val nameResults = google || activeDialect == LlmDialect.KIMI || preserveK3
+        // Call IDs may be reused by the next assistant message, especially after switching providers.
+        val toolNames = mutableMapOf<String, String>()
 
         fun stripCallExtraContent(msg: JsonObject): JsonObject {
             val calls = msg["tool_calls"] as? JsonArray ?: return msg
@@ -128,13 +122,36 @@ object ChatProtocol {
             val isHistoricalTurn = lastUserIndex >= 0 && index < lastUserIndex
             when (msg.string("role")) {
                 "assistant" -> {
-                    val hasCalls = !(msg["tool_calls"] as? JsonArray).isNullOrEmpty()
+                    val calls = msg["tool_calls"] as? JsonArray
+                    val hasCalls = !calls.isNullOrEmpty()
+                    if (nameResults) {
+                        toolNames.clear()
+                        calls?.forEach { item ->
+                            val obj = item as? JsonObject ?: return@forEach
+                            val id = obj.string("id") ?: return@forEach
+                            val name = (obj["function"] as? JsonObject)?.string("name") ?: return@forEach
+                            if (id.isNotEmpty() && name.isNotEmpty()) toolNames[id] = name
+                        }
+                    }
                     val normalized = when {
                         google -> {
                             val base = JsonObject(
                                 msg.filterKeys { it !in setOf("reasoning_content", "reasoning", "reasoning_details") }
                             )
                             ensureGoogleToolSignature(base)
+                        }
+                        // Proof images arrive as a user message immediately after the tool results.
+                        // They must not cause K3 tool reasoning to be treated as disposable history.
+                        preserveK3 -> {
+                            val reasoning = msg.string("reasoning_content") ?: msg.string("reasoning")
+                            val base = buildJsonObject {
+                                msg.forEach { (key, value) ->
+                                    if (key !in setOf("reasoning", "reasoning_details", "extra_content")) put(key, value)
+                                }
+                                if (reasoning != null) put("reasoning_content", reasoning)
+                                else if (hasCalls && activeDialect == LlmDialect.KIMI) put("reasoning_content", " ")
+                            }
+                            stripCallExtraContent(base)
                         }
                         activeDialect == LlmDialect.KIMI -> {
                             if (kimiThinkingActive) {
@@ -198,7 +215,7 @@ object ChatProtocol {
                     }
                     ensureNonEmptyInterruptedAssistant(normalized)
                 }
-                "tool" -> if (google) {
+                "tool" -> if (nameResults) {
                     val callId = msg.string("tool_call_id")
                     val name = callId?.let(toolNames::get)
                     if (name != null && !msg.containsKey("name")) JsonObject(msg + ("name" to JsonPrimitive(name))) else msg

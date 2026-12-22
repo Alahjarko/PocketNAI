@@ -112,7 +112,7 @@ object KnownModelCatalog {
             "deepseek-v4" in m || "deepseek-r2" in m -> 1_000_000
             "deepseek" in m -> 128_000
             // Kimi / Moonshot 系列：K3 为 1M，K2 / K2.5 / K2.6 / Coding 为 256K (262,144)
-            m == "k3" || m.startsWith("k3-") || "kimi-k3" in m -> 1_000_000
+            isKimiK3Model(m) -> 1_000_000
             "kimi-k2" in m || "kimi-for-coding" in m || "kimi-latest" in m -> 262_144
             "moonshot-v1-128k" in m -> 128_000
             "moonshot-v1-32k" in m -> 32_768
@@ -167,9 +167,11 @@ object KnownModelCatalog {
     fun isKimiCodingEndpoint(config: LlmConfig): Boolean =
         "/coding/" in config.baseUrl.lowercase()
 
+    private val kimiK3 = Regex("""(?:kimi-)?k3(?:[.]\d+)*(?:[-_:].+)?""")
+
     fun isKimiK3Model(modelId: String): Boolean {
         val m = modelId.trim().lowercase().substringAfterLast('/')
-        return m == "k3" || m.startsWith("k3-") || "kimi-k3" in m
+        return kimiK3.matches(m)
     }
 
     fun isKimiEffortModel(config: LlmConfig): Boolean =

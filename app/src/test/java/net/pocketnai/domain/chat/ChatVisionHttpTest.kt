@@ -41,7 +41,8 @@ class ChatVisionHttpTest {
             assertThat(ChatProtocol.withImageContext(original, listOf(null))).isEqualTo(original)
             assertThat(ChatProtocol.withImageContext(original, listOf(null, context)).string("content")).contains("\"image_index\":2")
             val failure = runCatching { client.complete(LlmConfig(model = "local-test"), "local-test-placeholder", listOf(image), ImageChatTools.schema) }.exceptionOrNull() as ChatFailure
-            assertThat(failure.userMessage).contains("识图")
+            assertThat(failure.userMessage).contains("HTTP 400")
+            assertThat(failure.userMessage).doesNotContain("识图")
             assertThat(failure.userMessage).doesNotContain("server error content")
             assertThat(server.requestCount).isEqualTo(1)
             val sent = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
