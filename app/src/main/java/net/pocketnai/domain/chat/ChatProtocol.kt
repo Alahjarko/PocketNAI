@@ -39,7 +39,7 @@ object ChatProtocol {
             url.rawQuery != null || url.rawFragment != null
         ) throw ChatFailure("请填写不含密码、查询参数的 HTTPS API Base URL")
         val path = url.path.trimEnd('/')
-        if (path.endsWith("/chat/completions") || path.endsWith("/models"))
+        if (path.endsWith("/chat/completions") || path.endsWith("/models") || path.endsWith("/responses"))
             throw ChatFailure("请填写 API 根路径，例如 https://api.deepseek.com/v1")
         return baseUrl.trim().trimEnd('/') + "/" + resource
     }

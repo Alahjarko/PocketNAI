@@ -212,6 +212,9 @@ object KnownModelCatalog {
 
     /** 返回当前协议与模型实际支持的思考档位列表，供聊天面板与模型编辑页渲染。 */
     fun supportedEfforts(config: LlmConfig): List<ThinkingEffort> {
+        if (OpenAiResponses.requiresReasoning(config)) {
+            return listOf(ThinkingEffort.AUTO, ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH, ThinkingEffort.MAX)
+        }
         if (isKnownNonReasoningModel(config.model)) {
             return listOf(ThinkingEffort.OFF, ThinkingEffort.AUTO)
         }
@@ -258,6 +261,10 @@ object KnownModelCatalog {
 
     /** 用一句话向用户说明当前模型所选档位实际发出的协议参数。 */
     fun protocolHint(config: LlmConfig): String {
+        if (OpenAiResponses.matches(config)) {
+            val value = OpenAiResponses.effort(config) ?: return "OpenAI Responses · 模型默认思考强度"
+            return "OpenAI Responses · reasoning.effort = $value"
+        }
         val effort = config.effectiveThinkingEffort
         if (isKnownNonReasoningModel(config.model)) {
             return "当前模型为常规对话模型，自动省略思考参数以避免服务端报错"

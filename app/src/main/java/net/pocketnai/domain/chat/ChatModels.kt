@@ -27,8 +27,10 @@ data class LlmConfig(
     val effectiveToolPermission: ChatToolPermission get() = toolPermission
         ?: if (autoGenerate) ChatToolPermission.SINGLE_IMAGE else ChatToolPermission.ASK
 
-    val effectiveThinkingEffort: ThinkingEffort get() = thinkingEffort
-        ?: if (thinking) ThinkingEffort.HIGH else ThinkingEffort.OFF
+    val effectiveThinkingEffort: ThinkingEffort get() {
+        val saved = thinkingEffort ?: if (thinking) ThinkingEffort.HIGH else ThinkingEffort.OFF
+        return if (saved == ThinkingEffort.OFF && OpenAiResponses.requiresReasoning(this)) ThinkingEffort.LOW else saved
+    }
 
     val effectiveContextTokens: Int get() =
         if (contextTokens > 0) contextTokens else KnownModelCatalog.inferContextTokens(model)

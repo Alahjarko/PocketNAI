@@ -797,6 +797,7 @@ class ChatViewModel(
                 }
                 val seen = mutableSetOf<String>()
                 val reviewSteps = mutableSetOf<Triple<String, String, String>>()
+                val responseTurn = OpenAiResponses.Turn()
                 var reviewRounds = 0
                 var round = 0
                 while (true) {
@@ -811,7 +812,7 @@ class ChatViewModel(
                     if (!withinContext(listOf(wireMessage("system", systemPrompt)) + projected.map(::contextWire))) {
                         throw ChatFailure("对话文本已超过客户端传输上限（16 MiB），建议从近期消息创建分支继续创作")
                     }
-                    val messages = listOf(wireMessage("system", systemPrompt)) + attachments.messages(projected, imageCache, token).map(::clean)
+                    val messages = listOf(wireMessage("system", systemPrompt)) + attachments.messages(responseTurn.project(projected), imageCache, token).map(::clean)
                     val responseId = UUID.randomUUID().toString()
                     val callStartNano = System.nanoTime()
                     var firstContentNano = 0L
@@ -829,6 +830,7 @@ class ChatViewModel(
                         _state.update { it.copy(partial = cleaned,
                             phase = if (!hasContent) "正在思考" else "正在回复") }
                     }
+                    responseTurn.remember(responseId, reply)
                     val usage = ChatUsageSnapshot.fromReply(reply)
                     val cleanWire = clean(ChatProtocol.assistant(reply))
                     val hasReasoning = !(cleanWire.string("reasoning_content") ?: cleanWire.string("reasoning")).isNullOrBlank()

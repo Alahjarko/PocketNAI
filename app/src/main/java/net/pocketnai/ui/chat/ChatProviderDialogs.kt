@@ -78,7 +78,7 @@ fun LlmProviderEditor(viewModel: ChatViewModel, initial: LlmProvider, onDismiss:
                         thinkingEffort = model.thinkingEffort,
                         contextTokens = model.contextTokens,
                     )
-                    val effortSummary = effortDisplayLabel(previewCfg, model.effectiveThinkingEffort, compact = false)
+                    val effortSummary = effortDisplayLabel(previewCfg, previewCfg.effectiveThinkingEffort, compact = false)
                     val contextSummary = "上下文 ${KnownModelCatalog.formatTokensCompact(model.effectiveContextTokens)}"
                     val tokenSummary = if (model.maxTokens <= 0) "输出不限" else "输出 ${model.maxTokens}"
                     SettingsNavigationRow(
@@ -329,7 +329,7 @@ private fun LlmModelEditor(
     val supportedEfforts = remember(previewConfig.baseUrl, previewConfig.model, previewConfig.dialect) {
         KnownModelCatalog.supportedEfforts(previewConfig)
     }
-    val selectedEffort = model.effectiveThinkingEffort.let { eff ->
+    val selectedEffort = previewConfig.effectiveThinkingEffort.let { eff ->
         if (eff in supportedEfforts) eff else supportedEfforts.lastOrNull() ?: eff
     }
     val inferredContext = remember(model.id) { KnownModelCatalog.inferContextTokens(model.id) }
@@ -461,7 +461,7 @@ fun ChatModelPicker(viewModel: ChatViewModel, onDismiss: () -> Unit) {
                                 thinkingEffort = model.thinkingEffort,
                                 contextTokens = model.contextTokens,
                             )
-                            "上下文 ${KnownModelCatalog.formatTokensCompact(model.effectiveContextTokens)} · 思考:${effortDisplayLabel(previewCfg, model.effectiveThinkingEffort)}"
+                            "上下文 ${KnownModelCatalog.formatTokensCompact(model.effectiveContextTokens)} · 思考:${effortDisplayLabel(previewCfg, previewCfg.effectiveThinkingEffort)}"
                         }
                         SettingsCard {
                             SettingsNavigationRow(model.id, subtitle,

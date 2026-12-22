@@ -103,6 +103,7 @@ class ChatStreamAccumulator {
                 ?: (usage["output_tokens"] as? JsonPrimitive)?.intOrNull
                 ?: 0).coerceAtLeast(0)
             val reasoning = (((usage["completion_tokens_details"] as? JsonObject)?.get("reasoning_tokens") as? JsonPrimitive)?.intOrNull
+                ?: ((usage["output_tokens_details"] as? JsonObject)?.get("reasoning_tokens") as? JsonPrimitive)?.intOrNull
                 ?: (usage["reasoning_tokens"] as? JsonPrimitive)?.intOrNull
                 ?: 0).coerceAtLeast(0)
             return ChatUsageSnapshot.toWireObject(prompt, completion, reasoning)

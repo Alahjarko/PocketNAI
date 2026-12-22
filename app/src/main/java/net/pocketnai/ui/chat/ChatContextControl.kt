@@ -49,7 +49,11 @@ internal fun activeDialectBadge(config: LlmConfig): String = when (ChatProtocol.
     LlmDialect.DEEPSEEK -> "DeepSeek"
     LlmDialect.KIMI -> "Kimi"
     LlmDialect.OPENAI_COMPATIBLE, LlmDialect.AUTO ->
-        if (ChatProtocol.isGoogle(config)) "Gemini 兼容" else "OpenAI 兼容"
+        when {
+            OpenAiResponses.matches(config) -> "OpenAI Responses"
+            ChatProtocol.isGoogle(config) -> "Gemini 兼容"
+            else -> "OpenAI 兼容"
+        }
 }
 
 /**

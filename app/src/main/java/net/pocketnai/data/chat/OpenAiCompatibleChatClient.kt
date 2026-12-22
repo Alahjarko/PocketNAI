@@ -64,16 +64,21 @@ class OpenAiCompatibleChatClient(
         if (ChatProtocol.dialect(config) == LlmDialect.GEMINI) {
             return@withContext completeGemini(config, apiKey, messages, tools, hasImages, latestUserHasImages, onPartial)
         }
-        val request = Request.Builder().url(endpoint(config.baseUrl, "chat/completions"))
+        val native = OpenAiResponses.matches(config)
+        val resource = if (native) "responses" else "chat/completions"
+        val payload = if (native) OpenAiResponses.request(config, messages, tools)
+            else ChatProtocol.request(config, messages, tools)
+        val request = Request.Builder().url(endpoint(config.baseUrl, resource))
             .header("User-Agent", "PocketNAI/Android")
             .header("Authorization", "Bearer $apiKey")
             .header("Accept", "text/event-stream")
-            .post(ChatProtocol.request(config, messages, tools).toString().toRequestBody("application/json".toMediaType())).build()
+            .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
         execute(request, hasImages = hasImages, latestUserHasImages = latestUserHasImages) { response ->
             val body = response.body ?: throw ChatFailure("供应商返回空响应")
             if (response.header("Content-Type").orEmpty().contains("application/json")) {
                 val bytes = readBounded(body)
                 val root = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject ?: throw ChatFailure("回复格式不兼容")
+                if (native) return@execute OpenAiResponses.completed(root).withoutSecret(apiKey)
                 val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: throw ChatFailure("模型未返回回复")
                 if (choice.string("finish_reason") !in setOf("stop", "tool_calls")) throw ChatFailure("模型回复未完成，未执行工具")
                 val baseAssistant = ChatProtocol.assistant(choice["message"] as? JsonObject ?: throw ChatFailure("回复格式不兼容"))
@@ -81,7 +86,9 @@ class OpenAiCompatibleChatClient(
                 val withUsage = if (usageObj != null) JsonObject(baseAssistant + (ChatUsageSnapshot.TRANSIENT_WIRE_KEY to usageObj)) else baseAssistant
                 withUsage.withoutSecret(apiKey)
             } else {
-                val accumulator = ChatStreamAccumulator()
+                val chat = if (native) null else ChatStreamAccumulator()
+                val responses = if (native) ResponsesStream() else null
+                fun draft() = (responses?.draft() ?: checkNotNull(chat).message()).withoutSecret(apiKey)
                 val source = body.source()
                 val event = StringBuilder()
                 var done = false
@@ -92,19 +99,21 @@ class OpenAiCompatibleChatClient(
                     if (data.isBlank()) return
                     if (data == "[DONE]") { done = true; return }
                     val chunk = json.parseToJsonElement(data) as? JsonObject ?: throw ChatFailure("流式回复格式不兼容")
-                    if (chunk["error"] != null) throw ChatFailure("供应商中断了回复")
-                    accumulator.append(chunk)
+                    if (chunk["error"] is JsonObject) throw ChatFailure("供应商中断了回复")
+                    if (responses != null) {
+                        done = responses.append(chunk)
+                    } else checkNotNull(chat).append(chunk)
                     val now = System.nanoTime()
                     if (now - lastEmission >= 120_000_000L) {
-                        onPartial(accumulator.message().withoutSecret(apiKey))
+                        onPartial(draft())
                         lastEmission = now
                     }
                 }
                 try {
                     var totalBytes = 0L
-                    while (!source.exhausted() && !done) {
+                    while (!done && !source.exhausted()) {
                         currentCoroutineContext().ensureActive()
-                        val line = source.readUtf8LineStrict(MAX_SSE_LINE_BYTES)
+                        val line = source.readUtf8LineStrict(if (native) MAX_RESPONSE_BYTES else MAX_SSE_LINE_BYTES)
                         totalBytes += line.toByteArray(Charsets.UTF_8).size
                         if (totalBytes > MAX_STREAM_BYTES) throw ChatFailure("模型回复过长")
                         if (line.isEmpty()) consume()
@@ -115,11 +124,11 @@ class OpenAiCompatibleChatClient(
                     }
                     if (event.isNotEmpty()) consume()
                     if (!done) throw ChatFailure("流式连接中断，未自动重试或执行工具")
-                    accumulator.complete().withoutSecret(apiKey)
+                    (responses?.complete() ?: checkNotNull(chat).complete()).withoutSecret(apiKey)
                 } finally {
                     // Throttling must not discard the last received chunk on stop/EOF/error.
                     // This remains a display draft: complete() still guards all executable calls.
-                    onPartial(accumulator.message().withoutSecret(apiKey))
+                    onPartial(draft())
                 }
             }
         }
@@ -232,6 +241,9 @@ class OpenAiCompatibleChatClient(
                     val contextExceeded = response.code == 413 || CONTEXT_LIMIT_MARKERS.any { it in errorHint }
                     val maxTokensRejected = response.code == 400 && MAX_TOKENS_MARKERS.any { it in errorHint }
                     val signatureOrReasoningHistoryRejected = response.code == 400 && HISTORY_SIGNATURE_MARKERS.any { it in errorHint }
+                    val toolsRejected = response.code == 400 &&
+                        ("tool" in errorHint || "function call" in errorHint) &&
+                        ("responses" in errorHint || "reasoning_effort" in errorHint || "chat completions" in errorHint)
                     val thinkingLevelRejected = response.code == 400 && THINKING_PARAM_MARKERS.any { it in errorHint }
                     val imageRejected = response.code == 400 && hasImages &&
                         (latestUserHasImages || IMAGE_REJECT_MARKERS.any { it in errorHint })
@@ -241,6 +253,7 @@ class OpenAiCompatibleChatClient(
                         contextExceeded -> "已超出该模型的服务端上下文上限，可从近期消息创建分支或新建对话"
                         maxTokensRejected -> "供应商拒绝当前最大输出 Tokens 设置，建议在模型配置中留空跟随默认上限"
                         signatureOrReasoningHistoryRejected -> "供应商校验历史思考签名或推理字段未通过，可重试或从近期消息创建分支"
+                        toolsRejected -> "当前接口不支持此模型的工具调用，请核对供应商地址与 Responses API 支持"
                         thinkingLevelRejected -> "当前模型不支持所选思考强度档位，请在底部思考面板切换为自动或其他档位"
                         imageRejected -> "供应商拒绝图片或参数，请核对模型是否支持识图及思考协议"
                         response.code == 400 -> "供应商拒绝参数，请核对模型和思考协议"
@@ -274,6 +287,7 @@ class OpenAiCompatibleChatClient(
         val MAX_TOKENS_MARKERS = listOf(
             "max_tokens",
             "max_completion_tokens",
+            "max_output_tokens",
             "maxoutputtokens",
         )
         val HISTORY_SIGNATURE_MARKERS = listOf(
@@ -287,6 +301,7 @@ class OpenAiCompatibleChatClient(
             "thinking_budget",
             "thinkingbudget",
             "reasoning_effort",
+            "reasoning.effort",
         )
         val IMAGE_REJECT_MARKERS = listOf(
             "image_url",
