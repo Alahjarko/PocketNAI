@@ -18,11 +18,12 @@ class McpProtocolTest {
 
 internal fun verifyLocalMcpProtocol() = runBlocking {
     var calls = 0
+    var listedCount = 0
     val protocol = McpProtocol(object : McpProtocol.McpTools {
         override suspend fun call(name: String, arguments: JsonObject): JsonObject {
             calls++; return McpProtocol.text(buildJsonObject { put("supported", true) })
         }
-    })
+    }, "1.5.8") { listedCount = it }
     suspend fun request(method: String, params: JsonObject = buildJsonObject {}) = protocol.handle(buildJsonObject {
         put("jsonrpc", "2.0"); put("id", "client-request"); put("method", method); put("params", params)
     }.toString(), "2025-11-25")
@@ -31,8 +32,15 @@ internal fun verifyLocalMcpProtocol() = runBlocking {
     assertThat(Json.parseToJsonElement(init.body!!).jsonObject["result"]!!.jsonObject["protocolVersion"]!!.jsonPrimitive.content)
         .isEqualTo("2025-03-26")
     assertThat(protocol.handle("""{"jsonrpc":"2.0","method":"notifications/initialized"}""", null).status).isEqualTo(202)
+    assertThat(listedCount).isEqualTo(0)
+    assertThat(Json.parseToJsonElement(init.body!!).jsonObject.getValue("result").jsonObject
+        .getValue("serverInfo").jsonObject.string("version")).isEqualTo("1.5.8")
     val listed = Json.parseToJsonElement(request("tools/list").body!!).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
-    assertThat(listed.map { it.jsonObject["name"]!!.jsonPrimitive.content }).containsAtLeast("submit_image_task", "get_image_task", "get_image_result")
+    val names = listed.map { it.jsonObject.getValue("name").jsonPrimitive.content }
+    assertThat(listedCount).isEqualTo(names.size)
+    assertThat(names).containsNoDuplicates()
+    assertThat(names).containsAtLeast("submit_image_task", "get_image_task", "get_image_result",
+        "replace_comic_page", "delete_comic_page", "edit_comic", "read_comic_page")
     request("tools/call", buildJsonObject { put("name", "get_image_capabilities") })
     assertThat(calls).isEqualTo(1)
     val unknown = request("tools/call", buildJsonObject { put("name", "delete_all_files") })

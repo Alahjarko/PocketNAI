@@ -168,7 +168,22 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         assertThat(http(rpc("ping"), host = "untrusted.invalid").first).isEqualTo(403)
         assertThat(http("x".repeat(LocalMcpServer.MAX_BODY + 1)).first).isEqualTo(413)
         assertThat(http(rpc("initialize", buildJsonObject { put("protocolVersion", "2025-11-25") })).first).isEqualTo(200)
-        check(manager.state.value.receivedRequest)
+        check(manager.state.value.receivedRequest && manager.state.value.listedTools == 0)
+        val reconnect = URI(LocalMcpManager.reconnectUrl).path
+        fun discovery(path: String, auth: Boolean = true) = request(rpc("tools/list"), authorized = auth, path = path, method = "POST")
+        check(discovery(reconnect, false).status == 401)
+        check(discovery("/mcp/v1/extra").status == 404)
+        check(manager.state.value.listedTools == 0)
+        for (path in setOf("/mcp", reconnect, "/mcp/v71")) {
+            val response = discovery(path)
+            check(response.status == 200)
+            val names = Json.parseToJsonElement(response.bytes.decodeToString()).jsonObject
+                .getValue("result").jsonObject.getValue("tools").jsonArray.map { it.jsonObject.getValue("name") }
+            check(names.size == manager.state.value.listedTools)
+            check(names.containsAll(listOf(JsonPrimitive("replace_comic_page"), JsonPrimitive("delete_comic_page"))))
+            val advertised = info(tool("get_image_capabilities", buildJsonObject {}))
+            check(advertised["server_tools"] == JsonArray(names))
+        }
         val characterArgs = JsonObject(args("cancel-task-001") + ("characters" to Json.parseToJsonElement(
             """[{"prompt":"blue hair","negative_prompt":"hat","x":0.2,"y":0.3},{"prompt":"red hair","negative_prompt":"glasses","x":0.8,"y":0.7}]""")))
         val cancelled = info(tool("submit_image_task", characterArgs))
@@ -195,6 +210,7 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         List(4) { manager.checkListener() }.joinAll()
         check(manager.server !== initialListener && !manager.state.value.recovering)
         check(manager.connectionToken() == token && !manager.state.value.receivedRequest)
+        check(manager.state.value.listedTools == 0)
         check(http(rpc("ping"), authorized = false).first == 401)
         check(!manager.state.value.receivedRequest && manager.state.value.active == 1)
         check(http(rpc("ping")).first == 200 && manager.state.value.receivedRequest)
@@ -422,6 +438,7 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val sharedRef = info(tool("get_image_capabilities", json("{}")))["available_images"]!!.jsonArray
             .single().jsonObject.getValue("ref_id").jsonPrimitive.content
         verifyPageChanges(bookId, secondId, sharedRef, reference, shelf, ::tool) { manager.allowView(sharedRef, it) }
+        verifyBatchPageChanges(bookId, sharedRef, reference, shelf, manager.comics, ::tool)
         manager.removeReference(sharedRef)
         check(generated.get() == 23)
         manager.stop()
@@ -545,6 +562,50 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
     }
 }
 
+private fun verifyBatchPageChanges(
+    id: String, gallery: String, ref: String, shelf: net.pocketnai.data.comic.ComicStore,
+    books: McpBooks, tool: (String, JsonObject) -> JsonObject,
+) {
+    fun target() = shelf.books.value!!.single { it.id == id }
+    val original = target()
+    val grant = books.value.books.getValue(id).grant
+    val listed = tool("list_comics", buildJsonObject {}).getValue("structuredContent").jsonObject
+    val revision = listed.getValue("books").jsonArray.single { it.jsonObject["book_id"] == JsonPrimitive(id) }
+        .jsonObject.getValue("order_revision")
+    fun replace(first: String, second: String, fails: Boolean = true): JsonObject {
+        val args = buildJsonObject {
+            put("action", "replace"); put("book_id", id); put("order_revision", revision)
+            put("replacements", buildJsonArray {
+                add(buildJsonObject { put("page", 1); put("ref_id", first) })
+                add(buildJsonObject { put("page", 2); put("panel", 2); put("ref_id", second) })
+            })
+        }
+        val result = tool("edit_comic", args)
+        val data = result.getValue("structuredContent").jsonObject
+        check(result["isError"] == JsonPrimitive(fails)) { "edit_comic: $data" }
+        check(result.getValue("content").jsonArray.none { it.jsonObject["type"] == JsonPrimitive("image") })
+        return data
+    }
+    books.configure(original, grant.copy(arrange = true, pageChanges = false))
+    replace(gallery, gallery)
+    books.configure(original, grant.copy(arrange = false, pageChanges = true))
+    replace(gallery, "unshared")
+    check(target() == original)
+    val result = replace(gallery, gallery, fails = false)
+    check(result["replaced_pages"] == buildJsonArray { add(1); add(2) })
+    val changed = target()
+    check(changed.pages[0].fullArt == "alternate.png")
+    check(changed.pages[1].paths == listOf("proof.png", "alternate.png"))
+    check(changed.pages.map { it.letters } == original.pages.map { it.letters })
+    replace(ref, ref) // Valid images, stale version.
+    check(target() == changed)
+    val undo = tool("edit_comic", buildJsonObject {
+        put("action", "undo"); put("book_id", id); put("order_revision", result.getValue("order_revision"))
+    })
+    check(undo["isError"] == JsonPrimitive(false) && target() == original)
+    books.configure(original, grant)
+}
+
 private fun verifyPageChanges(
     id: String, other: String, gallery: String, ref: String, shelf: net.pocketnai.data.comic.ComicStore,
     tool: (String, JsonObject) -> JsonObject, allow: (Boolean) -> Unit,
@@ -577,6 +638,12 @@ private fun verifyPageChanges(
     val staleOrder = call("list_comics", buildJsonObject {}).getValue("books").jsonArray
         .single { it.jsonObject["book_id"] == JsonPrimitive(id) }.jsonObject
     check(staleOrder["can_change_pages"] == JsonPrimitive(true))
+    val capabilities = call("get_image_capabilities", buildJsonObject {})
+    val book = capabilities.getValue("shared_comics").jsonArray.single { it.jsonObject["book_id"] == JsonPrimitive(id) }
+    val edits = listOf(JsonPrimitive(art), JsonPrimitive(delete), JsonPrimitive("edit_comic"))
+    check(book.jsonObject["page_change_tools"] == JsonArray(edits))
+    check(staleOrder["page_change_tools"] == JsonArray(edits))
+    check(capabilities.getValue("automatic_tools").jsonArray.none { it in edits })
     val result = call(art, swap)
     call("edit_comic", buildJsonObject {
         put("action", "undo"); put("book_id", id); put("order_revision", staleOrder.getValue("order_revision"))

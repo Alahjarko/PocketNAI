@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.comic.ComicBook
@@ -101,10 +102,10 @@ internal class McpBooks(private val access: McpAccess, private val agent: () -> 
             fun verify(id: String, key: String) {
                 val book = shared.singleOrNull { it.id == id } ?: throw McpToolFailure("只能整理已共享的漫画")
                 if (args.string(key) != book.orderRevision())
-                    throw McpToolFailure("页序已变化，请用 list_comics 获取最新的 $key")
+                    throw McpToolFailure("漫画已变化，请用 list_comics 获取最新的 $key")
             }
             val book = shared.singleOrNull { it.id == target.bookId } ?: throw McpToolFailure("目标漫画已删除")
-            if (args.string("action") == "undo" && book.arrangement?.displaced != null) {
+            if (args.string("action") == "undo" && book.arrangement?.changesPages == true) {
                 target.requirePageChanges()
             } else if (!target.arrange) throw McpToolFailure("请先允许目标漫画整理页面")
             verify(target.bookId, "order_revision")
@@ -125,6 +126,9 @@ internal class McpBooks(private val access: McpAccess, private val agent: () -> 
     }
 }
 
+// A bulk artwork edit consumes the list_comics revision without individual page reads.
+// IDs alone would miss local changes to art or lettering between listing and committing.
+private val revisionJson = Json { encodeDefaults = true }
 internal fun ComicBook.orderRevision() = McpJobStore.digest(
-    id + ":" + pages.joinToString(",") { it.id } + arrangement?.changeId?.let { ":$it" }.orEmpty()
+    id + ":" + revisionJson.encodeToString(pages) + ":" + arrangement?.changeId.orEmpty()
 )

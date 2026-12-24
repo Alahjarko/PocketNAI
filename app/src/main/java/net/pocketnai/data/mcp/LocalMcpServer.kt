@@ -65,7 +65,7 @@ class LocalMcpServer(
                 }
             } catch (_: Exception) { response(404) }
         }
-        if (session.uri != "/mcp" || session.queryParameterString?.isNotEmpty() == true) return response(404)
+        if (!endpoint.matches(session.uri) || session.queryParameterString?.isNotEmpty() == true) return response(404)
         if (!MessageDigest.isEqual(headers["authorization"].orEmpty().toByteArray(), "Bearer $token".toByteArray())) return response(401)
         if (session.method != Method.POST) return response(405)
         if (!headers["content-type"].orEmpty().substringBefore(';').trim().equals("application/json", true)) return response(415)
@@ -101,5 +101,9 @@ class LocalMcpServer(
         override fun closed(clientHandler: ClientHandler) { clients -= clientHandler }
         override fun closeAll() { clients.toList().forEach { it.close() }; clients.clear(); workers.shutdownNow() }
     }
-    companion object { const val MAX_BODY = 128 * 1024 }
+    companion object {
+        const val MAX_BODY = 128 * 1024
+        // A saved reconnect address must keep working on later app versions.
+        private val endpoint = Regex("/mcp(?:/v[1-9][0-9]{0,9})?")
+    }
 }

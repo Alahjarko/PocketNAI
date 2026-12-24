@@ -2,7 +2,16 @@ package net.pocketnai.domain.comic
 
 import kotlinx.serialization.Serializable
 
-// Reordering needs IDs only. For a destructive edit retain one page of metadata, never image bytes.
+// Undo keeps only local metadata. A batch uses one snapshot per changed page, even for several panels.
+@Serializable
+internal data class ArtworkSwap(val original: ComicPage, val paths: List<String>) {
+    fun matches(page: ComicPage): Boolean {
+        val expected = if (original.fullArt != null) original.copy(fullArt = paths.singleOrNull() ?: return false)
+            else original.copy(pictures = paths)
+        return page == expected
+    }
+}
+
 @Serializable
 internal data class ComicArrangement(
     val action: String,
@@ -15,10 +24,20 @@ internal data class ComicArrangement(
     val displaced: ComicPage? = null,
     val replacement: ComicPage? = null,
     val changeId: String? = null,
+    val artwork: List<ArtworkSwap> = emptyList(),
 ) {
+    val changesPages get() = displaced != null || artwork.isNotEmpty()
+
     fun restore(book: ComicBook, books: List<ComicBook>): ComicBook? {
         if (book.pages.map { it.id } != after || before.isEmpty()) return null
         val byId = book.pages.associateBy { it.id }
+        if (artwork.isNotEmpty()) {
+            if (before != after) return null
+            val originals = artwork.associateBy { it.original.id }
+            if (originals.size != artwork.size || artwork.any { !it.matches(byId[it.original.id] ?: return null) }) return null
+            val pages = book.pages.map { originals[it.id]?.original ?: it }
+            return book.copy(pages = pages, lastPage = selection, arrangement = null)
+        }
         if (displaced != null) {
             if (byId[displaced.id] != replacement || displaced.id !in before) return null
             val pages = before.map { if (it == displaced.id) displaced else byId[it] ?: return null }
@@ -85,4 +104,19 @@ internal fun ComicBook.changePage(number: Int, next: ComicPage?): ComicBook {
     return copy(pages = result, lastPage = selected, arrangement = ComicArrangement(
         if (next == null) "删页" else "换页", pages.map { it.id }, result.map { it.id }, lastPage,
         displaced = old, replacement = next, changeId = java.util.UUID.randomUUID().toString()))
+}
+
+internal fun ComicBook.replaceArtwork(changed: Map<Int, ComicPage>): ComicBook {
+    require(changed.isNotEmpty())
+    val result = pages.toMutableList()
+    val artwork = changed.map { (number, next) ->
+        val old = pages[number - 1]
+        val swap = ArtworkSwap(old, next.fullArt?.let { listOf(it) } ?: next.pictures)
+        require(next != old && swap.matches(next))
+        result[number - 1] = next
+        swap
+    }
+    val ids = pages.map { it.id }
+    return copy(pages = result, arrangement = ComicArrangement(
+        "批量换图", ids, ids, lastPage, artwork = artwork, changeId = java.util.UUID.randomUUID().toString()))
 }

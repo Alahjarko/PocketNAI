@@ -11,11 +11,11 @@ import net.pocketnai.ui.comic.fitLetters
 
 internal data class McpPageImages(val paths: Map<String, String>, val permitted: () -> Boolean)
 
-private fun JsonObject.number(key: String): Int =
+internal fun JsonObject.number(key: String): Int =
     (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
         ?: throw McpToolFailure("请提供从 1 开始的整数 $key")
 
-private fun JsonObject.textField(key: String): String =
+internal fun JsonObject.textField(key: String): String =
     (get(key) as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
         ?: throw McpToolFailure("请提供有效的 $key")
 
@@ -26,7 +26,7 @@ internal suspend fun McpShelf.changePage(
 ): JsonObject {
     val target = books[args.textField("book_id")] ?: throw McpToolFailure("请先共享目标漫画")
     val number = args.number("page")
-    return target.changePage(number) {
+    return target.changePages(listOf(number)) {
         val agent = target.agent
         val paused = agent.otherPlans("mcp")
         val snapshot = agent.shelf.value ?: throw McpToolFailure("漫画暂不可用")

@@ -46,8 +46,12 @@ class McpComicsTest {
         val schema = spec.getValue("inputSchema").jsonObject
         assertThat(schema.getValue("required").jsonArray.map { it.jsonPrimitive.content })
             .containsExactly("action", "book_id", "order_revision")
-        assertThat(schema.getValue("properties").jsonObject.keys)
-            .containsAtLeast("source_book_id", "source_revision", "first_page", "last_page", "to_page")
+        val fields = schema.getValue("properties").jsonObject
+        assertThat(fields.keys).containsAtLeast("source_book_id", "source_revision", "first_page", "last_page", "to_page")
+        assertThat(fields.getValue("action").jsonObject.getValue("enum").jsonArray).contains(JsonPrimitive("replace"))
+        val item = fields.getValue("replacements").jsonObject.getValue("items").jsonObject
+        assertThat(item.getValue("required").jsonArray.map { it.jsonPrimitive.content }).containsExactly("page", "ref_id")
+        assertThat(item.getValue("properties").jsonObject.keys).containsAtLeast("page", "ref_id", "panel")
     }
 
     @Test fun continueMoreThanTwelveAndKeepDialogueLocal() {

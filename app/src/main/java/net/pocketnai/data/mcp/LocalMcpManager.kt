@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
+import net.pocketnai.BuildConfig
 import net.pocketnai.domain.mcp.McpProtocol
 import net.pocketnai.domain.mcp.McpComics
 import net.pocketnai.ui.comic.ComicAgent
@@ -54,6 +55,7 @@ class LocalMcpManager(
     data class State(
         val running: Boolean = false, val starting: Boolean = false, val stopping: Boolean = false,
         val recovering: Boolean = false, val receivedRequest: Boolean = false,
+        val listedTools: Int = 0,
         val references: Map<String, net.pocketnai.domain.model.GalleryItem> = emptyMap(),
         val viewable: Set<String> = emptySet(),
         val permission: ChatToolPermission = ChatToolPermission.ASK, val jobs: List<McpImageJob> = emptyList(),
@@ -136,8 +138,11 @@ class LocalMcpManager(
     else "本机 MCP 未能启动，请重新开启连接"
 
     private suspend fun bind(session: Long) = withContext(NonCancellable + Dispatchers.IO) {
-        val listener = LocalMcpServer(PORT, access.token(), McpProtocol(this@LocalMcpManager),
-            readImage = ::sharedImage) {
+        val protocol = McpProtocol(this@LocalMcpManager, BuildConfig.VERSION_NAME) { count ->
+            _state.update { if (serial == session && (it.starting || it.running))
+                it.copy(listedTools = count, receivedRequest = true) else it }
+        }
+        val listener = LocalMcpServer(PORT, access.token(), protocol, readImage = ::sharedImage) {
             if (serial == session) {
                 lastActivity = SystemClock.elapsedRealtime()
                 _state.update { if (it.running && !it.receivedRequest && serial == session)
@@ -172,7 +177,7 @@ class LocalMcpManager(
             delay(wait)
             mutex.withLock {
                 if (!current()) return@launch
-                _state.update { it.copy(recovering = true, receivedRequest = false) }
+                _state.update { it.copy(recovering = true, receivedRequest = false, listedTools = 0) }
                 withContext(Dispatchers.IO) { server?.stop() }
                 server = null
                 try {
@@ -209,7 +214,7 @@ class LocalMcpManager(
     private suspend fun stopLocked(reason: String?) {
         serial++
         _state.update { it.copy(running = false, starting = false, stopping = attached,
-            recovering = false, receivedRequest = false, message = reason ?: it.message,
+            recovering = false, receivedRequest = false, listedTools = 0, message = reason ?: it.message,
             permission = ChatToolPermission.ASK, references = emptyMap(),
             viewable = emptySet()) }
         comics.disconnect()
@@ -267,9 +272,17 @@ class LocalMcpManager(
                     }
                 }
                 ComicProjectTools.LIST -> McpProtocol.text(comics.value.list())
-                ComicProjectTools.EDIT -> McpProtocol.text(preparing.withLock {
-                    comics.edit(arguments) { state.value.jobs.filter { it.live }.mapNotNull { it.bookId }.toSet() }
-                })
+                ComicProjectTools.EDIT -> {
+                    val shared = comics.value
+                    McpProtocol.text(preparing.withLock {
+                        if (arguments.string("action") == "replace") {
+                            shared.replaceArtwork(arguments, ::comicImages) { book ->
+                                state.value.running && comics.value === shared &&
+                                    state.value.jobs.none { it.live && it.bookId == book }
+                            }
+                        } else comics.edit(arguments) { state.value.jobs.filter { it.live }.mapNotNull { it.bookId }.toSet() }
+                    })
+                }
                 ComicTools.READ, ComicTools.LETTER, ReviewTools.REGION, ComicProjectTools.OUTLINE -> {
                     val shared = comics.value.resolve(arguments) ?: throw McpToolFailure("请先在本机助手连接中共享一本漫画")
                     val input = if (name == ComicProjectTools.OUTLINE && "book_id" !in arguments)
@@ -290,14 +303,17 @@ class LocalMcpManager(
                     val shelf = comics.value
                     shelf.books[shelf.current]?.info()?.let { put("shared_comic", it) }
                     put("shared_comics", shelf.list().getValue("books"))
+                    put("server_version", BuildConfig.VERSION_NAME)
+                    put("server_build", BuildConfig.VERSION_CODE)
+                    put("server_tools", JsonArray(McpProtocol.schema.map { it.jsonObject.getValue("name") }))
                     val policy = state.value
                     put("automatic_tools", buildJsonArray {
                         if (policy.automatic(1, false)) add("submit_image_task")
                         if (policy.automatic(2, false)) add("submit_image_batch")
                         if (policy.automatic(1, true)) add(ComicTools.GENERATE)
                     })
-                    put("comics", "Check automatic_tools for this session. Poll queued or generating jobs, only awaiting_confirmation needs user action. create_comic and append_comic_pages use existing ref_ids without charges. New books become editable for this connection. Supply letters on each page or read_comic_page then letter_comic_page. Use list_comics, then continue by book_id with can_append. Never create a replacement for an inaccessible book.")
-                    put("review", "inspect_image accepts job results and gallery refs with can_view. inpaint_image always requires confirmation. Only shared_comics are accessible. Lettering requires can_letter, arrangement requires can_arrange. Read before replace_comic_page or delete_comic_page, both require can_change_pages.")
+                    put("comics", "automatic_tools covers generation only. For requested art swaps with can_change_pages use list_comics then edit_comic with action=replace, book_id, order_revision and replacements [{page,ref_id,panel?}]. Keeps lettering. If server_tools includes a missing client function, reconnect. Never regenerate or create a duplicate. Poll jobs until done or awaiting_confirmation.")
+                    put("review", "Use shared_comics permissions. can_view for gallery inspection, can_letter for lettering, can_arrange for arrangement. Read before replace_comic_page or delete_comic_page, both need can_change_pages. Inpainting requires confirmation.")
                     put("available_images", buildJsonArray {
                         _state.value.references.entries.forEachIndexed { index, (ref, item) ->
                             add(buildJsonObject {
@@ -661,5 +677,7 @@ class LocalMcpManager(
         const val PORT = 47761
         const val BASE_URL = "http://127.0.0.1:47761"
         const val URL = "$BASE_URL/mcp"
+        // Changing the URL makes clients such as RikkaHub negotiate and fetch tools again.
+        val reconnectUrl = "$URL/v${BuildConfig.VERSION_CODE}"
     }
 }

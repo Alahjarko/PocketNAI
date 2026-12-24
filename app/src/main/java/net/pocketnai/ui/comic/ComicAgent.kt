@@ -81,6 +81,20 @@ class ComicAgent internal constructor(
         if (versions[page.id] != (revision to page)) throw ChatFailure("请重新读取该页后按最新版本修改")
     }
 
+    internal suspend fun replaceSharedArtwork(
+        snapshot: List<ComicBook>, book: ComicBook, updated: ComicBook, numbers: Set<Int>, active: () -> Boolean,
+    ) {
+        val before = numbers.map { book.pages[it - 1] }
+        if (!allowed(before.flatMap { it.paths })) throw ChatFailure("当前页面受 SFW 模式保护")
+        checkArtwork(numbers.map { updated.pages[it - 1] })
+        if (book.id in otherPlans("mcp")) throw ChatFailure("请先在绘伴完成已有漫画计划")
+        withContext(Dispatchers.Main.immediate) {
+            if (!active()) throw ChatFailure("本次授权或漫画状态已变化，请重新读取")
+            store.arrange(snapshot, book, updated, null)
+        }
+        before.forEach { versions.remove(it.id) }
+    }
+
     internal suspend fun changeSharedPage(
         snapshot: List<ComicBook>, book: ComicBook, number: Int, updated: ComicBook,
         source: ComicBook?, active: () -> Boolean,

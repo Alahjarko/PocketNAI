@@ -73,7 +73,8 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                         supportingContent = { Text(when {
                             state.starting -> "正在开启连接"
                             state.recovering -> "正在恢复本机连接"
-                            state.running && state.receivedRequest -> "已开启 · 已收到本机请求"
+                            state.running && state.listedTools > 0 -> "已返回工具清单 · ${state.listedTools} 项"
+                            state.running && state.receivedRequest -> "已连接 · 对方尚未请求工具清单"
                             state.running -> "已开启 · 等待本机助手连接"
                             state.active > 0 -> "连接已关闭 · 已提交的任务继续保存"
                             state.stopping -> "正在结束连接"
@@ -145,6 +146,11 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                             if (!state.running) Text(LocalMcpManager.URL, style = MaterialTheme.typography.bodyMedium)
                             MotionOutlinedButton(onClick = { copy("服务地址", LocalMcpManager.URL) }, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(8.dp)); Text(if (copied == "服务地址") "已复制地址" else "复制地址")
+                            }
+                            if (state.running) {
+                                TextButton(onClick = { copy("重连地址", LocalMcpManager.reconnectUrl) }) {
+                                    Text(if (copied == "重连地址") "已复制，请替换原服务地址并保存" else "工具缺失？复制重连地址")
+                                }
                             }
                             Text("请求头：Authorization（认证值已包含 Bearer）", style = MaterialTheme.typography.bodyMedium)
                             MotionOutlinedButton(onClick = { scope.launch { runCatching {

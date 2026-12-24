@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import net.pocketnai.domain.chat.*
+import net.pocketnai.domain.mcp.McpComics
 import net.pocketnai.domain.mcp.McpProtocol
 import net.pocketnai.domain.comic.ComicPage
 import net.pocketnai.ui.comic.ComicAgent
@@ -21,9 +22,9 @@ internal class McpComicSession(
         if (!pageChanges) throw McpToolFailure("请在「管理共享」中为该漫画开启「换页与删除」")
     }
 
-    suspend fun changePage(number: Int, block: suspend () -> JsonObject): JsonObject = lock.withLock {
+    suspend fun changePages(numbers: Collection<Int>, block: suspend () -> JsonObject): JsonObject = lock.withLock {
         requirePageChanges()
-        block().also { initial.remove(number) }
+        block().also { numbers.forEach { initial.remove(it) } }
     }
 
     private val chat = ChatConversation("mcp", updatedAt = 0, entries = listOf(
@@ -55,8 +56,13 @@ internal class McpComicSession(
             put("book_id", bookId); put("title", book.title); put("pages", count)
             put("order_revision", book.orderRevision()); put("can_arrange", arrange)
             put("can_change_pages", pageChanges)
+            put("page_change_tools", buildJsonArray {
+                if (pageChanges && count > 0) add(ComicTools.REPLACE)
+                if (pageChanges && count > 1) add(McpComics.DELETE)
+                if (pageChanges && count > 0) add(ComicProjectTools.EDIT)
+            })
             book.arrangement?.let {
-                if (pageChanges && it.displaced != null && it.restore(book, emptyList()) != null) put("can_undo", it.action)
+                if (pageChanges && it.changesPages && it.restore(book, emptyList()) != null) put("can_undo", it.action)
             }
             put("can_letter", lettering); put("can_append", append); put("next_page", count + 1)
         }
