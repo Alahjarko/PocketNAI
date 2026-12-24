@@ -163,7 +163,8 @@ private fun MergeComic(target: ComicBook, store: ComicStore, close: () -> Unit) 
                     }
                 }
             }
-            val range = source?.let { "第 ${target.pages.size + 1}–${target.pages.size + it.pages.size} 页 · " }.orEmpty()
+            val existing = if (target.blankCover() == null) target.pages.size else 0
+            val range = source?.let { "第 ${existing + 1}–${existing + it.pages.size} 页 · " }.orEmpty()
             Text(range + "保留来源作品", style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = {
@@ -176,7 +177,7 @@ private fun MergeComic(target: ComicBook, store: ComicStore, close: () -> Unit) 
     }, dismissButton = { TextButton(close) { Text("取消") } })
 }
 
-private enum class Tool { Script, Cast, Render, Rename, Merge, DeletePage, DeleteBook }
+private enum class Tool { Script, Cast, Render, Rename, Merge, Transfer, DeletePage, DeleteBook }
 
 @Composable
 private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Boolean, store: ComicStore, back: () -> Unit) {
@@ -209,8 +210,6 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
         }
         return
     }
-    val strip = rememberLazyListState()
-    LaunchedEffect(index) { if (strip.layoutInfo.visibleItemsInfo.none { it.index == index }) strip.animateScrollToItem(index) }
     Column(Modifier.fillMaxSize()) {
         ComicBar(book.title, back) {
             IconButton({ reading = true }) { Icon(Icons.AutoMirrored.Outlined.MenuBook, "阅读") }
@@ -232,11 +231,13 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
                         options = false
                         add(page.copy(id = java.util.UUID.randomUUID().toString()))
                     })
+                    DropdownMenuItem({ Text("移至其他漫画") }, { choose(Tool.Transfer) },
+                        enabled = !locked && store.books.value.orEmpty().any { it.canInsert(book, listOf(page)) })
                     DropdownMenuItem({ Text("前移一页") }, {
-                        options = false; store.save(book.move(page, -1).copy(lastPage = page.id))
+                        options = false; store.reorder(book, index, index - 1)
                     }, enabled = index > 0)
                     DropdownMenuItem({ Text("后移一页") }, {
-                        options = false; store.save(book.move(page, 1).copy(lastPage = page.id))
+                        options = false; store.reorder(book, index, index + 1)
                     }, enabled = index < book.pages.lastIndex)
                     if (page.fullArt != null) {
                         DropdownMenuItem({ Text("返回分格排版") }, {
@@ -271,21 +272,7 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            LazyRow(Modifier.weight(1f), state = strip, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(book.pages, key = { _, item -> item.id }) { n, item ->
-                    val shape = RoundedCornerShape(8.dp)
-                    Box(Modifier.animateItem().width(48.dp).clip(shape).clickable { select(item) }
-                        .border(if (n == index) 2.dp else 1.dp,
-                            if (n == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
-                        .padding(4.dp)) {
-                        ComicPaper(item, Modifier.fillMaxWidth())
-                        Surface(Modifier.align(Alignment.BottomStart), color = MaterialTheme.colorScheme.inverseSurface,
-                            shape = RoundedCornerShape(4.dp)) {
-                            Text("${n + 1}", Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-            }
+            PageStrip(book, index, store, Modifier.weight(1f), ::select)
             IconButton({ add(ComicPage(layout = page.layout, rightToLeft = page.rightToLeft, cast = page.cast)) }) {
                 Icon(Icons.Outlined.Add, "添加页")
             }
@@ -303,6 +290,7 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
     }
     when (tool) {
         Tool.Merge -> MergeComic(book, store, close)
+        Tool.Transfer -> key(book.id) { TransferPage(book, index, store, close) }
         Tool.Script -> ScriptSheet(book, page, close, store::save)
         Tool.Cast -> CastSheet(page, close, ::change)
         Tool.Render -> RenderSheet(book, page, generate, connected, close)

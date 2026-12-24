@@ -59,7 +59,7 @@ internal class McpComicWrite private constructor(
     companion object {
         suspend fun prepare(
             jobId: String, name: String, args: JsonObject, shared: McpComicSession?, newAgent: () -> ComicAgent,
-            current: () -> McpComicSession?, connected: () -> Boolean, share: (McpComicSession) -> Unit,
+            current: (String) -> McpComicSession?, connected: () -> Boolean, share: (McpComicSession) -> Unit,
         ): McpComicWrite {
             val create = name == McpComics.CREATE || args["new_book"] == JsonPrimitive(true)
             if (("new_book" in args && args["new_book"] !in listOf(JsonPrimitive(true), JsonPrimitive(false))) ||
@@ -67,7 +67,7 @@ internal class McpComicWrite private constructor(
             val parent = if (create) null else shared
             if ("book_id" in args && (parent == null || args["book_id"] != JsonPrimitive(parent.bookId)))
                 throw McpToolFailure("只能追加到本次共享的漫画")
-            if (parent != null && !parent.append) throw McpToolFailure("请在本机助手连接中开启「允许追加页面」")
+            if (parent != null && !parent.append) throw McpToolFailure("请在「管理共享」中为该漫画开启「追加」")
             val agent = parent?.agent ?: newAgent()
             agent.ready()
             val previous = parent?.let { session ->
@@ -75,7 +75,7 @@ internal class McpComicWrite private constructor(
             }
             val plan = McpComics.parse(name, args, previous)
             if (parent != null && !parent.lettering && plan.overlays.any { it != null })
-                throw McpToolFailure("请在本机助手连接中开启「允许修改文字图层」")
+                throw McpToolFailure("请在「管理共享」中为该漫画开启「改字」")
             // Typeset before quoting. A bad overlay must never trigger a paid call.
             val pages = withContext(Dispatchers.Default) {
                 plan.draft.pages.mapIndexed { index, page ->
@@ -85,11 +85,11 @@ internal class McpComicWrite private constructor(
                 }
             }
             val target = parent ?: McpComicSession(plan.draft.id, true, agent, append = true,
-                starter = if (plan.blank) pages.single() else null)
-            var owner = shared
+                starter = if (plan.blank) pages.single() else null, arrange = true)
+            var owner = parent
             return McpComicWrite(jobId, plan, pages, target, previous?.pages.orEmpty().map { it.id },
                 starter = parent?.starter?.takeIf { previous?.pages?.singleOrNull() == it },
-                active = { connected() && current() === owner },
+                active = { connected() && current(target.bookId) === owner },
                 activate = { if (owner !== target) { share(target); owner = target } }
             ).also { it.validate() }
         }

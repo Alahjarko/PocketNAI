@@ -38,6 +38,10 @@ class ComicAgent internal constructor(
             throw ChatFailure("漫画草稿暂不可用")
     }
 
+    internal suspend fun arrangeShared(snapshot: List<ComicBook>, change: ComicProjectTools.Change) {
+        store.arrange(snapshot, change.target, change.updated, change.source)
+    }
+
     internal fun save(plan: ComicPlan, images: List<ChatImage>) = plan.assemble(images).also(store::save)
 
     internal val shelf get() = store.books

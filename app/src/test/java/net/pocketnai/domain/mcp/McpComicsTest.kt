@@ -26,6 +26,16 @@ class McpComicsTest {
         }
     }
 
+    @Test fun arrangementIsAWriteWithAnExplicitTargetAndPageOrder() {
+        val spec = McpProtocol.schema.map { it.jsonObject }.single { it.string("name") == "edit_comic" }
+        assertThat(spec.getValue("annotations").jsonObject.getValue("readOnlyHint").jsonPrimitive.boolean).isFalse()
+        val schema = spec.getValue("inputSchema").jsonObject
+        assertThat(schema.getValue("required").jsonArray.map { it.jsonPrimitive.content })
+            .containsExactly("action", "book_id", "order_revision")
+        assertThat(schema.getValue("properties").jsonObject.keys)
+            .containsAtLeast("source_book_id", "source_revision", "first_page", "last_page", "to_page")
+    }
+
     @Test fun continueMoreThanTwelveAndKeepDialogueLocal() {
         val previous = ComicBook("same title", style = "watercolor")
         val page = """{"scenes":["clouds","rain"],"letters":[{"kind":"caption","text":"天晴了","x":0.5,"y":0.3}],"characters":[{"prompt":"raven"}]}"""

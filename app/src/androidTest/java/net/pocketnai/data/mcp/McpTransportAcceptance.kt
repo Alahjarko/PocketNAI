@@ -391,8 +391,31 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val continued = shelf.books.value!!.first().pages
         check(continued.size == 6 && continued.drop(1).all { it.paths.size == 3 })
         val list = info(tool("list_comics", json("{}")))
-        check(list.getValue("books").jsonArray.size == 1 && bookId !in list.toString())
-        check(failed("read_comic_page", page))
+        check(list.getValue("books").jsonArray.size == 2 && bookId in list.toString())
+        val secondId = list.getValue("current_book_id").jsonPrimitive.content
+        check(secondId != bookId && !failed("read_comic_page", page))
+        fun revisionOf(key: String) = info(tool("list_comics", json("{}"))).getValue("books").jsonArray
+            .single { it.jsonObject["book_id"] == JsonPrimitive(key) }.jsonObject.getValue("order_revision")
+        val insert = buildJsonObject {
+            put("action", "insert"); put("book_id", secondId); put("source_book_id", bookId)
+            put("first_page", 2); put("to_page", 3)
+            put("order_revision", revisionOf(secondId)); put("source_revision", revisionOf(bookId))
+        }
+        check(info(tool("edit_comic", insert))["pages"] == JsonPrimitive(7))
+        check(failed("edit_comic", insert))
+        val copied = shelf.books.value!!.first().pages[2]
+        check(copied.letters.single().text == "出发" && copied.paths == listOf("proof.png", "proof.png"))
+        val move = buildJsonObject {
+            put("action", "move"); put("book_id", secondId); put("first_page", 3); put("to_page", 1)
+            put("order_revision", revisionOf(secondId))
+        }
+        check(!failed("edit_comic", move) && failed("edit_comic", move))
+        check(shelf.books.value!!.first().pages.first() == copied)
+        check(!failed("edit_comic", buildJsonObject {
+            put("action", "undo"); put("book_id", secondId); put("order_revision", revisionOf(secondId))
+        }))
+        check(shelf.books.value!!.first().pages[2] == copied)
+        check(McpAccess(context).selection().current == secondId)
         manager.stop()
         awaitState { !manager.state.value.running && manager.server == null }
         withContext(Dispatchers.Main) { manager.detached() }
@@ -401,10 +424,25 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         awaitState { manager.state.value.running }
         val single = info(tool("submit_image_task", args("only-single"))).getValue("job_id").jsonPrimitive.content
         awaitState { store.read(single)?.state == McpImageJob.SUCCEEDED && !manager.state.value.executing }
-        manager.shareComic(McpComicSession(shelf.books.value!!.first().id, true, backend.newComicAgent(), append = true))
+        check(info(tool("list_comics", json("{}")))["books"]!!.jsonArray.isEmpty())
+        check(failed("read_comic_page", page))
+        check(failed("generate_comic", JsonObject(generate + ("request_id" to JsonPrimitive("no-clone")))))
+        manager.restoreComics()
+        awaitState { manager.comics.value.books.size == 2 }
+        check(manager.comics.value.current == secondId)
+        check(!failed("read_comic_page", page))
+        val more = JsonObject(append + ("request_id" to JsonPrimitive("original-again")))
+        check(info(tool("append_comic_pages", more))["first_page"] == JsonPrimitive(4))
+        check(shelf.books.value!!.size == 2 && manager.comics.value.current == secondId)
         val pending = info(tool("generate_comic", JsonObject(generate + ("request_id" to JsonPrimitive("comic-05")))))
         check(pending["state"] == JsonPrimitive(McpImageJob.PENDING))
-        manager.shareComic(McpComicSession(bookId, false, backend.newComicAgent()))
+        check(pending["book_id"] == JsonPrimitive(secondId))
+        withContext(Dispatchers.Main) {
+            manager.comics.share(McpComicSession(bookId, false, backend.newComicAgent()))
+            manager.comics.remove(secondId)
+        }
+        check(failed("edit_comic", move))
+        check(info(tool("list_comics", json("{}")))["books"]!!.jsonArray.size == 1)
         check(failed("append_comic_pages", JsonObject(append + ("request_id" to JsonPrimitive("comic-06")))))
         val pendingDraw = pending.getValue("job_id").jsonPrimitive.content
         awaitState { !manager.state.value.executing }
@@ -415,6 +453,16 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val blank = info(tool("create_comic", blankArgs))
         check(blank["next_page"] == JsonPrimitive(1) && blank["pages_added"] == JsonPrimitive(0))
         val blankId = blank.getValue("book_id")
+        manager.stop()
+        awaitState { !manager.state.value.running && manager.server == null }
+        withContext(Dispatchers.Main) { manager.detached() }
+        awaitState { !manager.state.value.stopping }
+        withContext(Dispatchers.Main) { manager.start(ChatToolPermission.ASK, restore = true) }
+        awaitState { manager.state.value.running }
+        val reopened = info(tool("list_comics", json("{}")))
+        check(reopened["current_book_id"] == blankId && secondId !in reopened.toString())
+        check(reopened["books"]!!.jsonArray.single { it.jsonObject["book_id"] == blankId }.jsonObject["pages"] == JsonPrimitive(0))
+        check(failed("append_comic_pages", JsonObject(append + ("request_id" to JsonPrimitive("readonly-again")))))
         val first = JsonObject(append + ("request_id" to JsonPrimitive("comic-08")) + ("book_id" to blankId))
         check(info(tool("append_comic_pages", first))["first_page"] == JsonPrimitive(1))
         check(shelf.books.value!!.first().pages.single().paths == listOf("proof.png", "proof.png"))
@@ -431,7 +479,7 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         manager.screenOff()
         awaitState { !manager.state.value.running && manager.server == null }
         manager.checkListener().join()
-        check(manager.state.value.message.orEmpty().contains("锁屏") && manager.state.value.comicId == null)
+        check(manager.state.value.message.orEmpty().contains("锁屏") && manager.comics.value.books.isEmpty())
         suspend fun restart() {
             withContext(Dispatchers.Main) { manager.detached() }
             awaitState { !manager.state.value.stopping }

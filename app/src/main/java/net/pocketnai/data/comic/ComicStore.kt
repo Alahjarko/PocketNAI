@@ -12,6 +12,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import net.pocketnai.domain.comic.ComicBook
 import net.pocketnai.domain.comic.ComicPage
+import net.pocketnai.domain.comic.insertCopies
+import net.pocketnai.domain.comic.moveRange
 
 internal class ComicStore(directory: File, private val scope: CoroutineScope) {
     private val writer = Mutex()
@@ -92,6 +94,27 @@ internal class ComicStore(directory: File, private val scope: CoroutineScope) {
 
     fun save(book: ComicBook) {
         state.update { books -> books?.let { listOf(book) + it.filterNot { old -> old.id == book.id } } }
+    }
+
+    fun reorder(book: ComicBook, from: Int, to: Int): Boolean {
+        val snapshot = state.value ?: return false
+        if (from !in book.pages.indices || to !in book.pages.indices || from == to) return false
+        val updated = book.moveRange((from + 1)..(from + 1), to + 1)
+        return commitArrangement(snapshot, book, updated, null)
+    }
+
+    fun transfer(source: ComicBook, index: Int, target: ComicBook, move: Boolean): Boolean {
+        val snapshot = state.value ?: return false
+        val page = source.pages.getOrNull(index) ?: return false
+        if (source !in snapshot || target !in snapshot || !target.canInsert(source, listOf(page))) return false
+        val added = target.insertCopies(source, (index + 1)..(index + 1), target.pages.size)
+        if (!move) return commitArrangement(snapshot, target, added, source)
+        if (source.pages.size <= 1 || (source.pages + target.pages).any { it.id == rendering.value }) return false
+        val remaining = source.pages - page
+        val reduced = source.copy(pages = remaining, lastPage = remaining[index.coerceAtMost(remaining.lastIndex)].id, arrangement = null)
+        // Both books change in one shelf snapshot. A move cannot be undone as a copy.
+        val moved = added.copy(pages = added.pages.dropLast(1) + page, lastPage = page.id, arrangement = null)
+        return state.compareAndSet(snapshot, listOf(moved, reduced) + snapshot.filterNot { it.id == target.id || it.id == source.id })
     }
 
     fun mergeBooks(target: ComicBook, source: ComicBook): Boolean {

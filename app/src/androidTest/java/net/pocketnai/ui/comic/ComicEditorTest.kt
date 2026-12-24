@@ -38,6 +38,44 @@ class ComicEditorTest {
         folder.deleteRecursively()
     }
 
+    @Test fun reorderAndTransferKeepEditablePages() {
+        compose.waitUntil(5000) { store.books.value != null }
+        val pages = List(12) { ComicPage(letters = listOf(Letter("第 $it 格")), cast = listOf("hero")) }
+        val source = ComicBook("上卷", pages = pages)
+        val target = ComicBook("下卷")
+        store.save(target)
+        store.save(source)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides app) {
+                MaterialTheme { ComicScreen(app.generateViewModel, false, store, initialBook = source.id) {} }
+            }
+        }
+        val thumb = compose.onNodeWithTag("comic-thumb-${pages.first().id}")
+        thumb.performTouchInput {
+            down(center)
+            advanceEventTime(700)
+            moveBy(Offset(1f, 0f))
+            moveBy(Offset(width * 2.3f, 0f))
+            up()
+        }
+        compose.waitUntil(4000) { store.books.value!!.first().pages[2] == pages.first() }
+        compose.onNodeWithContentDescription("作品菜单").performClick()
+        compose.onNodeWithText("移至其他漫画").performScrollTo().performClick()
+        compose.onNodeWithText("下卷").performClick()
+        compose.onNodeWithText("复制整页").performClick()
+        compose.runOnIdle {
+            val updated = store.books.value!!.first()
+            check(updated.id == target.id && updated.pages.single().letters == pages.first().letters)
+            check(updated.pages.single().id != pages.first().id)
+            check(store.undoArrangement(updated))
+            val before = store.books.value!!.single { it.id == source.id }
+            check(store.transfer(before, 2, store.books.value!!.first(), true))
+            check(store.books.value!!.first().pages.single() == pages.first())
+            check(store.books.value!!.last().pages == pages.drop(1))
+            check(!store.transfer(before, 2, target, true))
+        }
+    }
+
     @Test fun freeScriptPreservesTheFifthShotInTheEditorAndRenderPreview() {
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides app) {

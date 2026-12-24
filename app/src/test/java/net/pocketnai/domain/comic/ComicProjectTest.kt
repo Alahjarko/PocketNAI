@@ -34,6 +34,15 @@ class ComicProjectTest {
         assertThat(reverse.pages.size).isEqualTo(24)
     }
 
+    @Test fun copyIntoAnEmptyBookUsesPageOneAndUndoRetainsTheBlankPageId() {
+        val blank = ComicBook("空白")
+        val copied = blank.insertCopies(upper, 2..3, 0)
+        assertThat(copied.pages.map { it.letters }).isEqualTo(upper.pages.subList(1, 3).map { it.letters })
+        assertThat(copied.arrangement!!.restore(copied, listOf(copied, upper))).isEqualTo(blank)
+        val started = blank.edit(blank.pages.single().copy(composition = "夜色"))
+        assertThat(started.insertCopies(upper, 1..1, 1).pages.first()).isEqualTo(started.pages.single())
+    }
+
     @Test fun insertRangeAndMoveUseFinalOneBasedPageAndKeepOriginalLayers() {
         val inserted = edit("""{"action":"insert","book_id":"a","source_book_id":"b","first_page":2,"last_page":3,"to_page":2}""")
         assertThat(inserted.pages.take(4).map { it.fullArt }).containsExactly("a-0","b-1","b-2","a-1").inOrder()

@@ -2,6 +2,8 @@ package net.pocketnai.data.mcp
 
 import android.content.Context
 import android.util.Base64
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import net.pocketnai.data.security.SecretBox
 import java.security.SecureRandom
 
@@ -14,6 +16,12 @@ class McpAccess(context: Context) {
         val raw = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         check(prefs.edit().putString("access_ciphertext", box.encrypt(raw)).commit()) { "连接令牌未能保存" }
         return raw
+    }
+    internal fun selection() = runCatching {
+        Json.decodeFromString<McpBookSelection>(prefs.getString("comic_selection", null) ?: return McpBookSelection())
+    }.getOrDefault(McpBookSelection())
+    internal fun saveSelection(value: McpBookSelection) {
+        prefs.edit().putString("comic_selection", Json.encodeToString(value)).apply()
     }
     @Synchronized fun reset() { check(prefs.edit().remove("access_ciphertext").commit()) { "连接令牌未能重置" } }
 }

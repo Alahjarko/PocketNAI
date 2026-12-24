@@ -35,6 +35,8 @@ import net.pocketnai.ui.common.MotionOutlinedButton
 @Composable
 fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
     val state by manager.state.collectAsStateWithLifecycle()
+    val shelf by manager.comics.state.collectAsStateWithLifecycle()
+    var restore by remember(shelf.previous, state.running) { mutableStateOf(false) }
     val currentJobs = remember(state.jobs) {
         state.jobs.filter { it.live }
     }
@@ -102,7 +104,14 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                         else "普通单图自动生成并计费",
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
-                    MotionButton(onClick = { if (state.running) manager.stop() else manager.start(permission) },
+                    if (!state.running && !state.starting && shelf.previous.grants.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().clickable { restore = !restore }.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(restore, { restore = it })
+                            Text("恢复上次共享和权限 · ${shelf.previous.grants.size} 本", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    MotionButton(onClick = { if (state.running) manager.stop() else manager.start(permission, restore) },
                         enabled = !state.starting && (!state.stopping || state.active > 0),
                         modifier = Modifier.fillMaxWidth().padding(16.dp).testTag("local-mcp-toggle")) {
                         Icon(if (state.running) Icons.Default.Stop else Icons.Default.PlayArrow, null)
@@ -150,6 +159,7 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                     }
                 }
             }
+            if (state.running) item(key = "shared-comic") { SharedComicCard(manager, shelf) }
             if (currentJobs.isNotEmpty()) item(key = "current-jobs-header") { SettingsSection("当前任务") }
             items(currentJobs, key = { it.id }) { job ->
                 SettingsCard {
@@ -189,7 +199,6 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                     }
                 }
             }
-            if (state.running) item(key = "shared-comic") { SharedComicCard(manager, state) }
             if (state.running) item(key = "reference-images") {
                 SettingsCard {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,51 +246,67 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SharedComicCard(manager: LocalMcpManager, state: LocalMcpManager.State) {
+private fun SharedComicCard(manager: LocalMcpManager, shelf: McpShelf) {
     val container = net.pocketnai.ui.LocalAppContainer.current
     val books by container.comicStore.books.collectAsStateWithLifecycle()
-    if (books.orEmpty().isEmpty() && state.comicId == null) return
-    val book = books?.find { it.id == state.comicId }
+    val library = books ?: return
+    if (library.isEmpty() && shelf.previous.grants.isEmpty()) return
+    val current = library.find { it.id == shelf.current }
     var selecting by remember { mutableStateOf(false) }
+    val sharing = manager.comics
     SettingsCard {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("漫画创作", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                TextButton(onClick = { selecting = true }) { Text(if (book == null) "选择漫画" else "更换") }
-                if (state.comicId != null) IconButton(onClick = { manager.shareComic(null) }) {
-                    Icon(Icons.Default.Close, "结束共享")
-                }
-            }
-            if (book != null) {
-                Text("${book.title} · ${book.pages.size} 页")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("允许追加页面", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Switch(state.appending, { enabled ->
-                        manager.shareComic(McpComicSession(book.id, state.lettering, manager.newComicAgent(), enabled))
-                    })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("允许修改文字图层", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Switch(state.lettering, { enabled ->
-                        manager.shareComic(McpComicSession(book.id, enabled, manager.newComicAgent(), state.appending))
-                    })
-                }
+        ListItem(
+            headlineContent = { Text("漫画创作 · 已共享 ${shelf.books.size} 本") },
+            supportingContent = { current?.let { Text("默认 · ${it.title}", maxLines = 1) } },
+            trailingContent = { TextButton({ selecting = true }) { Text("管理共享") } },
+            modifier = Modifier.clickable { selecting = true },
+            colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+        )
+        if (shelf.books.isEmpty() && shelf.previous.grants.isNotEmpty()) {
+            TextButton({ manager.restoreComics() }, Modifier.fillMaxWidth()) {
+                Text("恢复上次共享和权限 · ${shelf.previous.grants.size} 本")
             }
         }
     }
-    if (selecting) AlertDialog(onDismissRequest = { selecting = false },
-        title = { Text("与本次连接共享校样和分镜") },
-        text = {
-            LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                items(books.orEmpty(), key = { it.id }) { choice ->
-                    TextButton(onClick = {
-                        manager.shareComic(McpComicSession(choice.id, false, manager.newComicAgent()))
-                        selecting = false
-                    }, modifier = Modifier.fillMaxWidth()) {
-                        Text("${choice.title} · ${choice.pages.size} 页")
+    if (!selecting) return
+    val close = { selecting = false }
+    AlertDialog(close, title = { Text("共享漫画") }, text = {
+        LazyColumn(Modifier.heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(library, key = { it.id }) { book ->
+                val shared = shelf.books[book.id]
+                val grant = shared?.grant
+                fun configure(next: McpBookGrant) {
+                    if (manager.state.value.running) sharing.configure(book, next)
+                }
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(book.title, style = MaterialTheme.typography.titleSmall)
+                            Text("${book.pages.size} 页", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (grant != null) {
+                            TextButton({ sharing.select(book.id) }, enabled = shelf.current != book.id) {
+                                Text(if (shelf.current == book.id) "默认" else "设为默认")
+                            }
+                            IconButton({ sharing.remove(book.id) }) { Icon(Icons.Default.Close, "取消共享《${book.title}》") }
+                        }
                     }
+                    if (grant == null) Row {
+                        TextButton({ configure(McpBookGrant()) }) { Text("只读共享") }
+                        FilledTonalButton({ configure(McpBookGrant(append = true, lettering = true)) }) { Text("共享续画") }
+                    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        FilterChip(grant.append, { configure(grant.copy(append = !grant.append)) }, { Text("追加") })
+                        FilterChip(grant.lettering, { configure(grant.copy(lettering = !grant.lettering)) }, { Text("改字") })
+                        FilterChip(grant.arrange, { configure(grant.copy(arrange = !grant.arrange)) }, { Text("整理") })
+                    }
+                    HorizontalDivider()
                 }
             }
-        },
-        confirmButton = { TextButton({ selecting = false }) { Text("取消") } })
+        }
+    }, confirmButton = { TextButton(close) { Text("完成") } },
+        dismissButton = {
+            if (shelf.previous.grants.isNotEmpty()) TextButton({ sharing.forget() }) {
+                Text(if (shelf.books.isEmpty()) "忘记上次共享" else "全部取消共享")
+            }
+        })
 }

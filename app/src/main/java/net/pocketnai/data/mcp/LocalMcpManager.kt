@@ -56,7 +56,6 @@ class LocalMcpManager(
         val recovering: Boolean = false, val receivedRequest: Boolean = false,
         val references: Map<String, net.pocketnai.domain.model.GalleryItem> = emptyMap(),
         val viewable: Set<String> = emptySet(),
-        val comicId: String? = null, val lettering: Boolean = false, val appending: Boolean = false,
         val permission: ChatToolPermission = ChatToolPermission.ASK, val jobs: List<McpImageJob> = emptyList(),
         val message: String? = null, val executing: Boolean = false,
     ) { val active get() = if (executing) 1 else 0
@@ -85,11 +84,10 @@ class LocalMcpManager(
     private val plans = mutableMapOf<String, Plan>()
     internal fun newComicAgent() = backend.newComicAgent()
     @Volatile private var stoppingBatch: String? = null
-    @Volatile private var comic: McpComicSession? = null
-    internal fun shareComic(session: McpComicSession?) {
-        if (!_state.value.running) return
-        comic = session
-        _state.update { it.copy(comicId = session?.bookId, lettering = session?.lettering == true, appending = session?.append == true) }
+    internal val comics = McpBooks(access, ::newComicAgent)
+    private var restoreBooks = false
+    internal fun restoreComics() {
+        scope.launch { mutex.withLock { if (state.value.running) comics.restore() } }
     }
     internal fun allowView(refId: String, enabled: Boolean) {
         _state.update { if (refId !in it.references) it else
@@ -103,10 +101,11 @@ class LocalMcpManager(
         _state.update { it.copy(jobs = recovered) }
     }
 
-    fun start(permission: ChatToolPermission) {
+    fun start(permission: ChatToolPermission, restore: Boolean = false) {
         val current = state.value
         if (current.running || current.starting || ((current.stopping || attached) && current.active == 0)) return
         serial++
+        restoreBooks = restore
         _state.update { it.copy(starting = true, stopping = false, permission = permission, message = null) }
         if (attached) { scope.launch { attach() }; return }
         try {
@@ -121,10 +120,12 @@ class LocalMcpManager(
         if (!_state.value.starting) return@withLock
         attached = true
         try {
+            if (restoreBooks) comics.restore()
             bind(serial)
             lastActivity = SystemClock.elapsedRealtime()
             _state.update { it.copy(running = true, starting = false) }
         } catch (e: Exception) {
+            comics.disconnect()
             attached = false
             _state.update { it.copy(starting = false, permission = ChatToolPermission.ASK, message = bindFailure(e)) }
         }
@@ -210,8 +211,8 @@ class LocalMcpManager(
         _state.update { it.copy(running = false, starting = false, stopping = attached,
             recovering = false, receivedRequest = false, message = reason ?: it.message,
             permission = ChatToolPermission.ASK, references = emptyMap(),
-            viewable = emptySet(), comicId = null, lettering = false, appending = false) }
-        comic = null
+            viewable = emptySet()) }
+        comics.disconnect()
         imageLinks.clear()
         withContext(Dispatchers.IO) { server?.stop() }; server = null
         _state.value.jobs.filter { it.waiting }.forEach { job ->
@@ -237,7 +238,7 @@ class LocalMcpManager(
         }
     }
     suspend fun connectionToken(): String = withContext(Dispatchers.IO) { access.token() }
-    fun resetConnection() { scope.launch { stopListening(); withContext(Dispatchers.IO) { access.reset() }; _state.update { it.copy(message = "连接令牌已重置，请重新配置客户端") } } }
+    fun resetConnection() { scope.launch { stopListening(); comics.forget(); withContext(Dispatchers.IO) { access.reset() }; _state.update { it.copy(message = "连接令牌已重置，请重新配置客户端") } } }
     fun approve(id: String) { scope.launch { approveNow(id, false) } }
     fun reject(id: String) { scope.launch { cancel(id) } }
 
@@ -256,16 +257,15 @@ class LocalMcpManager(
                     val session = serial
                     McpProtocol.text(preparing.withLock { submit(arguments, session, name) }.publicInfo())
                 }
-                ComicProjectTools.LIST -> McpProtocol.text(buildJsonObject {
-                    val book = comic?.info()
-                    put("books", JsonArray(listOfNotNull(book)))
-                    book?.get("book_id")?.let { put("current_book_id", it) }
+                ComicProjectTools.LIST -> McpProtocol.text(comics.value.list())
+                ComicProjectTools.EDIT -> McpProtocol.text(preparing.withLock {
+                    comics.edit(arguments) { state.value.jobs.filter { it.live }.mapNotNull { it.bookId }.toSet() }
                 })
                 ComicTools.READ, ComicTools.LETTER, ReviewTools.REGION, ComicProjectTools.OUTLINE -> {
-                    val shared = comic ?: throw McpToolFailure("请先在本机助手连接中共享一本漫画")
+                    val shared = comics.value.resolve(arguments) ?: throw McpToolFailure("请先在本机助手连接中共享一本漫画")
                     val input = if (name == ComicProjectTools.OUTLINE && "book_id" !in arguments)
                         JsonObject(arguments + ("book_id" to JsonPrimitive(shared.bookId))) else arguments
-                    shared.call(name, input) { _state.value.running && comic === shared }
+                    shared.call(name, input) { _state.value.running && comics.value.books[shared.bookId] === shared }
                 }
                 ReviewTools.IMAGE -> inspect(arguments)
                 ReviewTools.INPAINT -> {
@@ -278,15 +278,17 @@ class LocalMcpManager(
                 }
                 "get_image_capabilities" -> McpProtocol.text(buildJsonObject {
                     backend.capabilities().forEach { (key, value) -> put(key, value) }
-                    comic?.info()?.let { put("shared_comic", it) }
+                    val shelf = comics.value
+                    shelf.books[shelf.current]?.info()?.let { put("shared_comic", it) }
+                    put("shared_comics", shelf.list().getValue("books"))
                     val policy = state.value
                     put("automatic_tools", buildJsonArray {
                         if (policy.automatic(1, false)) add("submit_image_task")
                         if (policy.automatic(2, false)) add("submit_image_batch")
                         if (policy.automatic(1, true)) add(ComicTools.GENERATE)
                     })
-                    put("comics", "Check automatic_tools for this session. Poll queued or generating jobs, only awaiting_confirmation needs user action. create_comic and append_comic_pages use existing ref_ids without charges. New books become editable for this connection. Supply letters on each page or read_comic_page then letter_comic_page. Continue shared_comic only with can_append.")
-                    put("review", "inspect_image accepts job results and gallery refs with can_view. inpaint_image always requires confirmation. Only shared_comic is accessible, edits require can_letter.")
+                    put("comics", "Check automatic_tools for this session. Poll queued or generating jobs, only awaiting_confirmation needs user action. create_comic and append_comic_pages use existing ref_ids without charges. New books become editable for this connection. Supply letters on each page or read_comic_page then letter_comic_page. Use list_comics, then continue by book_id with can_append. Never create a replacement for an inaccessible book.")
+                    put("review", "inspect_image accepts job results and gallery refs with can_view. inpaint_image always requires confirmation. Only shared_comics are accessible. Lettering requires can_letter, edit_comic requires can_arrange.")
                     put("available_images", buildJsonArray {
                         _state.value.references.entries.forEachIndexed { index, (ref, item) ->
                             add(buildJsonObject {
@@ -444,8 +446,13 @@ class LocalMcpManager(
         if (args.toString().contains(connectionToken())) throw McpToolFailure("生成参数不能包含连接令牌")
         val mask = args["region"]?.let { ComicTools.parse { Json.decodeFromJsonElement<Area>(it) } }
         val write = comicTool?.let {
-            McpComicWrite.prepare(id, it, args, comic, ::newComicAgent, { comic },
-                { _state.value.running && session == serial }, ::shareComic)
+            val shelf = comics.value
+            val creating = it == McpComics.CREATE || args["new_book"] == JsonPrimitive(true)
+            val parent = if (creating) null else shelf.resolve(args)
+            if (!creating && parent == null && shelf.previous.grants.isNotEmpty())
+                throw McpToolFailure("请恢复共享后继续原书，明确另开作品才传 new_book=true")
+            McpComicWrite.prepare(id, it, args, parent, ::newComicAgent, { key -> comics.value.books[key] },
+                { _state.value.running && session == serial }, comics::share)
         }
         if (write != null && !write.plan.generate) return importPages(write, id, fingerprint)
         val rows = write?.plan?.prompts ?: if ("images" !in args) listOf(args) else {
@@ -617,7 +624,7 @@ class LocalMcpManager(
             put("book_id", bookId); put("first_page", firstPage)
             put("pages_added", pagesAdded); put("planned_pages", plannedPages)
             put("next_page", firstPage + pagesAdded)
-            comic?.takeIf { it.bookId == bookId }?.revisions(id, firstPage, pagesAdded)
+            comics.value.books[bookId]?.revisions(id, firstPage, pagesAdded)
                 ?.takeIf { it.isNotEmpty() }?.let { put("page_revisions", it) }
         }
         put("results", buildJsonArray {

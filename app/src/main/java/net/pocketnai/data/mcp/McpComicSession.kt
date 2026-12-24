@@ -9,11 +9,12 @@ import net.pocketnai.domain.comic.ComicPage
 import net.pocketnai.ui.comic.ComicAgent
 import net.pocketnai.ui.comic.ComicReview
 
-/** One explicitly selected draft per connection. Re-selecting it invalidates old revisions. */
+/** One explicitly shared book. Re-selecting it invalidates old revisions. */
 internal class McpComicSession(
     val bookId: String, val lettering: Boolean, internal val agent: ComicAgent, val append: Boolean = false,
-    val starter: ComicPage? = null,
+    val starter: ComicPage? = null, val arrange: Boolean = false,
 ) {
+    val grant = McpBookGrant(append, lettering, arrange)
     private val lock = Mutex()
     private val chat = ChatConversation("mcp", updatedAt = 0, entries = listOf(
         ChatEntry("shared", wireMessage("tool", ""), comicBookId = bookId)
@@ -21,18 +22,20 @@ internal class McpComicSession(
 
     // A newly attached page can be lettered without downloading a proof first. A read,
     // edit, or permission change invalidates its initial token, just like a normal revision.
-    private val initial = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, String>>()
+    private data class Initial(val job: String, val page: ComicPage, val revision: String)
+    private val initial = java.util.concurrent.ConcurrentHashMap<Int, Initial>()
 
     suspend fun added(job: String, first: Int, pages: List<ComicPage>) = lock.withLock {
         if (lettering) pages.forEachIndexed { i, page ->
-            initial[first + i] = job to agent.issueRevision(page)
+            initial[first + i] = Initial(job, page, agent.issueRevision(page))
         }
     }
 
     fun revisions(job: String, first: Int, count: Int) = buildJsonArray {
+        val pages = agent.shelf.value?.find { it.id == bookId }?.pages ?: return@buildJsonArray
         for (number in first until first + count) {
-            val (owner, revision) = initial[number] ?: continue
-            if (owner == job) add(buildJsonObject { put("page", number); put("revision", revision) })
+            val (owner, page, revision) = initial[number] ?: continue
+            if (owner == job && pages.getOrNull(number - 1) == page) add(buildJsonObject { put("page", number); put("revision", revision) })
         }
     }
 
@@ -40,6 +43,7 @@ internal class McpComicSession(
         val count = if (starter != null && book.pages.singleOrNull() == starter) 0 else book.pages.size
         buildJsonObject {
             put("book_id", bookId); put("title", book.title); put("pages", count)
+            put("order_revision", book.orderRevision()); put("can_arrange", arrange)
             put("can_letter", lettering); put("can_append", append); put("next_page", count + 1)
         }
     }
