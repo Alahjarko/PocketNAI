@@ -103,6 +103,79 @@ class ComicEditorTest {
         compose.onNodeWithText("last train", substring = true).assertExists()
     }
 
+    @Test fun captionStaysAfterPageRoundTrip() = dragAndReturn(immediate = false)
+
+    @Test fun captionStaysWhenThumbnailTappedOnRelease() = dragAndReturn(immediate = true)
+
+    private fun dragAndReturn(immediate: Boolean) {
+        compose.waitUntil(5000) { store.books.value != null }
+        val caption = Letter("江心只剩雪落的声音。", LetterKind.Caption, x = .5f, y = .82f, size = .03f)
+        val pages = List(38) { n ->
+            ComicPage(fullArt = "art-$n.png", letters = listOf(Letter("第 ${n + 1} 页")) +
+                if (n == 27) listOf(caption) else emptyList())
+        }
+        val book = ComicBook("夜雪", pages = pages, lastPage = pages[26].id)
+        store.save(book)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides app) {
+                MaterialTheme { ComicScreen(app.generateViewModel, false, store, initialBook = book.id) {} }
+            }
+        }
+        fun thumb(n: Int) = compose.onNodeWithTag("comic-thumb-${pages[n - 1].id}")
+        fun checkPage(n: Int) = compose.onNodeWithText("第 $n / 38 页").assertIsDisplayed()
+        val bubble = compose.onNodeWithTag("comic-letter-${caption.id}")
+        checkPage(27)
+        thumb(28).performClick()
+        checkPage(28)
+        fun capture(stage: String) {
+            if (immediate || InstrumentationRegistry.getArguments().getString("capture") != "true") return
+            val image = compose.onRoot().captureToImage().asAndroidBitmap()
+            File(context.getExternalFilesDir(null), "caption-$stage.png").outputStream().use {
+                image.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        capture("start")
+        val start = bubble.fetchSemanticsNode().boundsInRoot.center
+        val end = start + Offset(compose.onNodeWithTag("comic-paper").fetchSemanticsNode().boundsInRoot.width * .31f, -40f)
+        val previous = thumb(27).fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput {
+            swipe(start, end)
+            if (immediate) click(previous)
+        }
+        val dropped = if (immediate) null else bubble.fetchSemanticsNode().boundsInRoot.center
+        if (dropped != null) {
+            assertThat(dropped.x).isGreaterThan(start.x + (end.x - start.x) * .6f)
+            capture("dropped")
+            thumb(27).performClick()
+        }
+        checkPage(27)
+        thumb(28).performClick()
+        checkPage(28)
+        capture("returned")
+        val moved = store.books.value!!.single().pages[27].letters.last()
+        assertThat(moved.x).isGreaterThan(.68f)
+        assertThat(moved.y).isLessThan(caption.y)
+        val expected = book.copy(lastPage = pages[27].id).edit(pages[27].withLetter(moved))
+        assertThat(store.books.value!!.single()).isEqualTo(expected)
+        val after = bubble.fetchSemanticsNode().boundsInRoot.center
+        assertThat(after.x).isGreaterThan(start.x + (end.x - start.x) * .6f)
+        if (dropped != null) assertThat(after).isEqualTo(dropped)
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("夜雪").performClick()
+        checkPage(28)
+        assertThat(bubble.fetchSemanticsNode().boundsInRoot.center).isEqualTo(after)
+        capture("reopened")
+        compose.waitUntil(5000) {
+            runCatching {
+                val text = File(folder, "comic-books.json").readText()
+                kotlinx.serialization.json.Json.decodeFromString<List<ComicBook>>(text).single() == expected
+            }.getOrDefault(false)
+        }
+        runBlocking {
+            assertThat(withTimeout(3000) { ComicStore(folder, scope).books.filterNotNull().first() }).containsExactly(expected)
+        }
+    }
+
     @Test fun scriptLettersDragReadAndReopen() {
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides app) {

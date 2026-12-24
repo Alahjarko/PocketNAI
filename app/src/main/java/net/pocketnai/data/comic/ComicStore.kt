@@ -12,6 +12,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import net.pocketnai.domain.comic.ComicBook
 import net.pocketnai.domain.comic.ComicPage
+import net.pocketnai.domain.comic.Letter
 import net.pocketnai.domain.comic.insertCopies
 import net.pocketnai.domain.comic.moveRange
 
@@ -94,6 +95,26 @@ internal class ComicStore(directory: File, private val scope: CoroutineScope) {
 
     fun save(book: ComicBook) {
         state.update { books -> books?.let { listOf(book) + it.filterNot { old -> old.id == book.id } } }
+    }
+
+    // A gesture and the next thumbnail tap can both arrive before the editor recomposes.
+    private fun updateBook(bookId: String, change: (ComicBook) -> ComicBook) {
+        state.update { books ->
+            val book = books?.firstOrNull { it.id == bookId } ?: return@update books
+            val updated = change(book)
+            if (updated == book) books else listOf(updated) + books.filterNot { it.id == bookId }
+        }
+    }
+
+    fun selectPage(bookId: String, pageId: String) = updateBook(bookId) { book ->
+        if (book.pages.any { it.id == pageId }) book.copy(lastPage = pageId) else book
+    }
+
+    fun moveLetter(bookId: String, pageId: String, moved: Letter) = updateBook(bookId) { book ->
+        val page = book.pages.firstOrNull { it.id == pageId } ?: return@updateBook book
+        if (rendering.value == pageId) return@updateBook book
+        val letter = page.overlays.firstOrNull { it.id == moved.id } ?: return@updateBook book
+        book.edit(page.withLetter(letter.copy(x = moved.x, y = moved.y)))
     }
 
     fun reorder(book: ComicBook, from: Int, to: Int): Boolean {

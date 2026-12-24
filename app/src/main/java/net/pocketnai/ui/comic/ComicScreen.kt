@@ -192,7 +192,7 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
     var picking by remember { mutableStateOf<Int?>(null) }
     val close = { tool = null }
     fun change(value: ComicPage) = store.save(book.edit(value))
-    fun select(value: ComicPage) = store.save(book.copy(lastPage = value.id))
+    fun select(value: ComicPage) = store.selectPage(book.id, value.id)
     fun add(value: ComicPage) {
         val pages = book.pages.toMutableList().apply { add(index + 1, value) }
         store.save(book.copy(pages = pages, lastPage = value.id))
@@ -259,7 +259,7 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
                     ComicPaper(current, Modifier.testTag("comic-paper"),
                         pick = if (locked) null else { i -> picking = i },
                         edit = if (locked) null else { value -> lettering = value },
-                        move = { change(page.withLetter(it)) })
+                        move = { store.moveLetter(book.id, current.id, it) })
                 }
             }
             if (locked) Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
