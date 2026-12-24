@@ -257,6 +257,15 @@ class LocalMcpManager(
                     val session = serial
                     McpProtocol.text(preparing.withLock { submit(arguments, session, name) }.publicInfo())
                 }
+                ComicTools.REPLACE, McpComics.DELETE -> {
+                    val shared = comics.value
+                    preparing.withLock {
+                        shared.changePage(name, arguments, ::comicImages) { target, source ->
+                            _state.value.running && comics.value === shared &&
+                                state.value.jobs.none { it.live && it.bookId != null && (it.bookId == target || it.bookId == source) }
+                        }
+                    }
+                }
                 ComicProjectTools.LIST -> McpProtocol.text(comics.value.list())
                 ComicProjectTools.EDIT -> McpProtocol.text(preparing.withLock {
                     comics.edit(arguments) { state.value.jobs.filter { it.live }.mapNotNull { it.bookId }.toSet() }
@@ -288,7 +297,7 @@ class LocalMcpManager(
                         if (policy.automatic(1, true)) add(ComicTools.GENERATE)
                     })
                     put("comics", "Check automatic_tools for this session. Poll queued or generating jobs, only awaiting_confirmation needs user action. create_comic and append_comic_pages use existing ref_ids without charges. New books become editable for this connection. Supply letters on each page or read_comic_page then letter_comic_page. Use list_comics, then continue by book_id with can_append. Never create a replacement for an inaccessible book.")
-                    put("review", "inspect_image accepts job results and gallery refs with can_view. inpaint_image always requires confirmation. Only shared_comics are accessible. Lettering requires can_letter, edit_comic requires can_arrange.")
+                    put("review", "inspect_image accepts job results and gallery refs with can_view. inpaint_image always requires confirmation. Only shared_comics are accessible. Lettering requires can_letter, arrangement requires can_arrange. Read before replace_comic_page or delete_comic_page, both require can_change_pages.")
                     put("available_images", buildJsonArray {
                         _state.value.references.entries.forEachIndexed { index, (ref, item) ->
                             add(buildJsonObject {
@@ -407,15 +416,19 @@ class LocalMcpManager(
     private fun List<String>.numbered() = if (size == 1) single() else
         mapIndexed { index, text -> "${index + 1}. $text" }.joinToString("\n")
 
-    private suspend fun importPages(write: McpComicWrite, id: String, fingerprint: String): McpImageJob {
-        val ids = write.plan.refs.flatten().distinct().associateWith { ref ->
+    private suspend fun comicImages(refs: List<String>): McpPageImages {
+        val ids = refs.distinct().associateWith { ref ->
             resolveSources(buildJsonObject { put("img2img_ref", ref) }).getValue(ref)
         }
         fun permitted() = ids.all { (ref, image) ->
             !ref.startsWith("gallery_") || (ref in state.value.viewable && state.value.references[ref]?.imageId == image)
         }
         if (!permitted()) throw McpToolFailure("画廊图片需要先允许外部审图")
-        val paths = ids.mapValues { backend.comicPath(it.value) }
+        return McpPageImages(ids.mapValues { backend.comicPath(it.value) }, ::permitted)
+    }
+
+    private suspend fun importPages(write: McpComicWrite, id: String, fingerprint: String): McpImageJob {
+        val (paths, permitted) = comicImages(write.plan.refs.flatten())
         val job = McpImageJob(id, fingerprint, System.currentTimeMillis(), "comic", "",
             description = "组装漫画", quote = "不消耗生图额度", imageCount = 0,
             state = McpImageJob.RUNNING, message = "正在保存漫画", bookId = write.target.bookId,
@@ -424,7 +437,7 @@ class LocalMcpManager(
         return withContext(NonCancellable) {
             withContext(Dispatchers.IO) { store.write(job) }
             val result = try {
-                write.addExisting(write.plan.refs.map { row -> row.map(paths::getValue) }, ::permitted)
+                write.addExisting(write.plan.refs.map { row -> row.map(paths::getValue) }, permitted)
                 job.copy(state = McpImageJob.SUCCEEDED, pagesAdded = job.plannedPages, message = "已保存到漫画")
             } catch (_: Exception) {
                 job.copy(state = McpImageJob.UNCERTAIN, message = "请检查漫画、底图和授权，未自动重试")

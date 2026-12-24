@@ -85,7 +85,7 @@ internal class McpComicWrite private constructor(
                 }
             }
             val target = parent ?: McpComicSession(plan.draft.id, true, agent, append = true,
-                starter = if (plan.blank) pages.single() else null, arrange = true)
+                starter = if (plan.blank) pages.single() else null, arrange = true, pageChanges = true)
             var owner = parent
             return McpComicWrite(jobId, plan, pages, target, previous?.pages.orEmpty().map { it.id },
                 starter = parent?.starter?.takeIf { previous?.pages?.singleOrNull() == it },

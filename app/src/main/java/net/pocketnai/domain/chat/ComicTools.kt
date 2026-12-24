@@ -213,3 +213,17 @@ data class Area(val left: Float, val top: Float, val right: Float, val bottom: F
     init { require(left >= 0f && right <= 1f && top >= 0f && bottom <= 1f && left < right && top < bottom) }
     fun intersects(o: Area) = left < o.right + .006f && right > o.left - .006f && top < o.bottom + .004f && bottom > o.top - .004f
 }
+
+internal fun ComicPage.withArtwork(path: String, panel: Int?): ComicPage {
+    if (bakedLetters) throw ChatFailure("原图文字无法分离，请明确替换整页")
+    val slot = if (fullArt != null) {
+        if (panel != null) throw ChatFailure("整页底图不能单独换格")
+        0
+    } else {
+        if (panel == null || panel !in 1..paths.size) throw ChatFailure("拼页请指定有效格位 panel")
+        panel - 1
+    }
+    if (path == paths[slot]) throw ChatFailure("该图已在此位置")
+    return if (fullArt != null) copy(fullArt = path)
+        else copy(pictures = pictures.toMutableList().apply { set(slot, path) })
+}

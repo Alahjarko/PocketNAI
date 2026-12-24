@@ -2,7 +2,7 @@ package net.pocketnai.domain.comic
 
 import kotlinx.serialization.Serializable
 
-// A single reversible structural edit. Keep IDs only, never a second copy of the artwork or script.
+// Reordering needs IDs only. For a destructive edit retain one page of metadata, never image bytes.
 @Serializable
 internal data class ComicArrangement(
     val action: String,
@@ -12,10 +12,18 @@ internal data class ComicArrangement(
     val source: String? = null,
     val originals: List<String> = emptyList(),
     val emptyCover: String? = null,
+    val displaced: ComicPage? = null,
+    val replacement: ComicPage? = null,
+    val changeId: String? = null,
 ) {
     fun restore(book: ComicBook, books: List<ComicBook>): ComicBook? {
         if (book.pages.map { it.id } != after || before.isEmpty()) return null
         val byId = book.pages.associateBy { it.id }
+        if (displaced != null) {
+            if (byId[displaced.id] != replacement || displaced.id !in before) return null
+            val pages = before.map { if (it == displaced.id) displaced else byId[it] ?: return null }
+            return book.copy(pages = pages, lastPage = selection, arrangement = null)
+        }
         val restored = before.map { id ->
             if (id == emptyCover) ComicPage(id = id, layout = Layout.Free) else byId[id] ?: return null
         }
@@ -62,4 +70,19 @@ internal fun ComicBook.moveRange(range: IntRange, toPage: Int): ComicBook {
 // Only a pristine empty first page may be replaced when artwork arrives.
 internal fun ComicBook.blankCover(): ComicPage? = pages.singleOrNull()?.takeIf {
     it == ComicPage(id = it.id, layout = Layout.Free)
+}
+
+
+internal fun ComicBook.changePage(number: Int, next: ComicPage?): ComicBook {
+    require(number in 1..pages.size)
+    val old = pages[number - 1]
+    require(next != old && (next == null || next.id == old.id))
+    require(next != null || pages.size > 1)
+    val result = pages.toMutableList().apply {
+        if (next == null) removeAt(number - 1) else set(number - 1, next)
+    }
+    val selected = if (next == null && lastPage == old.id) result[minOf(number - 1, result.lastIndex)].id else lastPage
+    return copy(pages = result, lastPage = selected, arrangement = ComicArrangement(
+        if (next == null) "删页" else "换页", pages.map { it.id }, result.map { it.id }, lastPage,
+        displaced = old, replacement = next, changeId = java.util.UUID.randomUUID().toString()))
 }

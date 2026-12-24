@@ -94,6 +94,7 @@ private fun Bitmap.jpeg(area: Area?, limit: Int): String {
 }
 
 private fun changedArea(before: ComicPage, after: ComicPage): Area? {
+    if (before.frames != after.frames) return Area(0f, 0f, 1f, 1f)
     val regions = mutableListOf<Area>()
     for (letter in (before.letters - after.letters.toSet()) + (after.letters - before.letters.toSet()))
         regions += LetterShape(letter).bounds(letter.x, letter.y)

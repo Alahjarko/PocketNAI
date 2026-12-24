@@ -200,7 +200,7 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
 
     if (reading) {
         val pager = rememberPagerState(initialPage = index) { book.pages.size }
-        fun finish() { select(book.pages[pager.currentPage]); reading = false }
+        fun finish() { select(book.pages[pager.currentPage.coerceAtMost(book.pages.lastIndex)]); reading = false }
         BackHandler { finish() }
         Column(Modifier.fillMaxSize()) {
             ComicBar(book.title, ::finish) { Text("${pager.currentPage + 1} / ${book.pages.size}", Modifier.padding(end = 16.dp)) }

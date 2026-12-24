@@ -294,11 +294,7 @@ private fun SharedComicCard(manager: LocalMcpManager, shelf: McpShelf) {
                     if (grant == null) Row {
                         TextButton({ configure(McpBookGrant()) }) { Text("只读共享") }
                         FilledTonalButton({ configure(McpBookGrant(append = true, lettering = true)) }) { Text("共享续画") }
-                    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        FilterChip(grant.append, { configure(grant.copy(append = !grant.append)) }, { Text("追加") })
-                        FilterChip(grant.lettering, { configure(grant.copy(lettering = !grant.lettering)) }, { Text("改字") })
-                        FilterChip(grant.arrange, { configure(grant.copy(arrange = !grant.arrange)) }, { Text("整理") })
-                    }
+                    } else ComicPermissions(grant, ::configure)
                     HorizontalDivider()
                 }
             }
@@ -309,4 +305,15 @@ private fun SharedComicCard(manager: LocalMcpManager, shelf: McpShelf) {
                 Text(if (shelf.books.isEmpty()) "忘记上次共享" else "全部取消共享")
             }
         })
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ComicPermissions(grant: McpBookGrant, configure: (McpBookGrant) -> Unit) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(grant.append, { configure(grant.copy(append = !grant.append)) }, { Text("追加") })
+        FilterChip(grant.lettering, { configure(grant.copy(lettering = !grant.lettering)) }, { Text("改字") })
+        FilterChip(grant.arrange, { configure(grant.copy(arrange = !grant.arrange)) }, { Text("整理") })
+        FilterChip(grant.pageChanges, { configure(grant.copy(pageChanges = !grant.pageChanges)) }, { Text("换页与删除") })
+    }
 }

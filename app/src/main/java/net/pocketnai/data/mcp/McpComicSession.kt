@@ -12,10 +12,20 @@ import net.pocketnai.ui.comic.ComicReview
 /** One explicitly shared book. Re-selecting it invalidates old revisions. */
 internal class McpComicSession(
     val bookId: String, val lettering: Boolean, internal val agent: ComicAgent, val append: Boolean = false,
-    val starter: ComicPage? = null, val arrange: Boolean = false,
+    val starter: ComicPage? = null, val arrange: Boolean = false, val pageChanges: Boolean = false,
 ) {
-    val grant = McpBookGrant(append, lettering, arrange)
+    val grant = McpBookGrant(append, lettering, arrange, pageChanges)
     private val lock = Mutex()
+
+    fun requirePageChanges() {
+        if (!pageChanges) throw McpToolFailure("请在「管理共享」中为该漫画开启「换页与删除」")
+    }
+
+    suspend fun changePage(number: Int, block: suspend () -> JsonObject): JsonObject = lock.withLock {
+        requirePageChanges()
+        block().also { initial.remove(number) }
+    }
+
     private val chat = ChatConversation("mcp", updatedAt = 0, entries = listOf(
         ChatEntry("shared", wireMessage("tool", ""), comicBookId = bookId)
     ))
@@ -44,6 +54,10 @@ internal class McpComicSession(
         buildJsonObject {
             put("book_id", bookId); put("title", book.title); put("pages", count)
             put("order_revision", book.orderRevision()); put("can_arrange", arrange)
+            put("can_change_pages", pageChanges)
+            book.arrangement?.let {
+                if (pageChanges && it.displaced != null && it.restore(book, emptyList()) != null) put("can_undo", it.action)
+            }
             put("can_letter", lettering); put("can_append", append); put("next_page", count + 1)
         }
     }

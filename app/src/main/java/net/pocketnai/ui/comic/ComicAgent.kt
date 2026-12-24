@@ -26,7 +26,7 @@ class ComicAgent internal constructor(
     private val approvals = mutableMapOf<String, ComicReview>()
     private val scriptApprovals = mutableMapOf<String, ComicReview>()
     private val edits = mutableSetOf<JsonObject>()
-    private val versions = mutableMapOf<String, Pair<String, ComicPage>>()
+    private val versions = java.util.concurrent.ConcurrentHashMap<String, Pair<String, ComicPage>>()
     private val previews = ReviewBuffer(allowed)
     private val editsPerPage = mutableMapOf<Pair<String, String>, Int>()
     private val zooms = mutableMapOf<String, Int>()
@@ -61,7 +61,12 @@ class ComicAgent internal constructor(
 
     internal suspend fun addPages(draft: ComicBook, expected: List<String>, starter: ComicPage?, active: () -> Boolean) {
         checkAppend(draft.id, expected, starter)
-        val paths = draft.pages.flatMap { it.paths }.filter { it.isNotBlank() }.distinct()
+        checkArtwork(draft.pages)
+        store.addPages(draft, expected, starter, active)
+    }
+
+    private suspend fun checkArtwork(pages: List<ComicPage>) {
+        val paths = pages.flatMap { it.paths }.filter { it.isNotBlank() }.distinct()
         if (!allowed(paths)) throw ChatFailure("当前页面受 SFW 模式保护")
         withContext(Dispatchers.IO) {
             for (path in paths) {
@@ -70,7 +75,40 @@ class ComicAgent internal constructor(
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw ChatFailure("漫画底图已失效")
             }
         }
-        store.addPages(draft, expected, starter, active)
+    }
+
+    internal fun checkRevision(page: ComicPage, revision: String) {
+        if (versions[page.id] != (revision to page)) throw ChatFailure("请重新读取该页后按最新版本修改")
+    }
+
+    internal suspend fun changeSharedPage(
+        snapshot: List<ComicBook>, book: ComicBook, number: Int, updated: ComicBook,
+        source: ComicBook?, active: () -> Boolean,
+    ): Pair<JsonObject, List<Pair<String, String>>> {
+        val old = book.pages[number - 1]
+        val next = checkNotNull(updated.arrangement).replacement
+        if (!allowed(old.paths)) throw ChatFailure("当前页面受 SFW 模式保护")
+        val proof = next?.let {
+            checkArtwork(listOf(it))
+            pageProof("${book.id} 第${number}页", old, it, null, resolve) {
+                shelf.value?.find { b -> b.id == book.id }?.pages?.getOrNull(number - 1) == it
+            }
+        }
+        val metadata = withContext(Dispatchers.Default) {
+            buildJsonObject { if (next != null) pageDetails(next) }
+        }
+        if (proof != null && !allowed(proof.paths)) throw ChatFailure("校样受 SFW 模式保护")
+        withContext(Dispatchers.Main.immediate) {
+            if (!active()) throw ChatFailure("本次授权或漫画状态已变化，请重新读取")
+            store.arrange(snapshot, book, updated, source)
+        }
+        versions.remove(old.id)
+        if (next == null || proof == null) return metadata to emptyList()
+        val revision = issueRevision(next)
+        previews.add(next.id, proof)
+        return try {
+            JsonObject(metadata + ("revision" to JsonPrimitive(revision))) to takeToolImages()
+        } finally { forgetPreviews() }
     }
 
     private suspend fun pendingBooks(chat: ChatConversation): Set<String> {
@@ -244,7 +282,7 @@ class ComicAgent internal constructor(
         ready()
         val book = store.books.value?.find { it.id == req.book_id } ?: throw ChatFailure("漫画已删除")
         val page = book.pages.getOrNull(req.page - 1) ?: throw ChatFailure("漫画页码无效")
-        if (page.bakedLetters && zoom == null) throw ChatFailure("原图文字无法分层编辑")
+        if (page.bakedLetters && edit) throw ChatFailure("原图文字无法分层编辑")
         if (edit && versions[page.id] != (req.revision to page)) throw ChatFailure("请重新读取该页后按最新版本修改")
         val review = approvals.getOrPut(book.id) { approve(book.title, book.pages.size) }
         if (review != ComicReview.Vision) previews.clear()
@@ -271,27 +309,13 @@ class ComicAgent internal constructor(
         val reply = withContext(Dispatchers.Default) {
             buildJsonObject {
                 put("book_id", book.id); put("page", req.page); put("revision", revision)
-                put("layout", page.layout.name.lowercase()); put("right_to_left", page.rightToLeft)
-                put("art", if (page.fullArt != null) "whole_page" else "assembled")
-                if (page.fullArt == null) put("panels", page.paths.size)
+                pageDetails(updated)
                 if (replacement != null) {
                     put("ref_id", replacement.ref_id)
                     replacement.panel?.let { put("panel", it) }
                 }
-                if (page.layout == Layout.Free) put("composition", page.composition)
-                put("scenes", JsonArray(page.activeScenes.map(::JsonPrimitive)))
                 put("review", if (vision) "preview_attached" else "text_only 未看图，不可声称已检查画面")
                 if (vision && edit) put("corrections_left", ReviewTools.MAX_CORRECTIONS - count)
-                put("letters", buildJsonArray {
-                    updated.letters.forEach { l ->
-                        add(buildJsonObject {
-                            put("id", l.id); put("kind", l.kind.name.lowercase()); put("text", l.text)
-                            put("speaker", l.speaker); put("tail", l.tail.name); put("x", l.x); put("y", l.y); put("size", l.size)
-                            val area = LetterShape(l).bounds(l.x, l.y)
-                            put("bounds", json.encodeToJsonElement(area))
-                        })
-                    }
-                })
             }.toString()
         }
         currentCoroutineContext().ensureActive()
@@ -309,6 +333,25 @@ class ComicAgent internal constructor(
         return book.id to reply
     }
 
+    private fun JsonObjectBuilder.pageDetails(page: ComicPage) {
+        if (page.bakedLetters) put("baked_letters", true)
+        put("layout", page.layout.name.lowercase()); put("right_to_left", page.rightToLeft)
+        put("art", if (page.fullArt != null) "whole_page" else "assembled")
+        if (page.fullArt == null) put("panels", page.paths.size)
+        if (page.layout == Layout.Free) put("composition", page.composition)
+        put("scenes", JsonArray(page.activeScenes.map(::JsonPrimitive)))
+        put("letters", buildJsonArray {
+            page.overlays.forEach { l ->
+                add(buildJsonObject {
+                    put("id", l.id); put("kind", l.kind.name.lowercase()); put("text", l.text)
+                    put("speaker", l.speaker); put("tail", l.tail.name); put("x", l.x); put("y", l.y); put("size", l.size)
+                    val area = LetterShape(l).bounds(l.x, l.y)
+                    put("bounds", json.encodeToJsonElement(area))
+                })
+            }
+        })
+    }
+
     private suspend fun replaceArt(
         title: String, page: ComicPage, replacement: ComicReplacement, chat: ChatConversation,
         confirmReplacement: suspend (ArtChange) -> Boolean,
@@ -317,19 +360,10 @@ class ComicAgent internal constructor(
             it.refId == replacement.ref_id && it.source == "generated"
         } ?: throw ChatFailure("请使用本对话已生成的图片编号")
         val panel = replacement.panel
-        val slot = if (page.fullArt != null) {
-            if (panel != null) throw ChatFailure("整页底图不能单独换格")
-            0
-        } else {
-            if (panel == null || panel !in 1..page.paths.size) throw ChatFailure("拼页请指定有效格位 panel")
-            panel - 1
-        }
         val path = ref.relativePath
-        if (path == page.paths[slot]) throw ChatFailure("该图已在此位置")
-        val candidate = if (page.fullArt != null) page.copy(fullArt = path)
-            else page.copy(pictures = page.pictures.toMutableList().apply { set(slot, path) })
+        val candidate = page.withArtwork(path, panel)
         if (!allowed(candidate.paths)) throw ChatFailure("替换图受 SFW 模式保护")
-        val change = ArtChange(title, replacement.page, panel, ref.refId, page.paths[slot], path)
+        val change = ArtChange(title, replacement.page, panel, ref.refId, page.paths[(panel ?: 1) - 1], path)
         if (!confirmReplacement(change)) throw ChatFailure("已取消换图，请勿重试")
         if (!allowed(candidate.paths)) throw ChatFailure("替换图受 SFW 模式保护")
         withContext(Dispatchers.IO) {

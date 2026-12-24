@@ -26,6 +26,20 @@ class McpComicsTest {
         }
     }
 
+    @Test fun pageMutationsRequireTargetAndRevision() {
+        val tools = McpProtocol.schema.map { it.jsonObject }.associateBy { it.string("name") }
+        for (name in listOf("replace_comic_page", "delete_comic_page")) {
+            val tool = tools.getValue(name)
+            val input = tool.getValue("inputSchema").jsonObject
+            assertThat(tool.getValue("annotations").jsonObject["readOnlyHint"]).isEqualTo(JsonPrimitive(false))
+            assertThat(input.getValue("required").jsonArray.map { it.jsonPrimitive.content })
+                .containsExactly("book_id", "page", "revision")
+            val fields = input.getValue("properties").jsonObject.keys
+            if (name == ComicTools.REPLACE) assertThat(fields).containsAtLeast("ref_id", "panel", "mode", "replacement", "source")
+            else assertThat(fields).containsExactly("book_id", "page", "revision")
+        }
+    }
+
     @Test fun arrangementIsAWriteWithAnExplicitTargetAndPageOrder() {
         val spec = McpProtocol.schema.map { it.jsonObject }.single { it.string("name") == "edit_comic" }
         assertThat(spec.getValue("annotations").jsonObject.getValue("readOnlyHint").jsonPrimitive.boolean).isFalse()

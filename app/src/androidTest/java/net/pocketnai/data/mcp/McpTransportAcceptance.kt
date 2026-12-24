@@ -51,11 +51,12 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
     val launch = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val shelf = net.pocketnai.data.comic.ComicStore(context.filesDir, launch)
     File(context.filesDir, "proof.png").writeBytes(imageBytes)
+    File(context.filesDir, "alternate.png").writeBytes(imageBytes)
     val backend = object : McpImageBackend {
         override fun newComicAgent() = net.pocketnai.ui.comic.ComicAgent(shelf, { File(context.filesDir, it) }) { true }
         override suspend fun comicPath(imageId: String): String {
             check(imageId == "offline-image" || imageId == "private-image-id")
-            return "proof.png"
+            return if (imageId == "private-image-id") "alternate.png" else "proof.png"
         }
         override suspend fun inspect(imageId: String, beforeId: String?, region: net.pocketnai.domain.chat.Area?): List<Pair<String, String>> {
             check(imageId == "private-image-id" && beforeId == "offline-image" && region?.left == .2f)
@@ -416,6 +417,13 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         }))
         check(shelf.books.value!!.first().pages[2] == copied)
         check(McpAccess(context).selection().current == secondId)
+        check(McpAccess(context).selection().grants.getValue(bookId).pageChanges)
+        manager.shareReference(sample)
+        val sharedRef = info(tool("get_image_capabilities", json("{}")))["available_images"]!!.jsonArray
+            .single().jsonObject.getValue("ref_id").jsonPrimitive.content
+        verifyPageChanges(bookId, secondId, sharedRef, reference, shelf, ::tool) { manager.allowView(sharedRef, it) }
+        manager.removeReference(sharedRef)
+        check(generated.get() == 23)
         manager.stop()
         awaitState { !manager.state.value.running && manager.server == null }
         withContext(Dispatchers.Main) { manager.detached() }
@@ -437,11 +445,17 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val pending = info(tool("generate_comic", JsonObject(generate + ("request_id" to JsonPrimitive("comic-05")))))
         check(pending["state"] == JsonPrimitive(McpImageJob.PENDING))
         check(pending["book_id"] == JsonPrimitive(secondId))
+        val busyTarget = json("""{"book_id":"$secondId","page":1}""")
+        val busyRevision = info(tool("read_comic_page", busyTarget)).getValue("revision")
+        check(failed("delete_comic_page", JsonObject(busyTarget + ("revision" to busyRevision))))
         withContext(Dispatchers.Main) {
             manager.comics.share(McpComicSession(bookId, false, backend.newComicAgent()))
             manager.comics.remove(secondId)
         }
         check(failed("edit_comic", move))
+        val noWrite = JsonObject(page + ("revision" to info(tool("read_comic_page", page)).getValue("revision")))
+        check(failed("delete_comic_page", noWrite))
+        check(failed("replace_comic_page", JsonObject(noWrite + ("ref_id" to JsonPrimitive(reference)))))
         check(info(tool("list_comics", json("{}")))["books"]!!.jsonArray.size == 1)
         check(failed("append_comic_pages", JsonObject(append + ("request_id" to JsonPrimitive("comic-06")))))
         val pendingDraw = pending.getValue("job_id").jsonPrimitive.content
@@ -529,4 +543,82 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         base.deleteSharedPreferences("${prefix}_pocketnai_mcp")
         context.filesDir.deleteRecursively()
     }
+}
+
+private fun verifyPageChanges(
+    id: String, other: String, gallery: String, ref: String, shelf: net.pocketnai.data.comic.ComicStore,
+    tool: (String, JsonObject) -> JsonObject, allow: (Boolean) -> Unit,
+) {
+    fun call(name: String, args: JsonObject, fail: Boolean = false): JsonObject {
+        val result = tool(name, args)
+        val data = result.getValue("structuredContent").jsonObject
+        check(result["isError"] == JsonPrimitive(fail)) { "$name: $data" }
+        return data
+    }
+    fun read(book: String, n: Int): JsonObject {
+        val args = buildJsonObject { put("book_id", book); put("page", n) }
+        return JsonObject(args + ("revision" to call("read_comic_page", args).getValue("revision")))
+    }
+    fun undo(result: JsonObject) {
+        call("edit_comic", buildJsonObject {
+            put("action", "undo"); put("book_id", id); put("order_revision", result.getValue("order_revision"))
+        })
+    }
+    fun target() = shelf.books.value!!.single { it.id == id }
+    val original = target()
+    val art = "replace_comic_page"
+    val delete = "delete_comic_page"
+    val first = read(id, 1)
+    val swap = JsonObject(first + ("ref_id" to JsonPrimitive(gallery)))
+    call(art, swap, true)
+    allow(true)
+    call(art, JsonObject(first + ("ref_id" to JsonPrimitive("/tmp/private"))), true)
+    check(target() == original)
+    val staleOrder = call("list_comics", buildJsonObject {}).getValue("books").jsonArray
+        .single { it.jsonObject["book_id"] == JsonPrimitive(id) }.jsonObject
+    check(staleOrder["can_change_pages"] == JsonPrimitive(true))
+    val result = call(art, swap)
+    call("edit_comic", buildJsonObject {
+        put("action", "undo"); put("book_id", id); put("order_revision", staleOrder.getValue("order_revision"))
+    }, true)
+    check(result["image_order"]!!.jsonArray.size >= 2 && "alternate.png" !in result.toString())
+    check(target().pages.first() == original.pages.first().copy(fullArt = "alternate.png"))
+    call(art, swap, true)
+    call(delete, first, true)
+    undo(result)
+    check(target() == original)
+    val second = read(id, 2)
+    val panel = JsonObject(second + ("ref_id" to JsonPrimitive(gallery)))
+    call(art, panel, true)
+    val changed = call(art, JsonObject(panel + ("panel" to JsonPrimitive(2))))
+    check(target().pages[1].paths == listOf("proof.png", "alternate.png"))
+    check(target().pages[1].letters == original.pages[1].letters)
+    undo(changed)
+    val destination = read(id, 1)
+    val whole = buildJsonObject {
+        put("layout", "pair"); put("ref_ids", buildJsonArray { add(ref); add(gallery) })
+        put("letters", Json.parseToJsonElement("""[{"text":"新页","kind":"caption","x":0.5,"y":0.25}]"""))
+    }
+    val replacement = JsonObject(destination + ("replacement" to whole) + ("mode" to JsonPrimitive("panels")))
+    call(art, JsonObject(replacement + ("ref_id" to JsonPrimitive(ref))), true)
+    val rebuilt = call(art, replacement)
+    check(rebuilt["panels"] == JsonPrimitive(2) && rebuilt["revision"] != destination["revision"])
+    check(target().pages.first().letters.single().text == "新页")
+    undo(rebuilt)
+    val staleSource = read(other, 3)
+    val src = read(other, 3)
+    val copy = JsonObject(read(id, 1) + ("source" to src))
+    call(art, JsonObject(copy + ("source" to staleSource)), true)
+    call(art, JsonObject(copy + ("source" to JsonObject(src + ("book_id" to JsonPrimitive("unshared"))))), true)
+    val copied = call(art, copy)
+    check(target().pages.first().letters.single().text == "出发")
+    check(shelf.books.value!!.single { it.id == other }.pages.size == 7)
+    undo(copied)
+    val remove = read(id, 2)
+    val deleted = call(delete, remove)
+    check(target().pages == original.pages.filterIndexed { i, _ -> i != 1 })
+    call(delete, remove, true)
+    undo(deleted)
+    check(target() == original)
+    call(delete, remove, true)
 }

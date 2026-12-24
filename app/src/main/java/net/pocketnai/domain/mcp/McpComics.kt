@@ -24,6 +24,7 @@ internal data class McpComicPlan(
 }
 
 internal object McpComics {
+    const val DELETE = "delete_comic_page"
     const val CREATE = "create_comic"
     const val APPEND = "append_comic_pages"
 

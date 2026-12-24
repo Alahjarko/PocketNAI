@@ -14,6 +14,7 @@ import net.pocketnai.ui.comic.ComicAgent
 @Serializable
 internal data class McpBookGrant(
     val append: Boolean = false, val lettering: Boolean = false, val arrange: Boolean = false,
+    val pageChanges: Boolean = false,
 )
 
 @Serializable
@@ -65,7 +66,7 @@ internal class McpBooks(private val access: McpAccess, private val agent: () -> 
     }
 
     private fun session(book: ComicBook, grant: McpBookGrant) =
-        McpComicSession(book.id, grant.lettering, agent(), grant.append, book.blankCover(), grant.arrange)
+        McpComicSession(book.id, grant.lettering, agent(), grant.append, book.blankCover(), grant.arrange, grant.pageChanges)
 
     fun configure(book: ComicBook, grant: McpBookGrant) {
         val shared = session(book, grant)
@@ -91,7 +92,6 @@ internal class McpBooks(private val access: McpAccess, private val agent: () -> 
     suspend fun edit(args: JsonObject, busy: () -> Set<String>): JsonObject {
         val shelf = value
         val target = shelf.resolve(args) ?: throw McpToolFailure("请先共享目标漫画")
-        if (!target.arrange) throw McpToolFailure("请先允许目标漫画整理页面")
         val agent = target.agent
         val paused = agent.otherPlans("mcp")
         return withContext(Dispatchers.Main.immediate) {
@@ -103,13 +103,17 @@ internal class McpBooks(private val access: McpAccess, private val agent: () -> 
                 if (args.string(key) != book.orderRevision())
                     throw McpToolFailure("页序已变化，请用 list_comics 获取最新的 $key")
             }
+            val book = shared.singleOrNull { it.id == target.bookId } ?: throw McpToolFailure("目标漫画已删除")
+            if (args.string("action") == "undo" && book.arrangement?.displaced != null) {
+                target.requirePageChanges()
+            } else if (!target.arrange) throw McpToolFailure("请先允许目标漫画整理页面")
             verify(target.bookId, "order_revision")
             if (args.string("action") in setOf("merge", "insert")) {
                 verify(args.string("source_book_id") ?: throw McpToolFailure("请指定来源漫画"), "source_revision")
             }
             val change = ComicTools.parse {
                 ComicProjectTools.plan(JsonObject(args - "order_revision" - "source_revision"), shared,
-                    shared.single { it.id == target.bookId }, paused + busy())
+                    book, paused + busy())
             }
             agent.arrangeShared(snapshot, change)
             buildJsonObject {
@@ -121,4 +125,6 @@ internal class McpBooks(private val access: McpAccess, private val agent: () -> 
     }
 }
 
-internal fun ComicBook.orderRevision() = McpJobStore.digest(id + ":" + pages.joinToString(",") { it.id })
+internal fun ComicBook.orderRevision() = McpJobStore.digest(
+    id + ":" + pages.joinToString(",") { it.id } + arrangement?.changeId?.let { ":$it" }.orEmpty()
+)

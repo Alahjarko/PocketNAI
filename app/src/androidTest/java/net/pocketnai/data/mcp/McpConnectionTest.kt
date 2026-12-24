@@ -2,7 +2,13 @@ package net.pocketnai.data.mcp
 
 import net.pocketnai.domain.chat.ChatToolPermission
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import net.pocketnai.ui.settings.ComicPermissions
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -15,6 +21,22 @@ import org.junit.Test
 
 class McpConnectionTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun pageChangesAreSeparateFromReorderingOnNarrowScreens() {
+        val previous = kotlinx.serialization.json.Json.decodeFromString<McpBookGrant>("""{"arrange":true}""")
+        val grant = mutableStateOf(previous)
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.width(212.dp)) { ComicPermissions(grant.value) { grant.value = it } }
+            }
+        }
+        compose.onNodeWithText("整理").assertIsSelected()
+        val changes = compose.onNodeWithText("换页与删除")
+        changes.assertIsDisplayed().assertIsNotSelected().performClick().assertIsSelected()
+        check(grant.value == McpBookGrant(arrange = true, pageChanges = true))
+        changes.performClick().assertIsNotSelected()
+        check(grant.value == previous)
+    }
 
     @Test fun openingIsExplicitAndForegroundServiceRepairsLostListener() {
         val app = compose.activity.application as PocketNaiApplication
