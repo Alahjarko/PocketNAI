@@ -55,7 +55,7 @@ class LocalMcpManager(
     data class State(
         val running: Boolean = false, val starting: Boolean = false, val stopping: Boolean = false,
         val recovering: Boolean = false, val receivedRequest: Boolean = false,
-        val listedTools: Int = 0,
+        val listedTools: Int = 0, val lastSwap: String? = null,
         val references: Map<String, net.pocketnai.domain.model.GalleryItem> = emptyMap(),
         val viewable: Set<String> = emptySet(),
         val permission: ChatToolPermission = ChatToolPermission.ASK, val jobs: List<McpImageJob> = emptyList(),
@@ -214,7 +214,7 @@ class LocalMcpManager(
     private suspend fun stopLocked(reason: String?) {
         serial++
         _state.update { it.copy(running = false, starting = false, stopping = attached,
-            recovering = false, receivedRequest = false, listedTools = 0, message = reason ?: it.message,
+            recovering = false, receivedRequest = false, listedTools = 0, lastSwap = null, message = reason ?: it.message,
             permission = ChatToolPermission.ASK, references = emptyMap(),
             viewable = emptySet()) }
         comics.disconnect()
@@ -250,17 +250,36 @@ class LocalMcpManager(
     override suspend fun call(name: String, arguments: JsonObject): JsonObject {
         ready.await()
         if (!_state.value.running) return McpProtocol.failure("本机服务已关闭，请先在 PocketNAI 开启")
-        return try {
+        val connection = serial
+        val comicWrite = name == ComicProjectTools.EDIT || name == ComicTools.GENERATE
+        val swapping = name == ComicTools.REPLACE || comicWrite &&
+            (arguments["action"] == JsonPrimitive("replace") || "replacements" in arguments)
+        val result = try {
             val schema = McpProtocol.schema.firstOrNull { it.jsonObject.string("name") == name }
                 ?.jsonObject?.get("inputSchema")?.jsonObject ?: throw McpToolFailure("未知工具")
             val allowed = schema.getValue("properties").jsonObject.keys
             if (arguments.keys.any { it !in allowed }) throw McpToolFailure("工具参数包含不支持的字段")
             if (schema.getValue("required").jsonArray.any { it.jsonPrimitive.content !in arguments })
                 throw McpToolFailure("请补齐工具所需参数")
-            when (name) {
+            // Compatibility for clients which expose generate_comic but omit newer write tools.
+            // Never send malformed edits down the paid generation path.
+            val route = if (name == ComicTools.GENERATE) {
+                when (arguments["action"]) {
+                    JsonPrimitive("replace"), JsonPrimitive("undo") -> ComicProjectTools.EDIT
+                    null, JsonPrimitive("generate") -> {
+                        if ("replacements" in arguments || "order_revision" in arguments)
+                            throw McpToolFailure("换图请指定 action=replace，不要提供 pages")
+                        if ("request_id" !in arguments || "pages" !in arguments)
+                            throw McpToolFailure("生成需要 request_id 和 pages")
+                        name
+                    }
+                    else -> throw McpToolFailure("不支持的漫画操作")
+                }
+            } else name
+            when (route) {
                 McpComics.CREATE, McpComics.APPEND, ComicTools.GENERATE -> {
-                    val session = serial
-                    McpProtocol.text(preparing.withLock { submit(arguments, session, name) }.publicInfo())
+                    val input = if (route == ComicTools.GENERATE) JsonObject(arguments - "action") else arguments
+                    McpProtocol.text(preparing.withLock { submit(input, connection, name) }.publicInfo())
                 }
                 ComicTools.REPLACE, McpComics.DELETE -> {
                     val shared = comics.value
@@ -280,7 +299,11 @@ class LocalMcpManager(
                                 state.value.running && comics.value === shared &&
                                     state.value.jobs.none { it.live && it.bookId == book }
                             }
-                        } else comics.edit(arguments) { state.value.jobs.filter { it.live }.mapNotNull { it.bookId }.toSet() }
+                        } else {
+                            if (name == ComicTools.GENERATE && arguments.keys != setOf("action", "book_id", "order_revision"))
+                                throw McpToolFailure("撤销只需 action、book_id、order_revision")
+                            comics.edit(arguments) { state.value.jobs.filter { it.live }.mapNotNull { it.bookId }.toSet() }
+                        }
                     })
                 }
                 ComicTools.READ, ComicTools.LETTER, ReviewTools.REGION, ComicProjectTools.OUTLINE -> {
@@ -312,7 +335,7 @@ class LocalMcpManager(
                         if (policy.automatic(2, false)) add("submit_image_batch")
                         if (policy.automatic(1, true)) add(ComicTools.GENERATE)
                     })
-                    put("comics", "automatic_tools covers generation only. For requested art swaps with can_change_pages use list_comics then edit_comic with action=replace, book_id, order_revision and replacements [{page,ref_id,panel?}]. Keeps lettering. If server_tools includes a missing client function, reconnect. Never regenerate or create a duplicate. Poll jobs until done or awaiting_confirmation.")
+                    put("comics", "automatic_tools is generation only. For existing art use list_comics then edit_comic or generate_comic with action=replace. No generation or page reads.")
                     put("review", "Use shared_comics permissions. can_view for gallery inspection, can_letter for lettering, can_arrange for arrangement. Read before replace_comic_page or delete_comic_page, both need can_change_pages. Inpainting requires confirmation.")
                     put("available_images", buildJsonArray {
                         _state.value.references.entries.forEachIndexed { index, (ref, item) ->
@@ -381,6 +404,12 @@ class LocalMcpManager(
         } catch (e: McpToolFailure) { McpProtocol.failure(e.message ?: "任务未完成") }
         catch (failure: net.pocketnai.domain.chat.ChatFailure) { McpProtocol.failure(failure.userMessage) }
         catch (_: Exception) { McpProtocol.failure("操作未完成，请核对任务状态；没有自动重试") }
+        if (swapping) {
+            val status = if (result["isError"] == JsonPrimitive(true)) "换页请求未通过"
+                else "已完成换页"
+            _state.update { if (it.running && serial == connection) it.copy(lastSwap = "$status · $name") else it }
+        }
+        return result
     }
     private suspend fun inspect(args: JsonObject): JsonObject {
         val session = serial

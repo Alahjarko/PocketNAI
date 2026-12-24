@@ -19,7 +19,11 @@ class McpComicsTest {
             assertThat(spec.getValue("annotations").jsonObject.getValue("readOnlyHint").jsonPrimitive.boolean).isEqualTo(!write)
             if (write && name != ComicTools.LETTER) {
                 val input = spec.getValue("inputSchema").jsonObject
-                assertThat(input.getValue("required").jsonArray).contains(JsonPrimitive("request_id"))
+                if (name == ComicTools.GENERATE) {
+                    val fields = input.getValue("properties").jsonObject
+                    assertThat(fields.keys).containsAtLeast("request_id", "action", "replacements", "order_revision")
+                    assertThat(input.getValue("required").jsonArray).isEmpty()
+                } else assertThat(input.getValue("required").jsonArray).contains(JsonPrimitive("request_id"))
                 val row = input.getValue("properties").jsonObject.getValue("pages").jsonObject.getValue("items")
                 assertThat(row.jsonObject.getValue("properties").jsonObject.keys).containsAtLeast("letters", "avoid", "layout")
             }

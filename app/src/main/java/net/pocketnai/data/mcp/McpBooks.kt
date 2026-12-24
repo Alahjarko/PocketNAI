@@ -35,6 +35,9 @@ internal data class McpShelf(
     fun list() = buildJsonObject {
         val visible = books.values.mapNotNull { it.info() }
         put("books", JsonArray(visible))
+        if (visible.any { it["can_change_pages"] == JsonPrimitive(true) }) {
+            put("swap_art", "Use edit_comic or generate_comic with action=replace, book_id, order_revision, replacements:[{page,ref_id,panel?}]. No pages/request_id. Keeps letters. No generation.")
+        }
         if (visible.any { it.string("book_id") == current }) put("current_book_id", current)
     }
 }
@@ -125,10 +128,3 @@ internal class McpBooks(private val access: McpAccess, private val agent: () -> 
         }
     }
 }
-
-// A bulk artwork edit consumes the list_comics revision without individual page reads.
-// IDs alone would miss local changes to art or lettering between listing and committing.
-private val revisionJson = Json { encodeDefaults = true }
-internal fun ComicBook.orderRevision() = McpJobStore.digest(
-    id + ":" + revisionJson.encodeToString(pages) + ":" + arrangement?.changeId.orEmpty()
-)

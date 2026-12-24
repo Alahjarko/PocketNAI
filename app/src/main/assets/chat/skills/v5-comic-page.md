@@ -15,7 +15,7 @@
 - 有对白时用返回的 book_id 调 read_comic_page，按实际画面分格，整页原生分界可能偏离模板。收到校样后找出人物脸部、动作和格线，按整页左上 0,0 到右下 1,1 的坐标列入 avoid。仅排字时按脚本留白估排，明确未看图。取消后停止。
 - 每页用最新 revision 一次调用 letter_comic_page。letters 逐条填原文、kind（speech 对白、thought 心声、caption 旁白、sound 拟声）、气泡中心 x/y、size（常用 0.035–0.045）。对白和心声填 speaker、tail（up_left、up_right、down_left、down_right）指向说话人。按阅读顺序排，必要时手动换行。用户原文不要改写。
 - 返回的 bounds 是实际排版范围。收到合成校样后复核遮脸、串格、尾尖和顺序。用返回的 id 和新 revision 只修改有问题的层，重新提供 avoid，不重画底图。每轮最多看四页。没有校样不能声称已审图。
-- 用户要求换图时先读目标页，用最新 revision 和本对话已生成的 ref_id 调 replace_comic_page。整页不传 panel，拼页按画面从上到下、同行从左到右指定格号。保留文字，按新校样修正位置。已有替换图不要重画。按每批最多四页读、排、复核后再处理下一批。
+- 已有图换底图时，用 list_comics 取 book_id、order_revision 和 generated_refs，调用 edit_comic，action=replace，replacements 按目标列出 {"page":30,"ref_id":"ref_1"}，拼页加 panel（从 1 开始）。最多 64 处一次确认，保留台词。无需逐页读图或重画。需要校对时只读指定页，单页换图并返回校样可先读页再用 replace_comic_page。删除指定页用 delete_comic_page 和 list_comics 返回的版本。
 
 ## 直接由 V5 出字
 用户明确要原图自带字、只要提示词或无漫画工具时遵循下文。一页多格只调用一次 generate_image。多页用 generate_images，每项写全当页 prompt、negative_prompt、角色和场景。

@@ -14,19 +14,39 @@ internal object ComicProjectTools {
 
     const val LIST = "list_comics"
     const val EDIT = "edit_comic"
+    const val DELETE = "delete_comic_page"
 
-    val list = ImageChatTools.function(LIST, "按首次出现顺序查看本对话关联的漫画、页数、当前作品、暂停和可撤销状态。同名作品用 book_id 区分。",
+    val delete = ImageChatTools.function(DELETE, "仅用户明确要求时删除一页，先用 list_comics 取版本。保留原图，可撤销。",
+        buildJsonObject {
+            for (key in listOf("book_id", "order_revision")) put(key, buildJsonObject { put("type", "string") })
+            put("page", buildJsonObject { put("type", "integer"); put("minimum", 1) })
+        }, listOf("book_id", "page", "order_revision"))
+
+    val list = ImageChatTools.function(LIST, "本对话漫画、页数、order_revision 和最近生成的图片编号 generated_refs，按出现顺序。",
         buildJsonObject {}, emptyList())
 
     val edit = ImageChatTools.function(EDIT,
-        "只按用户明确要求整理已有漫画，不生图。merge 合并，省略两个 ID 时按本轮选中顺序合并，未选则按首次关联顺序合并最近两本。insert 从另一本复制指定页，保留来源。move 在本书移动。undo 撤销最后一次整理。每次只执行一个操作，不确定对象先询问。",
+        "只按用户明确要求整理已有漫画，不生图。merge 合并，省略两个 ID 时按本轮选中顺序合并，未选则按首次关联顺序合并最近两本。insert 从另一本复制指定页，保留来源。move 在本书移动。undo 撤销上次操作。replace 用 list_comics 的 book_id、order_revision 和 replacements 一次替换已有底图，保留台词，不回传校样。页码从 1 开始，拼页必传 panel。",
         buildJsonObject {
             fun field(type: String, note: String) = buildJsonObject { put("type", type); put("description", note) }
             put("action", buildJsonObject {
                 put("type", "string")
-                put("enum", JsonArray(listOf("merge", "insert", "move", "undo").map(::JsonPrimitive)))
+                put("enum", JsonArray(listOf("merge", "insert", "move", "undo", "replace").map(::JsonPrimitive)))
             })
             put("book_id", field("string", "目标作品。move、undo 省略时为当前作品"))
+            put("order_revision", field("string", "仅 replace 必填"))
+            put("replacements", buildJsonObject {
+                put("type", "array"); put("minItems", 1); put("maxItems", ArtworkRequest.MAX)
+                put("items", buildJsonObject {
+                    put("type", "object"); put("additionalProperties", false)
+                    put("properties", buildJsonObject {
+                        put("page", field("integer", "目标页"))
+                        put("panel", field("integer", "拼页格号，从 1 开始"))
+                        put("ref_id", field("string", "本对话已生成的图片编号"))
+                    })
+                    put("required", buildJsonArray { add("page"); add("ref_id") })
+                })
+            })
             put("source_book_id", field("string", "来源作品。指定合并顺序或插页时与 book_id 一起传"))
             put("first_page", field("integer", "insert、move 的起始页，从 1 开始"))
             put("last_page", field("integer", "末页，含此页。省略表示单页"))
@@ -46,6 +66,7 @@ internal object ComicProjectTools {
             books.forEachIndexed { i, book ->
                 add(buildJsonObject {
                     put("book_id", book.id); put("title", book.title.take(100))
+                    put("order_revision", book.orderRevision())
                     put("order", i + 1); put("pages", book.pages.size); put("paused", book.id in paused)
                     if (book.id !in paused && book.arrangement?.restore(book, books) != null)
                         put("can_undo", book.arrangement.action)

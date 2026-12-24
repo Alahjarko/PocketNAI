@@ -41,7 +41,14 @@ internal object McpComics {
             put("title", generation.getValue("title"))
             put("style", generation.getValue("style"))
         }
-        if (name == ComicTools.GENERATE) put("new_book", generation.getValue("new_book"))
+        if (name == ComicTools.GENERATE) {
+            put("new_book", generation.getValue("new_book"))
+            put("action", buildJsonObject {
+                put("type", "string"); put("enum", buildJsonArray { add("generate"); add("replace"); add("undo") })
+            })
+            put("order_revision", buildJsonObject { put("type", "string") })
+            put("replacements", properties(ComicProjectTools.edit).getValue("replacements"))
+        }
         put("mode", buildJsonObject {
             put("type", "string"); put("enum", buildJsonArray { add("page"); add("panels") })
             put("description", "page (default): one image per page. panels: one per panel, fixed layout required.")

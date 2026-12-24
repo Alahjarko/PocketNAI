@@ -147,9 +147,13 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                             MotionOutlinedButton(onClick = { copy("服务地址", LocalMcpManager.URL) }, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(8.dp)); Text(if (copied == "服务地址") "已复制地址" else "复制地址")
                             }
-                            if (state.running) {
+                            if (state.running && state.listedTools > 0) {
+                                Text("RikkaHub → MCP → 当前服务 → 工具", style = MaterialTheme.typography.bodyMedium)
+                                Text("批量换图 edit_comic · 单页替换 replace_comic_page · 删页 delete_comic_page",
+                                    style = MaterialTheme.typography.bodySmall)
+                            } else if (state.running) {
                                 TextButton(onClick = { copy("重连地址", LocalMcpManager.reconnectUrl) }) {
-                                    Text(if (copied == "重连地址") "已复制，请替换原服务地址并保存" else "工具缺失？复制重连地址")
+                                    Text(if (copied == "重连地址") "已复制，请替换原服务地址并保存" else "复制版本专用地址")
                                 }
                             }
                             Text("请求头：Authorization（认证值已包含 Bearer）", style = MaterialTheme.typography.bodyMedium)
@@ -165,7 +169,7 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                     }
                 }
             }
-            if (state.running) item(key = "shared-comic") { SharedComicCard(manager, shelf) }
+            if (state.running) item(key = "shared-comic") { SharedComicCard(manager, shelf, state.lastSwap) }
             if (currentJobs.isNotEmpty()) item(key = "current-jobs-header") { SettingsSection("当前任务") }
             items(currentJobs, key = { it.id }) { job ->
                 SettingsCard {
@@ -252,7 +256,7 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SharedComicCard(manager: LocalMcpManager, shelf: McpShelf) {
+private fun SharedComicCard(manager: LocalMcpManager, shelf: McpShelf, lastSwap: String?) {
     val container = net.pocketnai.ui.LocalAppContainer.current
     val books by container.comicStore.books.collectAsStateWithLifecycle()
     val library = books ?: return
@@ -263,7 +267,13 @@ private fun SharedComicCard(manager: LocalMcpManager, shelf: McpShelf) {
     SettingsCard {
         ListItem(
             headlineContent = { Text("漫画创作 · 已共享 ${shelf.books.size} 本") },
-            supportingContent = { current?.let { Text("默认 · ${it.title}", maxLines = 1) } },
+            supportingContent = {
+                Column {
+                    current?.let { Text("默认 · ${it.title}", maxLines = 1) }
+                    if (shelf.books.values.any { it.grant.pageChanges })
+                        Text(lastSwap ?: "本次连接尚未收到换页请求")
+                }
+            },
             trailingContent = { TextButton({ selecting = true }) { Text("管理共享") } },
             modifier = Modifier.clickable { selecting = true },
             colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),

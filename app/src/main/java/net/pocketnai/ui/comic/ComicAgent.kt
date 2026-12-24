@@ -14,7 +14,7 @@ import net.pocketnai.domain.comic.*
 enum class ComicReview { Cancel, Text, Vision }
 
 data class ArtChange(
-    val title: String, val page: Int, val panel: Int?, val refId: String, val before: String, val after: String,
+    val title: String, val page: Int, val panel: Int?, val refId: String?, val before: String, val after: String?,
 )
 
 /** One turn. Approvals, revisions and image bytes never carry over to another turn. */
@@ -150,7 +150,10 @@ class ComicAgent internal constructor(
 
     internal data class ProjectResult(val data: String, val notice: String, val bookId: String? = null)
 
-    internal suspend fun project(call: ToolCall, chat: ChatConversation): ProjectResult {
+    internal suspend fun project(
+        call: ToolCall, chat: ChatConversation,
+        confirm: suspend (List<ArtChange>) -> Boolean = { false },
+    ): ProjectResult {
         ready()
         val snapshot = checkNotNull(store.books.value)
         val linked = ComicProjectTools.linked(chat, snapshot)
@@ -159,8 +162,60 @@ class ComicAgent internal constructor(
         val args = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
         if (call.name == ComicProjectTools.LIST) {
             if (args.isNotEmpty()) throw ChatFailure("查看作品无需参数")
-            val data = ComicProjectTools.describe(linked, current, paused)
+            val data = withContext(Dispatchers.Default) {
+                val books = ComicProjectTools.describe(linked, current, paused)
+                val refs = chat.availableReferenceImages().filter { it.source == "generated" }.takeLast(ArtworkRequest.MAX)
+                JsonObject(books + ("generated_refs" to JsonArray(refs.map { JsonPrimitive(it.refId) })))
+            }
             return ProjectResult(data.toString(), "本对话共 ${linked.size} 本漫画")
+        }
+        val delete = call.name == ComicProjectTools.DELETE
+        if (delete || (call.name == ComicProjectTools.EDIT && args.string("action") == "replace")) {
+            val target = linked.singleOrNull { it.id == args.string("book_id") }
+                ?: throw ChatFailure("请使用本对话中有效的漫画编号")
+            if (target.id in paused) throw ChatFailure("请先完成待续画的漫画计划")
+            if (withContext(Dispatchers.Default) { target.orderRevision() } != args.string("order_revision"))
+                throw ChatFailure("漫画已变化，请用 list_comics 获取最新版本")
+            val changes: List<ArtChange>
+            val updated: ComicBook
+            if (delete) {
+                if (args.keys != setOf("book_id", "order_revision", "page")) throw ChatFailure("删页参数有误")
+                val number = (args["page"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                    ?.takeIf { it in 1..target.pages.size } ?: throw ChatFailure("漫画页码无效")
+                if (target.pages.size == 1) throw ChatFailure("至少保留一页")
+                changes = listOf(ArtChange(target.title, number, null, null, target.pages[number - 1].paths.first(), null))
+                updated = target.changePage(number, null)
+            } else {
+                val swaps = ArtworkRequest.parse(args)
+                val refs = chat.availableReferenceImages().filter { it.source == "generated" }.associate { it.refId to it.relativePath }
+                updated = target.swapArtwork(swaps, refs)
+                changes = swaps.map {
+                    val before = target.pages[it.page - 1].paths[(it.panel ?: 1) - 1]
+                    ArtChange(target.title, it.page, it.panel, it.ref, before, refs.getValue(it.ref))
+                }
+            }
+            val numbers = changes.map { it.page }.distinct()
+            val originals = numbers.flatMap { target.pages[it - 1].paths }
+            suspend fun checkAccess() {
+                if (!allowed(originals)) throw ChatFailure("当前页面受 SFW 模式保护")
+                if (!delete) checkArtwork(numbers.map { updated.pages[it - 1] })
+            }
+            checkAccess()
+            if (!edits.add(args)) throw ChatFailure("本轮已处理相同请求，请勿重复执行")
+            if (!confirm(changes)) throw ChatFailure("已取消本次修改，请勿重试")
+            if (target.id in pendingBooks(chat)) throw ChatFailure("漫画正在续画，未修改页面")
+            checkAccess()
+            currentCoroutineContext().ensureActive()
+            store.arrange(snapshot, target, updated, null)
+            versions.clear()
+            previews.clear()
+            val data = buildJsonObject {
+                put("status", "succeeded"); put("book_id", target.id); put("pages", updated.pages.size)
+                if (delete) put("deleted_page", numbers.single())
+                else put("replaced_pages", JsonArray(numbers.map(::JsonPrimitive)))
+            }
+            val notice = if (delete) "已删除第 ${numbers.single()} 页" else "已替换 ${numbers.size} 页 · ${changes.size} 处底图"
+            return ProjectResult(data.toString(), notice, target.id)
         }
         if (call.name != ComicProjectTools.EDIT) throw ChatFailure("不支持该操作")
         val picked = chat.entries.lastOrNull { it.role == "user" }?.linkedComicIds.orEmpty()
@@ -334,7 +389,10 @@ class ComicAgent internal constructor(
         }
         currentCoroutineContext().ensureActive()
         if (!canCommit()) throw ChatFailure("本次授权已结束")
-        if (edit && !store.replacePage(book.id, req.page - 1, page, updated))
+        if (replacement != null) {
+            val snapshot = store.books.value ?: throw ChatFailure("漫画暂不可用")
+            store.arrange(snapshot, book, book.changePage(req.page, updated), null)
+        } else if (edit && !store.replacePage(book.id, req.page - 1, page, updated))
             throw ChatFailure("漫画已修改，请重新读取")
         if (!edit && store.books.value?.find { it.id == book.id }?.pages?.getOrNull(req.page - 1) != page)
             throw ChatFailure("页面已变化，请重新读取")

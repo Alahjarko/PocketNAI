@@ -54,8 +54,8 @@ internal object ComicTools {
                     if (native) put("composition", field("string", "仅 free 使用，英文描述各镜头空间关系、占比、插格或破框。"))
                     put("scenes", array(field("string"), "按阅读顺序描述英文镜头，为文字留白，禁止写入台词或 Text:。固定版式每格恰好一条。"))
                     put("right_to_left", field("boolean"))
-                    generationFields.forEach { (key, value) -> put(key, value) }
-                }, "按页顺序，每页共用一组生图参数，宽高为单次出图尺寸"))
+                    generationFields.forEach { (key, value) -> put(key, compactSchema(value.jsonObject)) }
+                }, "按页顺序，生图参数同 generate_image，宽高为单次出图尺寸"))
             }, listOf("title", "style", "pages"))
     }
 
@@ -84,7 +84,7 @@ internal object ComicTools {
     val read = ImageChatTools.function(READ, "读取漫画页、图层和版本。用户选择审图后下一轮会收到合成图。一次最多四页。",
         pageArgs, pageArgs.keys.toList())
     val replace = ImageChatTools.function(REPLACE,
-        "仅在用户要求换图时，先读页再用本对话已生成的 ref_id 原位换底图。逐次确认，保留文字，返回新版本。无需重新生图。",
+        "单页换图并校样。先读页，用本对话已生成的 ref_id 换底图，保留文字。批量换图用 edit_comic action=replace。",
         buildJsonObject {
             pageArgs.forEach { (key, value) -> put(key, value) }
             put("revision", field("string"))

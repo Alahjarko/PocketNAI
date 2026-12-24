@@ -4,6 +4,16 @@ import kotlinx.serialization.json.*
 import net.pocketnai.domain.model.*
 import net.pocketnai.domain.openai.OpenAiImageParams
 
+// Repeated fields retain the constraints of generate_image without duplicating its hints.
+internal fun compactSchema(node: JsonObject): JsonObject = buildJsonObject {
+    for ((key, value) in node) when (key) {
+        "description" -> Unit
+        "properties" -> put(key, JsonObject(value.jsonObject.mapValues { compactSchema(it.value.jsonObject) }))
+        "items" -> put(key, compactSchema(value.jsonObject))
+        else -> put(key, value)
+    }
+}
+
 object ImageChatTools {
     const val MAX_IMAGES = 12
     private fun text(description: String) = buildJsonObject { put("type", "string"); put("description", description) }
@@ -101,8 +111,8 @@ object ImageChatTools {
         add(promptEditTool)
         add(function("generate_images", "规划多张独立图片或漫画分镜，应用按用户选择的工具权限串行执行。每条消息最多 12 张，失败不重试。", buildJsonObject {
             put("images", buildJsonObject {
-                put("type", "array"); put("description", "待生成图片列表（1–$MAX_IMAGES 张）")
-                put("items", singleSchema[1].jsonObject["function"]!!.jsonObject["parameters"]!!)
+                put("type", "array"); put("description", "每项同 generate_image（1–$MAX_IMAGES 张）")
+                put("items", compactSchema(singleSchema[1].jsonObject["function"]!!.jsonObject["parameters"]!!.jsonObject))
             })
         }, listOf("images")))
     }
@@ -112,8 +122,8 @@ object ImageChatTools {
         add(promptEditTool)
         add(function("generate_images", "规划多张 OpenAI（GPT Image）独立图片或分镜，应用按用户选择的工具权限串行执行。每条消息最多 12 张，失败不重试。", buildJsonObject {
             put("images", buildJsonObject {
-                put("type", "array"); put("description", "待生成图片列表（1–$MAX_IMAGES 张）")
-                put("items", openAiSingleSchema[1].jsonObject["function"]!!.jsonObject["parameters"]!!)
+                put("type", "array"); put("description", "每项同 generate_image（1–$MAX_IMAGES 张）")
+                put("items", compactSchema(openAiSingleSchema[1].jsonObject["function"]!!.jsonObject["parameters"]!!.jsonObject))
             })
         }, listOf("images")))
     }

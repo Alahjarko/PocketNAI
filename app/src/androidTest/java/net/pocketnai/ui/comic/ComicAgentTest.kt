@@ -578,6 +578,47 @@ class ComicAgentTest {
         } finally { fixture.close() }
     }
 
+    @Test fun swapExistingImagesAcrossGapInOneCardAndUndo() = runBlocking {
+        reviewArt()
+        val agent = agent()
+        agent.ready()
+        val book = ComicBook("夜航", pages = (1..38).map {
+            ComicPage(fullArt = "old-$it", letters = listOf(Letter("原文 $it")))
+        })
+        store.save(book)
+        val chat = ChatConversation("1", updatedAt = 1, entries = listOf(ChatEntry("1", wireMessage("tool", ""),
+            images = (1..6).map { ChatImage("$it", "art-$it", 832, 1216) }, comicBookId = book.id)))
+        val list = agent.project(ToolCall("l", ComicProjectTools.LIST, "{}"), chat)
+        val data = Json.parseToJsonElement(list.data).jsonObject
+        val target = data.getValue("books").jsonArray.single().jsonObject
+        val refs = data.getValue("generated_refs").jsonArray
+        val numbers = listOf(29, 30, 31, 33, 34, 35)
+        val args = buildJsonObject {
+            put("action", "replace"); put("book_id", target.getValue("book_id"))
+            put("order_revision", target.getValue("order_revision"))
+            put("replacements", buildJsonArray {
+                numbers.forEachIndexed { i, n -> add(buildJsonObject {
+                    put("page", n); put("ref_id", refs[i])
+                }) }
+            })
+        }
+        var cards = 0
+        agent.project(ToolCall("r", ComicProjectTools.EDIT, args.toString()), chat) { changes ->
+            cards++
+            check(changes.map { it.page } == numbers)
+            check(store.books.value!!.single() == book)
+            true
+        }
+        check(cards == 1 && agent.takePreviews().isEmpty())
+        val expected = book.pages.mapIndexed { i, page ->
+            val n = numbers.indexOf(i + 1)
+            if (n < 0) page else page.copy(fullArt = "art-${n + 1}")
+        }
+        assertThat(store.books.value!!.single().pages).isEqualTo(expected)
+        agent.project(ToolCall("u", ComicProjectTools.EDIT, """{"book_id":"${book.id}","action":"undo"}"""), chat)
+        assertThat(store.books.value!!.single()).isEqualTo(book)
+    }
+
     @Test fun pageTenOfTwelveRequiresCurrentSafeLocalArtAndExplicitApproval() = runBlocking {
         val bmp = Bitmap.createBitmap(100, 200, Bitmap.Config.ARGB_8888)
         file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -611,12 +652,16 @@ class ComicAgentTest {
         agent.handle(call, chat, { true }) { _, _ -> error("repeated") }
         reject(agent, call)
         val first = book.edit(pages[9].copy(fullArt = "art-69"))
-        assertThat(store.books.value!!.single()).isEqualTo(first)
+        val afterFirst = store.books.value!!.single()
+        assertThat(afterFirst.copy(arrangement = null)).isEqualTo(first)
+        assertThat(afterFirst.arrangement?.restore(afterFirst, emptyList())).isEqualTo(book)
         val pair = read(agent, 11)
         reject(agent, replace(11, pair))
         agent.handle(replace(11, pair, "ref_69", ""","panel":2"""), chat, { true }) { _, _ -> error("repeated") }
         val second = first.edit(pages[10].copy(pictures = listOf("a", "art-68", "", "")))
-        assertThat(store.books.value!!.single()).isEqualTo(second)
+        val afterSecond = store.books.value!!.single()
+        assertThat(afterSecond.copy(arrangement = null)).isEqualTo(second)
+        assertThat(afterSecond.arrangement?.restore(afterSecond, emptyList())).isEqualTo(first)
         assertThat(agent.takePreviews()).isEmpty()
         val manual = second.edit(pages[11].copy(fullArt = "manual"))
         reject(agent, replace(12, read(agent, 12))) { store.save(manual); true }

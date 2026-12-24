@@ -568,21 +568,50 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                                 Modifier.testTag("image-approve")) { Text("本轮允许审图") }
                                         }
                                     } else if (change != null) {
+                                        val batch = pending.changes.size > 1
                                         val slot = change.panel?.let { " · 第${it}格" }.orEmpty()
-                                        Text("${change.title} · 第${change.page}页$slot", style = MaterialTheme.typography.titleMedium)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            for ((label, path) in listOf("原图" to change.before, change.refId to change.after)) {
-                                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    net.pocketnai.ui.safety.SfwAsyncImage(resolveImage(path), label,
-                                                        Modifier.fillMaxWidth().height(148.dp))
-                                                    Text(label, style = MaterialTheme.typography.labelMedium)
+                                        val title = if (batch) "${change.title} · 替换 ${pending.changes.size} 处底图"
+                                            else "${change.title} · 第${change.page}页$slot"
+                                        Text(title, style = MaterialTheme.typography.titleMedium)
+                                        if (batch) {
+                                            Text(pending.changes.map { it.page }.distinct().joinToString("、", "第 ", " 页"),
+                                                style = MaterialTheme.typography.bodySmall)
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                items(pending.changes) { item ->
+                                                    Column(Modifier.width(131.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        Text("第 ${item.page} 页" + (item.panel?.let { " · 第 $it 格" } ?: ""),
+                                                            style = MaterialTheme.typography.labelMedium)
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            for (path in listOf(item.before, checkNotNull(item.after))) {
+                                                                if (path != item.before) Text(" → ")
+                                                                net.pocketnai.ui.safety.SfwAsyncImage(resolveImage(path),
+                                                                    if (path == item.before) "原图" else item.refId,
+                                                                    Modifier.weight(1f).height(88.dp), contentScale = ContentScale.Fit)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if (change.after == null) {
+                                            Text("删除第 ${change.page} 页及文字图层？画廊原图保留。")
+                                        } else {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                for ((label, path) in listOf("原图" to change.before, change.refId.orEmpty() to change.after)) {
+                                                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                        net.pocketnai.ui.safety.SfwAsyncImage(resolveImage(path), label,
+                                                            Modifier.fillMaxWidth().height(148.dp))
+                                                        Text(label, style = MaterialTheme.typography.labelMedium)
+                                                    }
                                                 }
                                             }
                                         }
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             TextButton({ viewModel.confirmReplacement(pending.id, false) }) { Text("取消") }
-                                            Button({ viewModel.confirmReplacement(pending.id, true) },
-                                                Modifier.testTag("comic-replace")) { Text("替换底图") }
+                                            if (change.after == null) {
+                                                Button({ viewModel.confirmReplacement(pending.id, true) },
+                                                    Modifier.testTag("comic-delete")) { Text("删除此页") }
+                                            } else Button({ viewModel.confirmReplacement(pending.id, true) },
+                                                Modifier.testTag("comic-replace")) { Text(if (batch) "全部替换" else "替换底图") }
                                         }
                                     } else if (pending.outline) {
                                         Text("《${pending.title}》 · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)

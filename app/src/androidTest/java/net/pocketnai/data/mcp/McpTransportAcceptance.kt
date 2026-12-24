@@ -55,6 +55,7 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
     val backend = object : McpImageBackend {
         override fun newComicAgent() = net.pocketnai.ui.comic.ComicAgent(shelf, { File(context.filesDir, it) }) { true }
         override suspend fun comicPath(imageId: String): String {
+            if (imageId.startsWith("saved-")) return "$imageId.png"
             check(imageId == "offline-image" || imageId == "private-image-id")
             return if (imageId == "private-image-id") "alternate.png" else "proof.png"
         }
@@ -440,6 +441,10 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         verifyPageChanges(bookId, secondId, sharedRef, reference, shelf, ::tool) { manager.allowView(sharedRef, it) }
         verifyBatchPageChanges(bookId, sharedRef, reference, shelf, manager.comics, ::tool)
         manager.removeReference(sharedRef)
+        val savedImages = (1..6).map { "saved-$it" }
+        savedImages.forEach { File(context.filesDir, "$it.png").writeBytes(imageBytes) }
+        val previousJob = "a".repeat(64)
+        store.write(checkNotNull(store.read(id)).copy(id = previousJob, imageIds = savedImages, imageCount = savedImages.size))
         check(generated.get() == 23)
         manager.stop()
         awaitState { !manager.state.value.running && manager.server == null }
@@ -456,6 +461,51 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         awaitState { manager.comics.value.books.size == 2 }
         check(manager.comics.value.current == secondId)
         check(!failed("read_comic_page", page))
+        // A client restored its books but only forwards the old comic writer and list_comics.
+        check(manager.state.value.lastSwap == null)
+        val original = shelf.books.value!!.single { it.id == bookId }
+        val restored = original.copy(pages = (1..38).map { n ->
+            net.pocketnai.domain.comic.ComicPage(fullArt = "proof.png",
+                letters = listOf(net.pocketnai.domain.comic.Letter("原文 $n")))
+        }, arrangement = null)
+        shelf.save(restored)
+        fun client(name: String, args: JsonObject): JsonObject {
+            check(name in setOf("list_comics", "generate_comic"))
+            val response = tool(name, args)
+            check(response["isError"] == JsonPrimitive(false)) { response.toString().take(300) }
+            check(response.getValue("content").jsonArray.all { it.jsonObject["type"] == JsonPrimitive("text") })
+            return info(response)
+        }
+        val listing = client("list_comics", json("{}"))
+        check("generate_comic" in listing.getValue("swap_art").jsonPrimitive.content)
+        val target = listing.getValue("books").jsonArray.map { it.jsonObject }
+            .single { it["book_id"] == JsonPrimitive(bookId) }
+        val numbers = listOf(29, 30, 31, 33, 34, 35)
+        val swap = buildJsonObject {
+            put("action", "replace"); put("book_id", target.getValue("book_id"))
+            put("order_revision", target.getValue("order_revision"))
+            put("replacements", buildJsonArray {
+                numbers.forEachIndexed { i, n -> add(buildJsonObject {
+                    put("page", n); put("ref_id", "$previousJob:${i + 1}")
+                }) }
+            })
+        }
+        val callsBefore = generated.get()
+        check(failed("generate_comic", JsonObject(swap - "action")))
+        check(failed("generate_comic", JsonObject(generate + swap)))
+        val changed = client("generate_comic", swap)
+        check(manager.state.value.lastSwap == "已完成换页 · generate_comic")
+        check(failed("generate_comic", swap))
+        val actual = shelf.books.value!!.single { it.id == bookId }
+        check(actual.pages == restored.pages.mapIndexed { i, old ->
+            val index = numbers.indexOf(i + 1)
+            if (index < 0) old else old.copy(fullArt = "${savedImages[index]}.png")
+        })
+        client("generate_comic", buildJsonObject {
+            put("action", "undo"); put("book_id", bookId); put("order_revision", changed.getValue("order_revision"))
+        })
+        check(shelf.books.value!!.single { it.id == bookId } == restored && generated.get() == callsBefore)
+        shelf.save(original)
         val more = JsonObject(append + ("request_id" to JsonPrimitive("original-again")))
         check(info(tool("append_comic_pages", more))["first_page"] == JsonPrimitive(4))
         check(shelf.books.value!!.size == 2 && manager.comics.value.current == secondId)

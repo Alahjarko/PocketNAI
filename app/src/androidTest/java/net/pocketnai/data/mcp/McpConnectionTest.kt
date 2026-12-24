@@ -59,7 +59,7 @@ class McpConnectionTest {
             compose.onNodeWithText("已开启 · 等待本机助手连接").assertIsDisplayed()
             check(manager.state.value.permission == ChatToolPermission.ASK)
             compose.onNodeWithText("连接设置").performScrollTo().performClick()
-            compose.onNodeWithText("工具缺失？复制重连地址").performScrollTo().performClick()
+            compose.onNodeWithText("复制版本专用地址").performScrollTo().performClick()
             compose.onNodeWithText("已复制，请替换原服务地址并保存").assertIsDisplayed()
             compose.onNodeWithText("连接设置").performScrollTo().performClick()
             toggle.performScrollTo()
