@@ -176,6 +176,88 @@ class ComicEditorTest {
         }
     }
 
+    @Test fun resizeSpeechAndCaptionAcrossPagesAndExport() {
+        compose.waitUntil(5000) { store.books.value != null }
+        val speech = Letter("你好", x = .35f, y = .25f)
+        val caption = Letter("夜色", LetterKind.Caption, x = .65f, y = .75f)
+        val pages = List(38) { n ->
+            ComicPage(fullArt = "white.png", letters = if (n == 27) listOf(speech, caption) else emptyList())
+        }
+        val book = ComicBook("灯火", pages = pages, lastPage = pages[26].id)
+        val white = File(folder, "white.png")
+        val base = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        base.eraseColor(Color.WHITE)
+        white.outputStream().use { base.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        base.recycle()
+        store.save(book)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides app) {
+                MaterialTheme { ComicScreen(app.generateViewModel, false, store, initialBook = book.id) {} }
+            }
+        }
+        fun page(n: Int) {
+            compose.onNodeWithTag("comic-thumb-${pages[n - 1].id}").performClick()
+            compose.onNodeWithText("第 $n / 38 页").assertIsDisplayed()
+        }
+        fun bubble(letter: Letter) = compose.onNodeWithTag("comic-letter-${letter.id}")
+        fun resize(letter: Letter, larger: Boolean) {
+            bubble(letter).performClick()
+            val slider = compose.onNodeWithTag("comic-font-size")
+            val value = compose.onNodeWithText("字号  ", substring = true)
+            fun label() = value.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+            val before = label()
+            compose.onNodeWithContentDescription(if (larger) "增大字号" else "减小字号").performScrollTo().performClick()
+            assertThat(label()).isNotEqualTo(before)
+            slider.performScrollTo().performTouchInput {
+                swipe(center, Offset(width * (if (larger) .9f else .1f), center.y))
+            }
+            compose.onNodeWithTag("comic-letter-preview").assertIsDisplayed()
+            if (InstrumentationRegistry.getArguments().getString("capture") == "true") {
+                val image = compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+                File(context.getExternalFilesDir(null), "letter-${letter.kind}.png").outputStream().use {
+                    image.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            compose.onNodeWithText("完成").performClick()
+        }
+        fun current() = store.books.value!!.single().pages[27]
+        fun inkHeight(image: Bitmap, letter: Letter): Int {
+            // Count dark glyph rows inside the white fill, excluding the outline and tail.
+            val cx = (image.width * letter.x).toInt()
+            val cy = (image.height * letter.y).toInt()
+            val bound = (image.width * letter.size * .69f).toInt()
+            return (cy - bound..cy + bound).count { y ->
+                (cx - bound..cx + bound).any { x -> Color.red(image.getPixel(x, y)) < 80 }
+            }
+        }
+        page(28)
+        val start = renderPage(current()) { white }
+        val small = bubble(speech).fetchSemanticsNode().boundsInRoot.width
+        val large = bubble(caption).fetchSemanticsNode().boundsInRoot.width
+        resize(speech, true)
+        resize(caption, false)
+        val edited = current()
+        assertThat(edited.letters[0].size).isGreaterThan(speech.size)
+        assertThat(edited.letters[1].size).isLessThan(caption.size)
+        page(27)
+        page(28)
+        assertThat(current()).isEqualTo(edited)
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("灯火").performClick()
+        assertThat(bubble(speech).fetchSemanticsNode().boundsInRoot.width).isGreaterThan(small)
+        assertThat(bubble(caption).fetchSemanticsNode().boundsInRoot.width).isLessThan(large)
+        val bytes = ByteArrayOutputStream()
+        exportComic(listOf(current()), false, { white }, bytes)
+        val png = BitmapFactory.decodeByteArray(bytes.toByteArray(), 0, bytes.size())
+        if (InstrumentationRegistry.getArguments().getString("capture") == "true") {
+            File(context.getExternalFilesDir(null), "font-export.png").writeBytes(bytes.toByteArray())
+        }
+        assertThat(inkHeight(png, edited.letters[0])).isGreaterThan(inkHeight(start, speech))
+        assertThat(inkHeight(png, edited.letters[1])).isLessThan(inkHeight(start, caption))
+        start.recycle()
+        png.recycle()
+    }
+
     @Test fun scriptLettersDragReadAndReopen() {
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides app) {

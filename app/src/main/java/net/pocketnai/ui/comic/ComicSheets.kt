@@ -117,6 +117,26 @@ internal fun LetterDialog(initial: Letter, existing: Boolean, close: () -> Unit,
                 OutlinedTextField(letter.text, { text -> if (text.length <= 120 && text.lines().size <= 6)
                     letter = letter.copy(text = text) }, Modifier.fillMaxWidth().testTag("comic-text"),
                     label = { Text("文字") }, minLines = 2, maxLines = 6)
+                val shape = remember(letter.text, letter.kind, letter.size, letter.tail) {
+                    LetterShape(letter.copy(text = letter.text.ifBlank { letter.kind.title }))
+                }
+                val range = .024f.. .075f
+                fun resize(size: Float) { letter = letter.copy(size = size.coerceIn(range)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("字号  ${shape.fontPixels} px", style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f))
+                    if (existing) IconButton({ save(null) }) { Icon(Icons.Outlined.Delete, "删除文字") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ resize(letter.size - .002f) }, enabled = letter.size > range.start) {
+                        Icon(Icons.Outlined.Remove, "减小字号")
+                    }
+                    Slider(letter.size, { resize(it) }, Modifier.weight(1f).testTag("comic-font-size"), valueRange = range)
+                    IconButton({ resize(letter.size + .002f) }, enabled = letter.size < range.endInclusive) {
+                        Icon(Icons.Outlined.Add, "增大字号")
+                    }
+                }
+                LetterPreview(shape)
                 if (hasSpeaker) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Tail.entries.forEach { direction ->
                         FilterChip(letter.tail == direction, { letter = letter.copy(tail = direction) }, label = { Text(direction.title) })
@@ -124,11 +144,6 @@ internal fun LetterDialog(initial: Letter, existing: Boolean, close: () -> Unit,
                 }
                 if (hasSpeaker) OutlinedTextField(letter.speaker, { letter = letter.copy(speaker = it) },
                     Modifier.fillMaxWidth(), singleLine = true, label = { Text("说话人") })
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("字号", style = MaterialTheme.typography.labelMedium)
-                    Slider(letter.size, { letter = letter.copy(size = it) }, Modifier.weight(1f), valueRange = .024f.. .075f)
-                    if (existing) IconButton({ save(null) }) { Icon(Icons.Outlined.Delete, "删除文字") }
-                }
             }
         },
         confirmButton = { TextButton({ save(letter.copy(text = letter.text.trim())) }, enabled = letter.text.isNotBlank()) { Text("完成") } },

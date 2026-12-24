@@ -15,12 +15,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import net.pocketnai.domain.comic.*
 import net.pocketnai.ui.LocalAppContainer
 import net.pocketnai.ui.safety.SfwAsyncImage
@@ -34,6 +36,7 @@ private const val HEIGHT = 2432
 // The editor, thumbnails, reader, PNG and PDF all use the same page coordinates.
 internal class LetterShape(private val letter: Letter) {
     private val font = WIDTH * letter.size
+    val fontPixels get() = paint.textSize.roundToInt()
     private val pad = font * .44f
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
@@ -108,6 +111,25 @@ internal class LetterShape(private val letter: Letter) {
         }
         layout.draw(canvas)
         canvas.restore()
+    }
+}
+
+@Composable
+internal fun LetterPreview(shape: LetterShape) {
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+        .background(MaterialTheme.colorScheme.surfaceContainerHighest).testTag("comic-letter-preview")) {
+        val scale = constraints.maxWidth.toFloat() / WIDTH
+        val height = with(androidx.compose.ui.platform.LocalDensity.current) {
+            ((shape.height + 2 * shape.fontPixels) * scale).toDp().coerceAtLeast(64.dp)
+        }
+        Box(Modifier.fillMaxWidth().height(height).drawBehind {
+            val canvas = drawContext.canvas.nativeCanvas
+            canvas.save()
+            canvas.translate((size.width - shape.width * scale) / 2, (size.height - shape.height * scale) / 2)
+            canvas.scale(scale, scale)
+            shape.draw(canvas)
+            canvas.restore()
+        })
     }
 }
 
