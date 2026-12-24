@@ -22,11 +22,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import net.pocketnai.data.mcp.*
+import net.pocketnai.domain.chat.ChatToolPermission
 import net.pocketnai.ui.common.MotionButton
 import net.pocketnai.ui.common.MotionOutlinedButton
 
@@ -35,12 +36,12 @@ import net.pocketnai.ui.common.MotionOutlinedButton
 fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
     val state by manager.state.collectAsStateWithLifecycle()
     val currentJobs = remember(state.jobs) {
-        state.jobs.filter { it.state == McpImageJob.PENDING || it.state == McpImageJob.RUNNING }
+        state.jobs.filter { it.live }
     }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var showSetup by rememberSaveable { mutableStateOf(false) }
-    var direct by rememberSaveable { mutableStateOf(false) }
+    var permission by remember { mutableStateOf(ChatToolPermission.ASK) }
     var reset by remember { mutableStateOf(false) }
     var picking by remember(state.running) { mutableStateOf(false) }
     if (picking && state.running) net.pocketnai.ui.generate.HistoryImagePickerDialog(
@@ -48,7 +49,8 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
         onPickItem = { item -> manager.shareReference(item); picking = false },
     )
     var copied by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.running, state.starting) { if (!state.running && !state.starting) direct = false }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { manager.checkListener() }
+    LaunchedEffect(state.running, state.starting) { if (!state.running && !state.starting) permission = ChatToolPermission.ASK }
     LaunchedEffect(copied) { if (copied != null) { kotlinx.coroutines.delay(1600); copied = null } }
     fun copy(label: String, text: String, secret: Boolean = false) {
         val clip = ClipData.newPlainText(label, text)
@@ -68,29 +70,47 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                     ListItem(headlineContent = { Text("本机 MCP", fontWeight = FontWeight.Medium) },
                         supportingContent = { Text(when {
                             state.starting -> "正在开启连接"
-                            state.running -> "已开启 · 仅此手机可连接"
+                            state.recovering -> "正在恢复本机连接"
+                            state.running && state.receivedRequest -> "已开启 · 已收到本机请求"
+                            state.running -> "已开启 · 等待本机助手连接"
                             state.active > 0 -> "连接已关闭 · 已提交的任务继续保存"
                             state.stopping -> "正在结束连接"
-                            else -> "即用即开，用完即关"
+                            else -> "未开启"
                         }) }, leadingContent = { SettingsIcon(Icons.Default.Hub, state.running) },
                         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent))
                     if (!state.running && !state.starting) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("本次连接直接生成", style = MaterialTheme.typography.bodyLarge)
-                                Text("单张直接计费，批量与重绘需确认", style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                            Text("本次生图授权", style = MaterialTheme.typography.labelLarge)
+                            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                                ChatToolPermission.entries.forEachIndexed { index, choice ->
+                                    SegmentedButton(
+                                        selected = permission == choice, onClick = { permission = choice },
+                                        enabled = !state.stopping || state.active > 0,
+                                        shape = SegmentedButtonDefaults.itemShape(index, ChatToolPermission.entries.size),
+                                    ) { Text(when (choice) {
+                                        ChatToolPermission.ASK -> "每次确认"
+                                        ChatToolPermission.SINGLE_IMAGE -> "仅单图"
+                                        ChatToolPermission.FULL -> "完全自动"
+                                    }) }
+                                }
                             }
-                            Switch(direct, { direct = it }, enabled = !state.stopping || state.active > 0,
-                                modifier = Modifier.semantics { contentDescription = "本次连接直接生成" })
                         }
-                    } else if (state.directGeneration) Text("本次连接已允许直接生成", Modifier.padding(horizontal = 16.dp),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    MotionButton(onClick = { if (state.running) manager.stop() else manager.start(direct) },
+                    }
+                    val selected = if (state.running || state.starting) state.permission else permission
+                    if (selected != ChatToolPermission.ASK) Text(
+                        if (selected == ChatToolPermission.FULL) "单图、批量和漫画自动生成并计费，局部重绘需确认"
+                        else "普通单图自动生成并计费",
+                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                    MotionButton(onClick = { if (state.running) manager.stop() else manager.start(permission) },
                         enabled = !state.starting && (!state.stopping || state.active > 0),
                         modifier = Modifier.fillMaxWidth().padding(16.dp).testTag("local-mcp-toggle")) {
                         Icon(if (state.running) Icons.Default.Stop else Icons.Default.PlayArrow, null)
-                        Spacer(Modifier.width(8.dp)); Text(if (state.running) "停止连接" else "开启连接")
+                        Spacer(Modifier.width(8.dp)); Text(when {
+                            state.running -> "停止连接"
+                            state.starting -> "正在开启"
+                            else -> "开启本机 MCP"
+                        })
                     }
                 }
             }
@@ -147,6 +167,9 @@ fun LocalMcpScreen(manager: LocalMcpManager, onBack: () -> Unit) {
                             MotionButton(onClick = { manager.approve(job.id) }, enabled = state.running && state.active == 0,
                                 modifier = Modifier.fillMaxWidth().testTag("mcp-approve-${job.id}")) { Text("确认生成 ${job.imageCount} 张") }
                             TextButton(onClick = { manager.reject(job.id) }, modifier = Modifier.fillMaxWidth()) { Text("取消此任务") }
+                        }
+                        if (job.state == McpImageJob.QUEUED) {
+                            TextButton(onClick = { manager.reject(job.id) }) { Text("取消排队") }
                         }
                         if (job.state == McpImageJob.RUNNING && job.imageCount > 1) {
                             TextButton(onClick = { manager.reject(job.id) }) { Text("停止后续图片") }

@@ -67,6 +67,7 @@ data class ComicCheckpoint(
 
 internal class ComicQueue(
     private val images: ChatImageGenerator,
+    private val permission: ChatToolPermission = ChatToolPermission.ASK,
     private val pause: suspend () -> Unit = { delay(1000) },
 ) {
     suspend fun run(
@@ -102,7 +103,10 @@ internal class ComicQueue(
             }
             ChatPlannedImage(item.params, images.quote(item.params, refs), references = refs)
         }
-        if (pending.isNotEmpty() && !confirm(ChatImagePlan(pending, initial.done)))
+        // An ambiguous previous send can cost twice. Never silently resume that image.
+        val full = permission == ChatToolPermission.FULL && !initial.uncertain
+        val single = permission == ChatToolPermission.SINGLE_IMAGE && initial.total == 1 && !initial.uncertain
+        if (pending.isNotEmpty() && !full && !single && !confirm(ChatImagePlan(pending, initial.done)))
             return result("cancelled", "已取消，未发送图片请求")
         if (!valid()) return result("cancelled", "授权条件改变，已停止生成")
         save(state)
@@ -113,7 +117,7 @@ internal class ComicQueue(
             val start = state.done
             val batch = ChatImageBatch(images, pause)
             val outcome = batch.execute(
-                chunk.map { it.params }, ChatToolPermission.ASK,
+                chunk.map { it.params }, if (full) ChatToolPermission.FULL else ChatToolPermission.ASK,
                 confirm = { part ->
                     val index = start - initial.done + part.completed
                     val quotes = part.items.map { it.quote }

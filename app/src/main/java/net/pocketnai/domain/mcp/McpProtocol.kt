@@ -136,7 +136,7 @@ class McpProtocol(private val tools: McpTools) {
                 put("ref_id", field("string", "Source ref_id"))
                 put("region", ReviewTools.rectangle)
             }, false))
-            add(tool(ComicTools.GENERATE, "Generate editable NovelAI pages. Provide title for a new book. Defaults to continuing the shared book. Use new_book only to start another. Include letters on each page for local typesetting, without dialogue in prompts. Confirmation required even for one image. Poll get_image_task for book_id and pages_added. Never resubmit paid work.",
+            add(tool(ComicTools.GENERATE, "Generate editable NovelAI pages. Provide title for a new book. Defaults to continuing the shared book. Use new_book only to start another. Include letters on each page for local typesetting, without dialogue in prompts. Follow automatic_tools for this connection. Poll get_image_task for book_id and pages_added. Never resubmit paid work.",
                 listOf("request_id", "pages"), McpComics.fields(ComicTools.GENERATE, imageFields.getValue("request_id")), false))
             add(tool(McpComics.CREATE, "Create and share a NEW editable comic by title. Optionally include existing images and text layers as pages. No generation. Use append_comic_pages to continue.",
                 listOf("request_id", "title"), McpComics.fields(McpComics.CREATE, imageFields.getValue("request_id")), false))
@@ -150,7 +150,7 @@ class McpProtocol(private val tools: McpTools) {
 
             add(tool("get_image_capabilities", "Read supported providers, models, references and task workflow. No keys or draft prompts.", emptyList(), buildJsonObject {}))
             add(tool("submit_image_task", "Submit ONE image. May incur fees. Use characters for independent roles. Use ref_id values from get_image_capabilities.available_images or get_image_result, never paths or URLs. NovelAI img2img_ref plus precise_refs or V4.5 vibe_refs; OpenAI reference_refs. Use a unique request_id and reuse it on retries. May require confirmation.", listOf("request_id", "provider", "prompt"), imageFields, false))
-            add(tool("submit_image_batch", "Plan 2–12 independent images for one provider. Always requires a confirmation card. No automatic retries. Poll the single job_id then get_image_result with image_index starting at 1.", listOf("request_id", "provider", "images"), buildJsonObject {
+            add(tool("submit_image_batch", "Plan 2–12 independent images for one provider. Check automatic_tools for this connection. No automatic retries. Poll the single job_id then get_image_result with image_index starting at 1.", listOf("request_id", "provider", "images"), buildJsonObject {
                 put("request_id", imageFields.getValue("request_id"))
                 put("provider", imageFields.getValue("provider"))
                 put("images", buildJsonObject {
@@ -166,7 +166,7 @@ class McpProtocol(private val tools: McpTools) {
                 put("job_id", field("string", "Task ID from submit_image_task.")); put("wait_seconds", field("integer", "Optional 0–20 seconds."))
             }))
             add(tool("get_image_result", "Retrieve an existing task image as ImageContent plus image_url and ready-to-use markdown. IMPORTANT: copy markdown exactly into your final reply, outside code fences, for a large inline picture instead of only a tool thumbnail. URL loads locally while PocketNAI connection is on. Query again after reconnect; never regenerate for a display problem. Original stays in PocketNAI gallery.", listOf("job_id"), buildJsonObject { put("job_id", field("string", "Completed task ID.")); put("image_index", field("integer", "1-based output index. Defaults to 1.")) }))
-            add(tool("cancel_image_task", "Cancel a pending task or stop future batch items. Already sent images cannot be cancelled or retried.", listOf("job_id"), buildJsonObject { put("job_id", field("string", "Task ID.")) }, false))
+            add(tool("cancel_image_task", "Cancel a queued or pending task or stop future batch items. Already sent images cannot be cancelled or retried.", listOf("job_id"), buildJsonObject { put("job_id", field("string", "Task ID.")) }, false))
         }
     }
 }

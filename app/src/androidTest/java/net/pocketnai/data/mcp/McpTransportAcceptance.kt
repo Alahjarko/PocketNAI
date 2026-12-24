@@ -1,5 +1,6 @@
 package net.pocketnai.data.mcp
 
+import net.pocketnai.domain.chat.ChatToolPermission
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
@@ -87,9 +88,17 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
             return McpImageData(imageBytes, "image/png", 16, 24)
         }
     }
-    val manager = LocalMcpManager(context, backend, serviceStart = { launch.launch { it.attach() } })
+    val store = McpJobStore(File(context.filesDir, "mcp-jobs"))
+    val manager = LocalMcpManager(context, backend, store, serviceStart = { launch.launch { it.attach() } })
     var token = ""
-    suspend fun awaitState(predicate: () -> Boolean) { withTimeout(6000) { while (!predicate()) delay(20) } }
+    suspend fun awaitState(timeoutMillis: Long = 6000, predicate: () -> Boolean) {
+        val reached = withTimeoutOrNull(timeoutMillis) { while (!predicate()) delay(20); true }
+        check(reached == true) {
+            val state = manager.state.value
+            "MCP timeout: running=${state.running}, starting=${state.starting}, stopping=${state.stopping}, " +
+                "recovering=${state.recovering}, active=${state.active}, calls=${generated.get()}, message=${state.message}"
+        }
+    }
     fun rpc(method: String, params: JsonObject = buildJsonObject {}) = buildJsonObject {
         put("jsonrpc", "2.0"); put("id", UUID.randomUUID().toString()); put("method", method); put("params", params)
     }.toString()
@@ -146,14 +155,19 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         put("request_id", key); put("provider", "novelai"); put("prompt", prompt)
     }
     try {
-        withContext(Dispatchers.Main) { manager.start(false) }
+        withContext(Dispatchers.Main) { manager.start(ChatToolPermission.ASK) }
         awaitState { manager.state.value.running }
         token = manager.connectionToken()
+        val initialListener = checkNotNull(manager.server)
+        check(initialListener.reachable())
+        manager.checkListener().join()
+        check(initialListener === manager.server && !manager.state.value.receivedRequest)
         assertThat(http(rpc("ping"), authorized = false).first).isEqualTo(401)
         assertThat(http(rpc("ping"), origin = "https://untrusted.invalid").first).isEqualTo(403)
         assertThat(http(rpc("ping"), host = "untrusted.invalid").first).isEqualTo(403)
         assertThat(http("x".repeat(LocalMcpServer.MAX_BODY + 1)).first).isEqualTo(413)
         assertThat(http(rpc("initialize", buildJsonObject { put("protocolVersion", "2025-11-25") })).first).isEqualTo(200)
+        check(manager.state.value.receivedRequest)
         val characterArgs = JsonObject(args("cancel-task-001") + ("characters" to Json.parseToJsonElement(
             """[{"prompt":"blue hair","negative_prompt":"hat","x":0.2,"y":0.3},{"prompt":"red hair","negative_prompt":"glasses","x":0.8,"y":0.7}]""")))
         val cancelled = info(tool("submit_image_task", characterArgs))
@@ -175,13 +189,21 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val id = job["job_id"]!!.jsonPrimitive.content
         withContext(Dispatchers.Main) { manager.approve(id) }
         withTimeout(5000) { entered.await() }
+        initialListener.stop()
+        check(runCatching { http(rpc("ping"), authorized = false) }.isFailure)
+        List(4) { manager.checkListener() }.joinAll()
+        check(manager.server !== initialListener && !manager.state.value.recovering)
+        check(manager.connectionToken() == token && !manager.state.value.receivedRequest)
+        check(http(rpc("ping"), authorized = false).first == 401)
+        check(!manager.state.value.receivedRequest && manager.state.value.active == 1)
+        check(http(rpc("ping")).first == 200 && manager.state.value.receivedRequest)
         assertThat(generated.get()).isEqualTo(1)
         info(tool("submit_image_task", args("working-task-002")))
         assertThat(generated.get()).isEqualTo(1)
         withContext(Dispatchers.Main) { manager.stop() }
         awaitState { !manager.state.value.running }
         assertThat(manager.state.value.active).isEqualTo(1)
-        withContext(Dispatchers.Main) { manager.start(false) }
+        withContext(Dispatchers.Main) { manager.start(ChatToolPermission.ASK) }
         awaitState { manager.state.value.running }
         assertThat(info(tool("get_image_task", buildJsonObject { put("job_id", id) }))["state"]!!.jsonPrimitive.content).isEqualTo(McpImageJob.RUNNING)
         gate.complete(Unit)
@@ -197,6 +219,8 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val markdown = metadata["markdown"]!!.jsonPrimitive.content
         assertThat(Regex("!\\[[^]]*]\\((http://127\\.0\\.0\\.1:[0-9]+/mcp-image/[0-9a-f]{64})\\)").matchEntire(markdown)!!.groupValues[1]).isEqualTo(url)
         val path = URI(url).rawPath
+        checkNotNull(manager.server).stop()
+        manager.checkListener(probe = false).join()
         val imageReply = request(path = path)
         assertThat(imageReply.status).isEqualTo(200)
         assertThat(imageReply.headers["content-type"]).isEqualTo("image/png")
@@ -220,7 +244,7 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         awaitState { !manager.state.value.running }
         withContext(Dispatchers.Main) { manager.detached() }
         awaitState { !manager.state.value.stopping }
-        withContext(Dispatchers.Main) { manager.start(false) }
+        withContext(Dispatchers.Main) { manager.start(ChatToolPermission.ASK) }
         awaitState { manager.state.value.running }
         assertThat(request(path = path).status).isEqualTo(404)
         val renewed = Json.parseToJsonElement(result()["content"]!!.jsonArray[1].jsonObject["text"]!!.jsonPrimitive.content).jsonObject["image_url"]!!.jsonPrimitive.content
@@ -228,7 +252,6 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         assertThat(request(path = URI(renewed).rawPath).bytes).isEqualTo(imageBytes)
         info(tool("submit_image_task", args("working-task-002")))
         assertThat(generated.get()).isEqualTo(1)
-        val store = McpJobStore(File(context.filesDir, "mcp-jobs"))
         assertThat(store.read(id)!!.imageIds).containsExactly("offline-image")
         val priceJob = info(tool("submit_image_task", args("price-task-004")))["job_id"]!!.jsonPrimitive.content
         changeAtSend = true
@@ -254,14 +277,16 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         awaitState { !manager.state.value.running }
         withContext(Dispatchers.Main) { manager.detached() }
         awaitState { !manager.state.value.stopping }
-        withContext(Dispatchers.Main) { manager.start(true) }
+        withContext(Dispatchers.Main) { manager.start(ChatToolPermission.FULL) }
         awaitState { manager.state.value.running }
         val sample = net.pocketnai.domain.model.GalleryItem(
             "private-image-id", "private-generation", 0, "private/file.png", 320, 448, 4096, null, false, 1,
             net.pocketnai.domain.model.GenerationStatus.SUCCEEDED, net.pocketnai.domain.model.GenerationMode.TXT2IMG,
             "private title", "test", "private prompt", "", 1)
         manager.shareReference(sample)
-        val listed = info(tool("get_image_capabilities", buildJsonObject {}))["available_images"]!!.jsonArray
+        val capabilities = info(tool("get_image_capabilities", buildJsonObject {}))
+        check(JsonPrimitive("generate_comic") in capabilities.getValue("automatic_tools").jsonArray)
+        val listed = capabilities.getValue("available_images").jsonArray
         assertThat(listed.toString()).doesNotContain("private")
         val galleryRef = listed.single().jsonObject.getValue("ref_id")
         val region = Json.parseToJsonElement("""{"left":0.2,"top":0.1,"right":0.6,"bottom":0.4}""")
@@ -284,6 +309,9 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         }
         val maskId = info(tool("inpaint_image", repair)).getValue("job_id").jsonPrimitive.content
         check(info(tool("inpaint_image", repair)).getValue("job_id").jsonPrimitive.content == maskId)
+        checkNotNull(manager.server).stop()
+        manager.checkListener().join()
+        check(galleryRef.jsonPrimitive.content in manager.state.value.viewable)
         delay(150)
         check(store.read(maskId)!!.state == McpImageJob.PENDING && generated.get() == 2)
         tool("cancel_image_task", buildJsonObject { put("job_id", maskId) })
@@ -291,11 +319,15 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         check(tool("inspect_image", inspect).getValue("isError").jsonPrimitive.boolean)
         val withdrawn = JsonObject(args("withdrawn-01") + ("img2img_ref" to galleryRef))
         assertThat(tool("submit_image_task", withdrawn)["isError"]!!.jsonPrimitive.boolean).isTrue()
-        val batchId = info(tool("submit_image_batch", batch))["job_id"]!!.jsonPrimitive.content
-        assertThat(generated.get()).isEqualTo(2)
-        delay(100)
-        assertThat(store.read(batchId)!!.state).isEqualTo(McpImageJob.PENDING)
-        withContext(Dispatchers.Main) { manager.approve(batchId) }
+        val batchPlan = info(tool("submit_image_batch", batch))
+        val batchId = batchPlan.getValue("job_id").jsonPrimitive.content
+        check(batchPlan["state"] == JsonPrimitive(McpImageJob.QUEUED))
+        check(batchPlan["next_action"] == JsonPrimitive("get_image_task"))
+        val waiting = info(tool("submit_image_task", args("cancel-queued")))
+        val waitingId = waiting.getValue("job_id").jsonPrimitive.content
+        check(waiting["state"] == JsonPrimitive(McpImageJob.QUEUED))
+        tool("cancel_image_task", buildJsonObject { put("job_id", waitingId) })
+        check(store.read(waitingId)!!.state == McpImageJob.CANCELLED)
         awaitState { manager.state.value.jobs.any { it.id == batchId && it.state == McpImageJob.SUCCEEDED } }
         assertThat(info(tool("submit_image_batch", batch))["completed"]!!.jsonPrimitive.int).isEqualTo(2)
         val second = tool("get_image_result", buildJsonObject { put("job_id", batchId); put("image_index", 2) })
@@ -332,10 +364,8 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
             "letters":[{"text":"黄昏","kind":"caption","x":0.5,"y":0.2}]}]}""")
         val planned = info(tool("generate_comic", generate))
         val draw = planned.getValue("job_id").jsonPrimitive.content
-        delay(200)
-        check(store.read(draw)!!.state == McpImageJob.PENDING && generated.get() == 4)
+        check(planned["state"] == JsonPrimitive(McpImageJob.QUEUED))
         check("黄昏" !in store.read(draw)!!.prompt)
-        manager.approve(draw)
         awaitState { store.read(draw)?.state == McpImageJob.SUCCEEDED }
         val drawn = info(tool("get_image_task", buildJsonObject { put("job_id", draw) }))
         check(drawn["book_id"] == JsonPrimitive(bookId) && drawn["next_page"] == JsonPrimitive(4))
@@ -344,21 +374,43 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         val fresh = json("""{"request_id":"comic-04","new_book":true,"title":"风",
             "mode":"panels","pages":[{"layout":"pair","scenes":["sky","field"]}]}""")
         val next = info(tool("generate_comic", fresh)).getValue("job_id").jsonPrimitive.content
-        awaitState { !manager.state.value.executing }
-        manager.approve(next)
         awaitState { store.read(next)?.state == McpImageJob.SUCCEEDED }
         check(shelf.books.value!!.size == 2 && shelf.books.value!!.first().pages.single().paths.size == 2)
+        val strips = List(5) { """{"layout":"strip","scenes":["sky","field","river"]}""" }
+        val continuation = json("""{"request_id":"comic-15","mode":"panels","pages":$strips}""")
+        val queued = info(tool("generate_comic", continuation))
+        check(queued["first_page"] == JsonPrimitive(2) && queued["image_count"] == JsonPrimitive(15))
+        val continuationId = queued.getValue("job_id").jsonPrimitive.content
+        check(info(tool("generate_comic", continuation))["job_id"] == queued["job_id"])
+        val afterComic = info(tool("submit_image_task", args("after-comic")))
+        val afterId = afterComic.getValue("job_id").jsonPrimitive.content
+        check(afterComic["next_action"] == JsonPrimitive("get_image_task"))
+        awaitState(35_000) { store.read(continuationId)?.state == McpImageJob.SUCCEEDED }
+        awaitState { store.read(afterId)?.state == McpImageJob.SUCCEEDED && !manager.state.value.executing }
+        check(generated.get() == 23)
+        val continued = shelf.books.value!!.first().pages
+        check(continued.size == 6 && continued.drop(1).all { it.paths.size == 3 })
         val list = info(tool("list_comics", json("{}")))
         check(list.getValue("books").jsonArray.size == 1 && bookId !in list.toString())
         check(failed("read_comic_page", page))
+        manager.stop()
+        awaitState { !manager.state.value.running && manager.server == null }
+        withContext(Dispatchers.Main) { manager.detached() }
+        awaitState { !manager.state.value.stopping }
+        withContext(Dispatchers.Main) { manager.start(ChatToolPermission.SINGLE_IMAGE) }
+        awaitState { manager.state.value.running }
+        val single = info(tool("submit_image_task", args("only-single"))).getValue("job_id").jsonPrimitive.content
+        awaitState { store.read(single)?.state == McpImageJob.SUCCEEDED && !manager.state.value.executing }
+        manager.shareComic(McpComicSession(shelf.books.value!!.first().id, true, backend.newComicAgent(), append = true))
         val pending = info(tool("generate_comic", JsonObject(generate + ("request_id" to JsonPrimitive("comic-05")))))
+        check(pending["state"] == JsonPrimitive(McpImageJob.PENDING))
         manager.shareComic(McpComicSession(bookId, false, backend.newComicAgent()))
         check(failed("append_comic_pages", JsonObject(append + ("request_id" to JsonPrimitive("comic-06")))))
         val pendingDraw = pending.getValue("job_id").jsonPrimitive.content
         awaitState { !manager.state.value.executing }
         manager.approve(pendingDraw)
         awaitState { store.read(pendingDraw)?.state == McpImageJob.FAILED }
-        check(generated.get() == 7)
+        check(generated.get() == 24)
         val blankArgs = json("""{"request_id":"comic-07","title":"短篇"}""")
         val blank = info(tool("create_comic", blankArgs))
         check(blank["next_page"] == JsonPrimitive(1) && blank["pages_added"] == JsonPrimitive(0))
@@ -367,12 +419,59 @@ internal fun verifyLocalMcpTransport(base: Context) = runBlocking {
         check(info(tool("append_comic_pages", first))["first_page"] == JsonPrimitive(1))
         check(shelf.books.value!!.first().pages.single().paths == listOf("proof.png", "proof.png"))
         check(info(tool("create_comic", blankArgs))["book_id"] == blankId)
-        check(generated.get() == 7 && shelf.books.value!!.size == 3)
+        check(generated.get() == 24 && shelf.books.value!!.size == 3)
         val pendingId = McpJobStore.digest("recovered-task-003")
         store.write(McpImageJob(pendingId, "fixture", 0, "fixture", "test", description = "fixture", quote = "none"))
+        val queuedId = McpJobStore.digest("unconfirmed-after-restart")
+        store.write(store.read(pendingId)!!.copy(id = queuedId, state = McpImageJob.QUEUED))
         store.recover()
+        check(store.read(queuedId)!!.state == McpImageJob.CANCELLED)
         assertThat(store.read(pendingId)!!.state).isEqualTo(McpImageJob.CANCELLED)
         assertThat(store.read(id)!!.state).isEqualTo(McpImageJob.SUCCEEDED)
+        manager.screenOff()
+        awaitState { !manager.state.value.running && manager.server == null }
+        manager.checkListener().join()
+        check(manager.state.value.message.orEmpty().contains("锁屏") && manager.state.value.comicId == null)
+        suspend fun restart() {
+            withContext(Dispatchers.Main) { manager.detached() }
+            awaitState { !manager.state.value.stopping }
+            withContext(Dispatchers.Main) { manager.start(ChatToolPermission.ASK) }
+            awaitState { manager.state.value.running }
+        }
+        restart()
+        manager.checkListener().join()
+        manager.expireIfIdle(android.os.SystemClock.elapsedRealtime() + 21 * 60_000L)
+        awaitState { !manager.state.value.running && manager.server == null }
+        check(manager.state.value.message.orEmpty().contains("20 分钟"))
+        restart()
+        fun occupyPort(): java.net.ServerSocket {
+            checkNotNull(manager.server).stop()
+            return java.net.ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress("127.0.0.1", LocalMcpManager.PORT))
+            }
+        }
+        val retry = occupyPort().use {
+            val repairListener = manager.checkListener()
+            awaitState { manager.state.value.recovering && manager.server == null }
+            repairListener
+        }
+        retry.join()
+        check(manager.state.value.running && !manager.state.value.recovering && http(rpc("ping")).first == 200)
+        occupyPort().use {
+            val repairListener = manager.checkListener()
+            awaitState { manager.state.value.recovering }
+            manager.stop()
+            repairListener.join()
+            check(!manager.state.value.running && manager.server == null)
+        }
+        restart()
+        occupyPort().use {
+            manager.checkListener().join()
+            check(!manager.state.value.running && manager.state.value.message.orEmpty().contains("被占用"))
+        }
+        manager.checkListener().join()
+        check(manager.server == null)
     } finally {
         gate.complete(Unit)
         withContext(Dispatchers.Main) { manager.stop() }

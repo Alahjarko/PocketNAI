@@ -34,6 +34,30 @@ class ComicQueueTest {
         }
     }
 
+    @Test fun fullPermissionCoversEveryChunkButAnUncertainSendNeedsConfirmation() = runBlocking {
+        val fake = Fake()
+        val queue = ComicQueue(fake, ChatToolPermission.FULL) {}
+        val initial = start(plan(List(13) { single }))
+        val uncertain = queue.run(initial.copy(uncertain = true), { false }, { true },
+            { _, _, _ -> }, {}, {}, {})
+        assertThat(uncertain.status).isEqualTo("cancelled")
+        assertThat(fake.sent).isEqualTo(0)
+        val result = queue.run(initial, { error("unexpected confirmation") }, { true },
+            { _, _, _ -> fake.cost++ }, {}, {}, {})
+        assertThat(result.status).isEqualTo("succeeded")
+        assertThat(fake.sent).isEqualTo(13)
+    }
+
+    @Test fun singleImagePermissionUsesActualCountForAppends() = runBlocking {
+        val fake = Fake()
+        val queue = ComicQueue(fake, ChatToolPermission.SINGLE_IMAGE) {}
+        queue.run(start(plan(listOf(single))), { error("unexpected confirmation") }, { true },
+            { _, _, _ -> }, {}, {}, {})
+        queue.run(start(plan(listOf(grid), ComicMode.Panels)), { false }, { true },
+            { _, _, _ -> }, {}, {}, {})
+        assertThat(fake.sent).isEqualTo(1)
+    }
+
     @Test fun hundredPagesOneApprovalAndNoChangeToOrdinaryTools() = runBlocking {
         val p = plan(List(100) { single })
         assertThat(p.queued).isTrue()

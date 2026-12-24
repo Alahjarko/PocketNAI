@@ -2,6 +2,11 @@ package net.pocketnai.data.mcp
 
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
 import net.pocketnai.domain.mcp.McpProtocol
 import java.security.MessageDigest
 import java.io.ByteArrayInputStream
@@ -19,6 +24,16 @@ class LocalMcpServer(
     private val onRequest: () -> Unit,
 ) : NanoHTTPD("127.0.0.1", port) {
     init { setAsyncRunner(BoundedRunner()) }
+    /** TCP only. Never send a credential, run a tool, or refresh the client's idle timer. */
+    internal suspend fun reachable(): Boolean = withContext(Dispatchers.IO) {
+        val port = listeningPort
+        if (!isAlive || port !in 1..65535) return@withContext false
+        try {
+            Socket(Proxy.NO_PROXY).use { it.connect(InetSocketAddress("127.0.0.1", port), 750) }
+            true
+        } catch (_: java.io.IOException) { false }
+    }
+
     override fun serve(session: IHTTPSession): Response {
         fun response(status: Int, body: String? = null): Response {
             val code = Response.Status.lookup(status) ?: Response.Status.INTERNAL_ERROR

@@ -4,6 +4,8 @@ import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.os.*
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -17,8 +19,22 @@ class LocalMcpService : Service() {
     private val manager get() = (application as LocalMcpOwner).localMcpManager
     private var observing: Job? = null
     private var wake: PowerManager.WakeLock? = null
+    private var networkCheck: Job? = null
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = changed()
+        override fun onLost(network: Network) = changed()
+        private fun changed() {
+            scope.launch {
+                networkCheck?.cancel()
+                networkCheck = launch {
+                    delay(750)
+                    manager.checkListener()
+                }
+            }
+        }
+    }
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) { if (intent?.action == Intent.ACTION_SCREEN_OFF) manager.stop() }
+        override fun onReceive(context: Context?, intent: Intent?) { if (intent?.action == Intent.ACTION_SCREEN_OFF) manager.screenOff() }
     }
     override fun onCreate() {
         super.onCreate()
@@ -27,10 +43,22 @@ class LocalMcpService : Service() {
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
             "PocketNAI:LocalMcp").apply { setReferenceCounted(false) }
         ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+        // Localhost remains usable without any default network. The callback is only a hint.
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networks) }
+        scope.launch {
+            while (isActive) {
+                delay(10_000)
+                manager.expireIfIdle()
+                manager.checkListener(probe = false)
+            }
+        }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) { manager.stop(); return START_NOT_STICKY }
-        if (intent == null || !manager.state.value.starting) { stopSelf(); return START_NOT_STICKY }
+        if (!manager.state.value.starting) {
+            if (!manager.state.value.running && manager.state.value.active == 0) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         try {
             ServiceCompat.startForeground(this, ID, notification(manager.state.value),
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
@@ -47,7 +75,6 @@ class LocalMcpService : Service() {
             scope.launch { while (isActive) {
                 delay(3 * 60_000L)
                 if (manager.state.value.active > 0) wake?.acquire(6 * 60_000L)
-                manager.expireIfIdle()
             } }
         } catch (_: RuntimeException) { manager.detached(); stopSelf() }
         return START_NOT_STICKY
@@ -55,6 +82,7 @@ class LocalMcpService : Service() {
     override fun onDestroy() {
         manager.detached()
         runCatching { unregisterReceiver(screenOff) }
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks) }
         if (wake?.isHeld == true) wake?.release()
         scope.cancel()
         super.onDestroy()
@@ -69,6 +97,7 @@ class LocalMcpService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val status = when {
             state.active > 0 && !state.running -> "连接已关闭，正在保存已提交的任务"
+            state.recovering -> "正在恢复本机连接"
             state.active > 0 -> "正在生成图片"
             state.pending > 0 -> "${state.pending} 项任务等待你确认"
             state.starting -> "正在开启本机连接"

@@ -83,7 +83,7 @@ fun ChatPreferencesDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
             }
         }
         SettingsSection("工具权限") {
-            net.pocketnai.ui.common.InfoButton("每次确认：生成前核对计划。单图自动：仅第一张单图自动执行。完全允许：发送消息即授权本条最多12张图片及已开启的搜索，可能产生Anlas和搜索费用，报价变化或未知时也不再询问。可随时停止后续任务；失败不重试，重启不续跑。")
+            net.pocketnai.ui.common.InfoButton("每次确认：生成前核对计划。单图自动：仅第一张单图自动执行。完全允许：发送消息即授权普通生图（最多12张）、整单漫画（最多100页，含逐格出图、追加和续画）及已开启的搜索，可能产生Anlas和搜索费用，报价变化或未知时也不再询问。可随时停止后续任务；失败不重试，重启不续跑。")
         }
         SettingsCard {
             ChatToolPermission.entries.forEachIndexed { index, permission ->

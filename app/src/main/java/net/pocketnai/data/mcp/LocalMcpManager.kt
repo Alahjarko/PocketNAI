@@ -16,6 +16,7 @@ import net.pocketnai.ui.comic.ComicAgent
 import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.task.BackgroundTasks
 import java.io.File
+import java.net.BindException
 
 interface McpImagePlan {
     val provider: String
@@ -52,13 +53,20 @@ class LocalMcpManager(
 ) : McpProtocol.McpTools {
     data class State(
         val running: Boolean = false, val starting: Boolean = false, val stopping: Boolean = false,
+        val recovering: Boolean = false, val receivedRequest: Boolean = false,
         val references: Map<String, net.pocketnai.domain.model.GalleryItem> = emptyMap(),
         val viewable: Set<String> = emptySet(),
         val comicId: String? = null, val lettering: Boolean = false, val appending: Boolean = false,
-        val directGeneration: Boolean = false, val jobs: List<McpImageJob> = emptyList(),
+        val permission: ChatToolPermission = ChatToolPermission.ASK, val jobs: List<McpImageJob> = emptyList(),
         val message: String? = null, val executing: Boolean = false,
     ) { val active get() = if (executing) 1 else 0
-        val pending get() = jobs.count { it.state == McpImageJob.PENDING } }
+        val pending get() = jobs.count { it.state == McpImageJob.PENDING }
+        fun automatic(count: Int, comic: Boolean) = when (permission) {
+            ChatToolPermission.ASK -> false
+            ChatToolPermission.SINGLE_IMAGE -> count == 1 && !comic
+            ChatToolPermission.FULL -> true
+        }
+    }
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ ->
         operationFailed()
@@ -66,7 +74,10 @@ class LocalMcpManager(
     private val mutex = Mutex()
     private val _state = MutableStateFlow(State())
     val state = _state.asStateFlow()
-    private var server: LocalMcpServer? = null
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var server: LocalMcpServer? = null
+        private set
+    private var checking: Job? = null
     private var attached = false
     @Volatile private var serial = 0L
     @Volatile private var lastActivity = SystemClock.elapsedRealtime()
@@ -92,39 +103,92 @@ class LocalMcpManager(
         _state.update { it.copy(jobs = recovered) }
     }
 
-    fun start(directGeneration: Boolean) {
-        if (_state.value.running || _state.value.starting) return
-        if (attached && _state.value.active == 0) return
+    fun start(permission: ChatToolPermission) {
+        val current = state.value
+        if (current.running || current.starting || ((current.stopping || attached) && current.active == 0)) return
         serial++
-        _state.update { it.copy(starting = true, stopping = false, directGeneration = directGeneration, message = null) }
+        _state.update { it.copy(starting = true, stopping = false, permission = permission, message = null) }
         if (attached) { scope.launch { attach() }; return }
         try {
             if (serviceStart != null) serviceStart.invoke(this)
             else ContextCompat.startForegroundService(app, Intent(app, LocalMcpService::class.java))
         }
-        catch (_: RuntimeException) { _state.update { it.copy(starting = false, directGeneration = false, message = "本机服务未能启动，请在应用内重试") } }
+        catch (_: RuntimeException) { _state.update { it.copy(starting = false, permission = ChatToolPermission.ASK, message = "本机服务未能启动，请在应用内重试") } }
     }
-    internal suspend fun attach() = mutex.withLock { attachLocked() }
-    private suspend fun attachLocked() {
+    // Keep listener ownership in the process scope even when a service is destroyed mid-bind.
+    internal suspend fun attach() = mutex.withLock {
         ready.await()
-        if (!_state.value.starting) return
-        val session = serial
+        if (!_state.value.starting) return@withLock
         attached = true
         try {
-            val listener = withContext(Dispatchers.IO) {
-                LocalMcpServer(PORT, access.token(), McpProtocol(this@LocalMcpManager), readImage = ::sharedImage) {
-                    lastActivity = SystemClock.elapsedRealtime()
-                }.also { it.start(5_000, true) }
-            }
-            if (session != serial || !_state.value.starting) { withContext(Dispatchers.IO) { listener.stop() }; return }
-            server = listener
+            bind(serial)
             lastActivity = SystemClock.elapsedRealtime()
             _state.update { it.copy(running = true, starting = false) }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             attached = false
-            _state.update { it.copy(starting = false, directGeneration = false, message = "本机服务启动失败，端口可能已被占用") }
+            _state.update { it.copy(starting = false, permission = ChatToolPermission.ASK, message = bindFailure(e)) }
         }
     }
+
+    private fun bindFailure(e: Exception) = if (e is BindException)
+        "本机端口 $PORT 被占用，请关闭占用端口的服务后重试"
+    else "本机 MCP 未能启动，请重新开启连接"
+
+    private suspend fun bind(session: Long) = withContext(NonCancellable + Dispatchers.IO) {
+        val listener = LocalMcpServer(PORT, access.token(), McpProtocol(this@LocalMcpManager),
+            readImage = ::sharedImage) {
+            if (serial == session) {
+                lastActivity = SystemClock.elapsedRealtime()
+                _state.update { if (it.running && !it.receivedRequest && serial == session)
+                    it.copy(receivedRequest = true) else it }
+            }
+        }
+        try {
+            listener.start(5_000, true)
+            check(listener.isAlive)
+            server = listener
+        } catch (e: Exception) {
+            listener.stop()
+            throw e
+        }
+    }
+
+    // A transport repair never starts a user session or replays a tool / provider request.
+    internal fun checkListener(probe: Boolean = true): Job = scope.launch {
+        if (!_state.value.running || !attached) return@launch
+        checking?.takeIf { it.isActive }?.let { it.join(); return@launch }
+        checking = coroutineContext.job
+        val session = serial
+        fun current() = session == serial && attached && _state.value.running
+        val listener = server
+        if (listener?.isAlive == true && (!probe || listener.reachable())) return@launch
+        if (listener?.isAlive == true) {
+            delay(400)
+            if (!current() || listener.reachable()) return@launch
+        }
+        val retries = longArrayOf(0L, 500L, 1500L)
+        for ((attempt, wait) in retries.withIndex()) {
+            delay(wait)
+            mutex.withLock {
+                if (!current()) return@launch
+                _state.update { it.copy(recovering = true, receivedRequest = false) }
+                withContext(Dispatchers.IO) { server?.stop() }
+                server = null
+                try {
+                    bind(session)
+                    if (probe && server?.reachable() != true) {
+                        if (attempt == retries.lastIndex) stopLocked("本机端口 $PORT 无法连接，请重新开启连接")
+                        return@withLock
+                    }
+                    _state.update { it.copy(recovering = false) }
+                    return@launch
+                } catch (e: Exception) {
+                    if (attempt == retries.lastIndex) stopLocked(bindFailure(e))
+                }
+            }
+        }
+    }
+
     fun shareReference(item: net.pocketnai.domain.model.GalleryItem) {
         val refId = "gallery_" + java.util.UUID.randomUUID()
         _state.update { current ->
@@ -138,24 +202,39 @@ class LocalMcpManager(
     }
 
     fun stop() { scope.launch { stopListening() } }
+    internal fun screenOff() { scope.launch { stopListening("锁屏后已关闭连接") } }
     private fun operationFailed() { _state.update { it.copy(message = "本机操作未完成，请检查存储和任务状态；没有自动重试") } }
-    private suspend fun stopListening() = mutex.withLock {
+    private suspend fun stopListening(reason: String? = null) = mutex.withLock { stopLocked(reason) }
+    private suspend fun stopLocked(reason: String?) {
         serial++
-        _state.update { it.copy(running = false, starting = false, stopping = attached, directGeneration = false, references = emptyMap(),
+        _state.update { it.copy(running = false, starting = false, stopping = attached,
+            recovering = false, receivedRequest = false, message = reason ?: it.message,
+            permission = ChatToolPermission.ASK, references = emptyMap(),
             viewable = emptySet(), comicId = null, lettering = false, appending = false) }
         comic = null
         imageLinks.clear()
         withContext(Dispatchers.IO) { server?.stop() }; server = null
-        _state.value.jobs.filter { it.state == McpImageJob.PENDING }.forEach { job ->
+        _state.value.jobs.filter { it.waiting }.forEach { job ->
             save(job.copy(state = McpImageJob.CANCELLED, message = "连接已结束，未发送")); plans.remove(job.id)
         }
     }
     internal fun detached() {
         attached = false
-        scope.launch { stopListening(); _state.update { it.copy(stopping = false) } }
+        scope.launch {
+            mutex.withLock {
+                val interrupted = state.value.running || state.value.starting
+                stopLocked(if (interrupted) "本机服务已中断，请重新开启连接" else null)
+                _state.update { it.copy(stopping = false) }
+            }
+        }
     }
-    internal fun expireIfIdle() {
-        if (_state.value.active == 0 && SystemClock.elapsedRealtime() - lastActivity > 20 * 60_000L) stop()
+    internal fun expireIfIdle(now: Long = SystemClock.elapsedRealtime()) {
+        scope.launch {
+            mutex.withLock {
+                if (state.value.running && state.value.active == 0 && now - lastActivity > 20 * 60_000L)
+                    stopLocked("超过 20 分钟未收到请求，连接已关闭")
+            }
+        }
     }
     suspend fun connectionToken(): String = withContext(Dispatchers.IO) { access.token() }
     fun resetConnection() { scope.launch { stopListening(); withContext(Dispatchers.IO) { access.reset() }; _state.update { it.copy(message = "连接令牌已重置，请重新配置客户端") } } }
@@ -200,7 +279,13 @@ class LocalMcpManager(
                 "get_image_capabilities" -> McpProtocol.text(buildJsonObject {
                     backend.capabilities().forEach { (key, value) -> put(key, value) }
                     comic?.info()?.let { put("shared_comic", it) }
-                    put("comics", "generate_comic requires confirmation. create_comic and append_comic_pages use existing ref_ids without charges. New books become editable for this connection. Supply letters on each page or read_comic_page then letter_comic_page. Continue shared_comic only with can_append.")
+                    val policy = state.value
+                    put("automatic_tools", buildJsonArray {
+                        if (policy.automatic(1, false)) add("submit_image_task")
+                        if (policy.automatic(2, false)) add("submit_image_batch")
+                        if (policy.automatic(1, true)) add(ComicTools.GENERATE)
+                    })
+                    put("comics", "Check automatic_tools for this session. Poll queued or generating jobs, only awaiting_confirmation needs user action. create_comic and append_comic_pages use existing ref_ids without charges. New books become editable for this connection. Supply letters on each page or read_comic_page then letter_comic_page. Continue shared_comic only with can_append.")
                     put("review", "inspect_image accepts job results and gallery refs with can_view. inpaint_image always requires confirmation. Only shared_comic is accessible, edits require can_letter.")
                     put("available_images", buildJsonArray {
                         _state.value.references.entries.forEachIndexed { index, (ref, item) ->
@@ -221,7 +306,7 @@ class LocalMcpManager(
                     val seconds = arguments["wait_seconds"]?.let { (it as? JsonPrimitive)?.intOrNull?.takeIf { n -> n in 0..20 }
                         ?: throw McpToolFailure("wait_seconds 须为 0–20 的整数") } ?: 0
                     val initial = read(id)
-                    if (seconds > 0 && initial.state in setOf(McpImageJob.PENDING, McpImageJob.RUNNING)) {
+                    if (seconds > 0 && initial.live) {
                         withTimeoutOrNull(seconds * 1000L) { state.first { s ->
                             val current = s.jobs.firstOrNull { it.id == id }
                             current?.state != initial.state || current.imageIds.size != initial.imageIds.size
@@ -383,30 +468,51 @@ class LocalMcpManager(
         val job = mutex.withLock {
             previous()?.let { return it }
             if (!_state.value.running || session != serial) throw McpToolFailure("连接已结束，未发送")
-            if (_state.value.pending + _state.value.active >= 4) throw McpToolFailure("待处理任务较多，请先完成或取消已有任务")
+            if (_state.value.jobs.count { it.live } >= 4) throw McpToolFailure("待处理任务较多，请先完成或取消已有任务")
             val single = items.singleOrNull()
             val details = items.map { item ->
                 listOf(item.description, item.prompt, item.negative.takeIf { it.isNotBlank() }?.let { "排除词：$it" },
                     item.characterDetails).filterNotNull().joinToString("\n")
             }
+            val automatic = mask == null && _state.value.automatic(items.size, write != null)
             McpImageJob(id, fingerprint, System.currentTimeMillis(), items.first().provider,
                 single?.prompt ?: details.numbered(), single?.negative.orEmpty(),
                 write?.description ?: single?.description ?: "批量生成 · ${items.size} 张 · 逐张执行",
                 items.map { it.quote }.numbered(), characterDetails = single?.characterDetails.orEmpty(),
                 imageCount = items.size, region = mask, bookId = write?.target?.bookId,
                 firstPage = write?.firstPage ?: 0, plannedPages = write?.plan?.draft?.pages?.size ?: 0)
+                .let { if (automatic) it.copy(state = McpImageJob.QUEUED, message = "已授权，排队中") else it }
                 .also { save(it); plans[id] = Plan(items, write) }
         }
-        if (write == null && mask == null && items.size == 1 && _state.value.directGeneration) scope.launch { approveNow(id, true) }
+        if (job.state == McpImageJob.QUEUED) drainQueue()
         return job
     }
+    // One worker per manager. A rejected plan must not strand the next authorized job.
+    private var draining = false
+    private fun drainQueue() {
+        scope.launch {
+            if (draining) return@launch
+            draining = true
+            try {
+                while (attached && state.value.running && state.value.active == 0) {
+                    val next = state.value.jobs.lastOrNull { it.state == McpImageJob.QUEUED } ?: break
+                    approveNow(next.id, true)
+                    if (state.value.jobs.any { it.id == next.id && it.state == McpImageJob.QUEUED }) break
+                }
+            } finally { draining = false }
+        }
+    }
+
     private suspend fun approveNow(id: String, automatic: Boolean) {
         ready.await()
         data class Approved(val items: List<McpImagePlan>, val quotes: List<String>, val session: Long, val comic: McpComicWrite?)
         val work = mutex.withLock {
             val job = read(id)
-            if (job.state != McpImageJob.PENDING || !_state.value.running || !attached) return
-            if (automatic && (!_state.value.directGeneration || job.imageCount != 1 || job.region != null || job.bookId != null)) return
+            if (!_state.value.running || !attached) return
+            if (automatic) {
+                if (job.state != McpImageJob.QUEUED || job.region != null ||
+                    !state.value.automatic(job.imageCount, job.bookId != null)) return
+            } else if (job.state != McpImageJob.PENDING) return
             if (_state.value.active > 0) { _state.update { it.copy(message = "请等待正在生成的任务完成") }; return }
             val request = plans[id] ?: return
             val plan = request.items
@@ -479,9 +585,7 @@ class LocalMcpManager(
             stoppingBatch = null
             _state.update { it.copy(executing = false) }
             mutex.withLock { if (read(id).state != McpImageJob.PENDING) plans.remove(id) }
-            if (_state.value.running && _state.value.directGeneration) {
-                _state.value.jobs.lastOrNull { it.state == McpImageJob.PENDING && it.imageCount == 1 && it.region == null && it.bookId == null }?.let { scope.launch { approveNow(it.id, true) } }
-            }
+            if (!automatic) drainQueue()
         }
     }
     private suspend fun cancel(id: String): McpImageJob = mutex.withLock {
@@ -491,7 +595,7 @@ class LocalMcpManager(
             return job.copy(message = "正在停止后续图片，已发送的请求继续保存").also { save(it) }
         }
         if (job.state == McpImageJob.RUNNING) throw McpToolFailure("请求可能已发送，不能取消；请等待并核对结果，不要重试")
-        if (job.state != McpImageJob.PENDING) return job
+        if (!job.waiting) return job
         job.copy(state = McpImageJob.CANCELLED, message = "已取消，未发送").also { save(it); plans.remove(id) }
     }
     private fun jobId(args: JsonObject) = (args["job_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -501,7 +605,7 @@ class LocalMcpManager(
         withContext(Dispatchers.IO) { store.write(job) }
         _state.update {
             val all = (it.jobs.filterNot { old -> old.id == job.id } + job).sortedByDescending { row -> row.createdAt }
-            val live = all.filter { row -> row.state in setOf(McpImageJob.PENDING, McpImageJob.RUNNING) }
+            val live = all.filter { row -> row.live }
             it.copy(jobs = (live + all.filterNot { row -> row in live }.take(40)).sortedByDescending { row -> row.createdAt })
         }
     }
@@ -523,7 +627,7 @@ class LocalMcpManager(
         })
         put("next_action", when (state) {
             McpImageJob.PENDING -> "wait_for_user"
-            McpImageJob.RUNNING -> "get_image_task"
+            McpImageJob.QUEUED, McpImageJob.RUNNING -> "get_image_task"
             McpImageJob.SUCCEEDED -> when {
                 bookId == null -> "get_image_result"
                 pagesAdded == 0 -> "generate_comic or append_comic_pages"

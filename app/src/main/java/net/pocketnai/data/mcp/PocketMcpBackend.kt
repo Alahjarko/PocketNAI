@@ -53,7 +53,7 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
                 put("sizes", JsonArray(OpenAiImageParams.SIZE_PRESETS.filter { it != "auto" }.map(::JsonPrimitive)))
                 put("qualities", JsonArray(OpenAiImageParams.QUALITIES.map(::JsonPrimitive))) })
         })
-        put("mode", "submit_image_task or submit_image_batch (2–12, always confirm). Current draft references are never attached.")
+        put("mode", "submit_image_task or submit_image_batch (2–12, see automatic_tools). Current draft references are never attached.")
         put("references", "Use ref_id from available_images (user-selected gallery images, in selection order) or get_image_result. NovelAI: img2img_ref and up to 6 precise_refs (V5 strength 0–5, V4.5 0–1) OR up to 4 vibe_refs (V4.5). OpenAI: up to 16 reference_refs.")
         put("workflow", "submit_image_task once -> get_image_task -> get_image_result; confirmation in PocketNAI unless explicitly allowed for this connection")
         put("result", "MCP image plus image_url and markdown for a large picture in the final reply. Copy the returned markdown exactly. Preview up to 1536px; full original remains in PocketNAI gallery.")

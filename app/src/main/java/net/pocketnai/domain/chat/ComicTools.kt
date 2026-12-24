@@ -42,7 +42,7 @@ internal object ComicTools {
         val choices = if (native) Layout.nativeChoices else Layout.entries.filterNot { it == Layout.Free }
         val required = if (native) arrayOf("scenes", "negative_prompt") else arrayOf("layout", "scenes", "negative_prompt")
         return ImageChatTools.function(GENERATE,
-            "按用户偏好「${mode.title}」创作可编辑的 NovelAI 漫画并保存。${mode.instruction}。会消耗额度，一次传全计划，最多 $MAX_PAGES 页。应用整单确认后自动分批，默认接在当前漫画末尾，仅传新增页。完成后每批最多四页审图排字。",
+            "按用户偏好「${mode.title}」创作可编辑的 NovelAI 漫画并保存。${mode.instruction}。会消耗额度，一次传全计划，最多 $MAX_PAGES 页。应用按生图授权自动分批，默认接在当前漫画末尾，仅传新增页。完成后每批最多四页审图排字。",
             buildJsonObject {
                 put("book_id", field("string", "续篇才传。本对话已有漫画，追加至末尾"))
                 put("new_book", field("boolean", "用户明确要求另开独立作品时才设为 true，与 book_id 互斥"))
@@ -59,7 +59,7 @@ internal object ComicTools {
             }, listOf("title", "style", "pages"))
     }
 
-    val resume = ImageChatTools.function(RESUME, "仅用户要求续画暂停的计划时调用，沿用断点，重新确认剩余费用。不要重新提交原计划。",
+    val resume = ImageChatTools.function(RESUME, "仅用户要求续画暂停的计划时调用，沿用断点，按当前授权生成剩余图片。不要重新提交原计划。",
         buildJsonObject { put("book_id", pageArgs.getValue("book_id")) }, listOf("book_id"))
 
     fun resumeId(call: ToolCall) = parse {

@@ -29,7 +29,11 @@ data class McpImageJob(
     val plannedPages: Int = 0,
     val region: net.pocketnai.domain.chat.Area? = null,
 ) {
+    val waiting get() = state == PENDING || state == QUEUED
+    val live get() = waiting || state == RUNNING
+
     companion object {
+        const val QUEUED = "queued"
         const val PENDING = "awaiting_confirmation"
         const val RUNNING = "generating"
         const val SUCCEEDED = "succeeded"
@@ -70,7 +74,7 @@ class McpJobStore(private val directory: File) {
             // Corrupt records remain reserved: read errors never become a new submission.
             val old = runCatching { read(id) }.getOrNull() ?: return@forEach
             val recovered = when (old.state) {
-                McpImageJob.PENDING -> old.copy(state = McpImageJob.CANCELLED, message = "连接已结束，未发送；不会自动恢复")
+                McpImageJob.PENDING, McpImageJob.QUEUED -> old.copy(state = McpImageJob.CANCELLED, message = "连接已结束，未发送；不会自动恢复")
                 McpImageJob.RUNNING -> old.copy(state = McpImageJob.UNCERTAIN, message = "进程曾中断，请核对画廊与费用；没有重试")
                 else -> old
             }

@@ -167,7 +167,10 @@ class ComicAgentTest {
                 }
             }
             for (i in 0..2) {
-                compose.runOnUiThread { vm.send(listOf("画海岛","重绘右上角","再画天空")[i]) }
+                compose.runOnUiThread {
+                    if (i == 2) check(vm.saveConfig(vm.config.value.copy(toolPermission = ChatToolPermission.ASK), ""))
+                    vm.send(listOf("画海岛","重绘右上角","再画天空")[i])
+                }
                 if (i > 0) {
                     compose.waitUntil(8000) { vm.state.value.pending != null || !vm.state.value.busy }
                     val pending = checkNotNull(vm.state.value.pending)
@@ -225,6 +228,7 @@ class ComicAgentTest {
                     wireMessage("assistant", "完成")
                 }
             }
+            compose.runOnUiThread { check(vm.saveConfig(vm.config.value.copy(toolPermission = ChatToolPermission.ASK), "")) }
             for (inspect in listOf(false, true)) {
                 compose.runOnUiThread { vm.send("画海岛") }
                 compose.waitUntil(10000) { vm.state.value.pending != null || !vm.state.value.busy }
@@ -700,9 +704,10 @@ class ComicAgentTest {
             assertThat(fixture.savedChat().entries.mapNotNull { it.comicQueue }).isEmpty()
             assertThat(fixture.otherComicPlans()).isEmpty()
             compose.runOnUiThread { vm.send("继续追加一页") }
-            waitCard(1)
-            compose.runOnUiThread { vm.confirmImage(vm.state.value.pending!!.callId, true) }
-            compose.waitUntil(12000) { !vm.state.value.busy }
+            compose.waitUntil(12000) {
+                check(vm.state.value.pending == null)
+                !vm.state.value.busy
+            }
             assertThat(vm.state.value.error).isNull()
             val book = store.books.value!!.single()
             assertThat(book.id).isEqualTo(id)
@@ -711,6 +716,44 @@ class ComicAgentTest {
             val restored = runBlocking { withTimeout(5000) { ComicStore(folder, scope).books.filterNotNull().first() } }
             assertThat(restored.single()).isEqualTo(book)
             assertThat(fixture.generated).isEqualTo(14)
+        } finally { fixture.close() }
+    }
+
+    @Test fun singleImageUsesTheActualCountAndFullPermissionCoversComicAppends() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            fun send(text: String, count: Int) {
+                compose.runOnUiThread { vm.send(text) }
+                compose.waitUntil(12000) {
+                    check(vm.state.value.pending == null)
+                    !vm.state.value.busy
+                }
+                assertThat(vm.state.value.error).isNull()
+                assertThat(fixture.generated).isEqualTo(count)
+            }
+            // The default fake provider submits generate_images even for one image.
+            fixture.plannedCount = 1
+            send("画一张风景", 1)
+            compose.runOnUiThread { check(vm.saveConfig(vm.config.value.copy(toolPermission = ChatToolPermission.FULL), "")) }
+            var step = 0
+            fixture.onReply = { _, _ ->
+                if (step++ % 2 == 0) buildJsonObject {
+                    val pages = List(2) { """{"layout":"single","scenes":["sky $step $it"],"negative_prompt":"blur"}""" }
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray { add(buildJsonObject {
+                        put("id", "full-$step"); put("type", "function")
+                        put("function", buildJsonObject {
+                            put("name", ComicTools.GENERATE)
+                            put("arguments", """{"title":"天空","style":"ink","pages":$pages}""")
+                        })
+                    }) })
+                } else wireMessage("assistant", "完成")
+            }
+            send("创作两页漫画", 3)
+            send("再追加两页漫画", 5)
+            assertThat(store.books.value!!.single().pages).hasSize(4)
         } finally { fixture.close() }
     }
 
