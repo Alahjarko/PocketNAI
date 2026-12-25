@@ -209,7 +209,8 @@ fun HomeScreen(
     val filmstripState = rememberLazyListState()
     val modeState = rememberSaveableStateHolder()
     BoxWithConstraints(modifier = modifier.then(keyShortcutModifier)) {
-        if (maxWidth >= 720.dp) {
+        val deviceProfile = net.pocketnai.ui.common.rememberScopedDeviceProfile(maxWidth, maxHeight)
+        if (deviceProfile.useSplitWorkspace) {
             // ---- 平板 / 桌面形态：可切换视图 + 可拖宽可收起的常驻右侧面板 ----
             val density = LocalDensity.current
             val haptics = rememberPocketHaptics()

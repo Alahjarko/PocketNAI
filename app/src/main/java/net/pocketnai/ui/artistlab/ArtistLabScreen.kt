@@ -191,7 +191,8 @@ fun ArtistLabScreen(
     val notice = message.ifBlank { run?.message.orEmpty() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 720.dp
+        val deviceProfile = net.pocketnai.ui.common.rememberScopedDeviceProfile(maxWidth, maxHeight)
+        val isWide = deviceProfile.useSplitWorkspace
         if (isWide) {
             Row(Modifier.fillMaxSize()) {
                 // 左栏（300.dp）：标题、快捷操作、当前实验进度、筛选/AB/清理与嵌入式实验记录列表

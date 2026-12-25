@@ -345,7 +345,6 @@ internal fun GalleryPane(
                 )
             } else {
                 GalleryFilterBar(
-                    onComics = onComics?.let { open -> { open(null) } },
                     filter = filter,
                     onQueryChange = viewModel::onQueryChange,
                     onModelsChange = viewModel::onModelsChange,
@@ -687,7 +686,6 @@ private fun GalleryFilterBar(
     onFavoritesOnlyChange: (Boolean) -> Unit,
     onClearAll: () -> Unit,
     onEnterSelectionMode: () -> Unit,
-    onComics: (() -> Unit)? = null,
     searchFocusRequester: FocusRequester? = null,
 ) {
     var queryField by remember { mutableStateOf(TextFieldValue(filter.query)) }
@@ -723,11 +721,6 @@ private fun GalleryFilterBar(
             modifier = Modifier.fillMaxWidth(),
             inputModifier = if (searchFocusRequester != null) Modifier.focusRequester(searchFocusRequester) else Modifier,
             trailing = {
-                if (onComics != null) {
-                    IconButton(onClick = onComics, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.MenuBook, "漫画", Modifier.size(22.dp))
-                    }
-                }
                 val filterInteraction = remember { MutableInteractionSource() }
                 val active = hiddenActiveCount > 0
                 val containerColor by animateColorAsState(

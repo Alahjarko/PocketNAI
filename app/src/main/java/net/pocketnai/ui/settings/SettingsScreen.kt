@@ -158,11 +158,6 @@ fun SettingsScreen(
     }
 
     val haptics = net.pocketnai.ui.motion.rememberPocketHaptics()
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val hasHardwareKeyboard = configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS &&
-        configuration.keyboard != android.content.res.Configuration.KEYBOARD_UNDEFINED &&
-        configuration.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
-    var keyboardSectionExpanded by rememberSaveable { mutableStateOf(hasHardwareKeyboard) }
     var proxyNotice by remember { mutableStateOf<String?>(null) }
     val proxyConfigured = proxySettings.host.isNotBlank() && proxySettings.port in 1..65535
     val activeAccount = remember(connected, accountSwitchDialogOpen) {
@@ -406,7 +401,8 @@ fun SettingsScreen(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 720.dp
+        val deviceProfile = net.pocketnai.ui.common.rememberScopedDeviceProfile(maxWidth, maxHeight)
+        val isWide = deviceProfile.useSplitWorkspace
         if (isWide) {
             Row(modifier = Modifier.fillMaxSize()) {
                 Column(
@@ -498,15 +494,19 @@ fun SettingsScreen(
                                 }
 
                                 SettingsCategory.FEATURES -> {
-                                    SettingsSection("外接键盘与鼠标")
-                                    SettingsCard {
-                                        chatEnterToSendRow()
-                                        SettingsDivider()
-                                        shortcutsRow()
-                                    }
                                     SettingsSection("实验性与连接")
                                     SettingsCard {
                                         featureRows()
+                                    }
+                                    if (deviceProfile.showDesktopInputSettings) {
+                                        SettingsSection("外接键盘与鼠标")
+                                        SettingsCard {
+                                            if (deviceProfile.showChatEnterToSend(chatEnabled)) {
+                                                chatEnterToSendRow()
+                                                SettingsDivider()
+                                            }
+                                            shortcutsRow()
+                                        }
                                     }
                                 }
 
@@ -594,30 +594,15 @@ fun SettingsScreen(
                     updateRow()
                 }
 
-                // 紧凑手机无外接键盘时将键鼠项收纳到底部次级折叠区，不挤占存储与更新位置。
-                SettingsCard {
-                    SettingsRow(
-                        title = "外接键盘与鼠标",
-                        icon = Icons.Default.Keyboard,
-                        subtitle = if (keyboardSectionExpanded) "收起外接键鼠选项" else "外接键盘发送方式与快捷键一览",
-                        onClick = {
-                            haptics.tick()
-                            keyboardSectionExpanded = !keyboardSectionExpanded
-                        },
-                        trailing = {
-                            Icon(
-                                imageVector = if (keyboardSectionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                            )
-                        },
-                    )
-                    net.pocketnai.ui.common.AnimatedDisclosure(keyboardSectionExpanded) {
-                        Column {
-                            SettingsDivider()
+                // 仅在平板形态或真实接入外接键盘/鼠标时展示键鼠选项；纯触屏手机彻底隐藏。
+                if (deviceProfile.showDesktopInputSettings) {
+                    SettingsSection("外接键盘与鼠标")
+                    SettingsCard {
+                        if (deviceProfile.showChatEnterToSend(chatEnabled)) {
                             chatEnterToSendRow()
                             SettingsDivider()
-                            shortcutsRow()
                         }
+                        shortcutsRow()
                     }
                 }
 

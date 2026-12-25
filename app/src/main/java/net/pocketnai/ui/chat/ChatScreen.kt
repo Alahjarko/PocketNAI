@@ -297,7 +297,8 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                 }
             },
     ) {
-        val isWide = maxWidth >= 840.dp
+        val deviceProfile = net.pocketnai.ui.common.rememberScopedDeviceProfile(maxWidth, maxHeight)
+        val isWide = deviceProfile.useWideChatSidebar
         val compactComposerRow = maxWidth < 420.dp
         LaunchedEffect(isWide) {
             if (isWide) sessionsOpen = false

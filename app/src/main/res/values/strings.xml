@@ -6,6 +6,7 @@
     <!-- 底部导航 -->
     <string name="nav_generate">生成</string>
     <string name="nav_gallery">画廊</string>
+    <string name="nav_comics">漫画</string>
     <string name="nav_materials">素材</string>
     <string name="nav_settings">设置</string>
 

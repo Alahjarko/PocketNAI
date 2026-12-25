@@ -42,27 +42,57 @@ import net.pocketnai.ui.safety.LocalSfwDisplay
 
 @Composable
 internal fun ComicScreen(
-    generate: GenerateViewModel, connected: Boolean, store: ComicStore = LocalAppContainer.current.comicStore,
-    initialBook: String? = null, back: () -> Unit,
+    generate: GenerateViewModel,
+    connected: Boolean,
+    store: ComicStore = LocalAppContainer.current.comicStore,
+    initialBook: String? = null,
+    pendingBookId: String? = null,
+    onPendingBookHandled: () -> Unit = {},
+    onAskAssistant: ((ComicBook?) -> Unit)? = null,
+    onEditorOpenChanged: (Boolean) -> Unit = {},
+    back: (() -> Unit)? = null,
 ) {
     val books by store.books.collectAsStateWithLifecycle()
     val error by store.error.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf(initialBook) }
     var creating by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(pendingBookId) {
+        if (pendingBookId != null) {
+            selected = pendingBookId
+            onPendingBookHandled()
+        }
+    }
     val book = books?.find { it.id == selected }
+    LaunchedEffect(book != null) {
+        onEditorOpenChanged(book != null)
+    }
     val notices = remember { SnackbarHostState() }
     LaunchedEffect(error) {
         error?.let { notices.showSnackbar(it); store.error.compareAndSet(it, null) }
     }
     BackHandler(book != null) { selected = null }
-    Scaffold(snackbarHost = { SnackbarHost(notices) }) { padding ->
+    Scaffold(
+        snackbarHost = { SnackbarHost(notices) },
+        contentWindowInsets = if (back == null) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
+    ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             if (books == null) {
                 if (error == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
-                else TextButton(back, Modifier.align(Alignment.Center)) { Text("返回画廊") }
+                else if (back != null) TextButton(back, Modifier.align(Alignment.Center)) { Text("返回画廊") }
+                else Text("漫画暂时不可用", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (book == null) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
                     ComicBar("漫画", back) {
+                        if (onAskAssistant != null) {
+                            OutlinedButton(
+                                onClick = { onAskAssistant(null) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(end = 6.dp),
+                            ) {
+                                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
+                                Text("绘伴编排", Modifier.padding(start = 4.dp))
+                            }
+                        }
                         FilledTonalButton({ creating = true }) {
                             Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
                             Text("新建漫画")
@@ -70,11 +100,22 @@ internal fun ComicScreen(
                     }
                     if (books.isNullOrEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            OutlinedCard({ creating = true }, Modifier.width(186.dp).aspectRatio(.72f)) {
-                                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center) {
-                                    Icon(Icons.AutoMirrored.Outlined.MenuBook, null, Modifier.size(52.dp))
-                                    Text("创建第一本漫画", Modifier.padding(top = 12.dp))
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                OutlinedCard({ creating = true }, Modifier.width(186.dp).aspectRatio(.72f)) {
+                                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center) {
+                                        Icon(Icons.AutoMirrored.Outlined.MenuBook, null, Modifier.size(52.dp))
+                                        Text("创建第一本漫画", Modifier.padding(top = 12.dp))
+                                    }
+                                }
+                                if (onAskAssistant != null) {
+                                    FilledTonalButton(onClick = { onAskAssistant(null) }) {
+                                        Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
+                                        Text("让绘伴帮我编排漫画", Modifier.padding(start = 6.dp))
+                                    }
                                 }
                             }
                         }
@@ -95,7 +136,7 @@ internal fun ComicScreen(
                     }
                 }
             } else key(book.id) {
-                Editor(book, generate, connected, store) { selected = null }
+                Editor(book, generate, connected, store, onAskAssistant = onAskAssistant?.let { ask -> { ask(book) } }) { selected = null }
             }
         }
     }
@@ -110,16 +151,25 @@ internal fun ComicScreen(
 @Composable
 private fun ComicBar(
     title: String,
-    back: () -> Unit,
+    back: (() -> Unit)?,
     onTitleClick: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = if (back == null) 8.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (back != null) {
+            IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
+        } else {
+            Spacer(Modifier.width(4.dp))
+        }
         Text(
             title,
             Modifier.weight(1f).then(if (onTitleClick != null) Modifier.clickable { onTitleClick() } else Modifier),
-            style = MaterialTheme.typography.titleLarge,
+            style = if (back == null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -209,7 +259,14 @@ private val NullableLetterSaver = Saver<Letter?, String>(
 )
 
 @Composable
-private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Boolean, store: ComicStore, back: () -> Unit) {
+private fun Editor(
+    book: ComicBook,
+    generate: GenerateViewModel,
+    connected: Boolean,
+    store: ComicStore,
+    onAskAssistant: (() -> Unit)? = null,
+    back: () -> Unit,
+) {
     val index = book.pages.indexOfFirst { it.id == book.lastPage }.coerceAtLeast(0)
     val page = book.pages[index]
     val rendering by store.rendering.collectAsStateWithLifecycle()
@@ -277,6 +334,17 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
                 IconButton({ options = true }) { Icon(Icons.Outlined.MoreVert, "作品菜单") }
                 DropdownMenu(options, { options = false }) {
                     fun choose(action: Tool) { options = false; tool = action }
+                    if (onAskAssistant != null) {
+                        DropdownMenuItem(
+                            text = { Text("交给绘伴续写 / 排字") },
+                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) },
+                            onClick = {
+                                options = false
+                                onAskAssistant()
+                            },
+                        )
+                        HorizontalDivider()
+                    }
                     DropdownMenuItem({ Text("全书设定") }, { choose(Tool.BookSettings) }, enabled = !locked)
                     DropdownMenuItem({ Text("重命名") }, { choose(Tool.Rename) })
                     DropdownMenuItem({ Text("合并漫画") }, { choose(Tool.Merge) },

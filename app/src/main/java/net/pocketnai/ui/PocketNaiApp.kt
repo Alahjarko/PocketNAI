@@ -49,9 +49,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Casino
 import net.pocketnai.ui.artistlab.ArtistLabScreen
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.runtime.saveable.rememberSaveable
 import net.pocketnai.ui.chat.ChatScreen
 import net.pocketnai.ui.chat.ChatViewModel
 import androidx.compose.material3.AlertDialog
@@ -141,7 +142,7 @@ object Routes {
     fun referenceDetail(imageId: String): String = "reference-detail/$imageId"
 
     /** 底部导航展示的 Tab。 */
-    val tabs = listOf(HOME, MATERIALS, CHAT, ARTIST_LAB, SETTINGS)
+    val tabs = listOf(HOME, COMICS, CHAT, ARTIST_LAB, SETTINGS)
 }
 
 private data class TabSpec(
@@ -154,8 +155,10 @@ private data class TabSpec(
 @Composable
 fun PocketNaiApp(sharedImageUri: String? = null, onSharedImageHandled: () -> Unit = {}, checkUpdatesOnLaunch: Boolean = true,
     openLocalMcp: Boolean = false, onLocalMcpHandled: () -> Unit = {}) {
-    net.pocketnai.ui.safety.SfwDisplayProvider {
-        ImageMotionRoot { PocketNaiAppContent(sharedImageUri, onSharedImageHandled, checkUpdatesOnLaunch, openLocalMcp, onLocalMcpHandled) }
+    net.pocketnai.ui.common.ProvideDeviceProfile {
+        net.pocketnai.ui.safety.SfwDisplayProvider {
+            ImageMotionRoot { PocketNaiAppContent(sharedImageUri, onSharedImageHandled, checkUpdatesOnLaunch, openLocalMcp, onLocalMcpHandled) }
+        }
     }
 }
 
@@ -296,6 +299,12 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
     val referencePreviews = remember { mutableMapOf<String, net.pocketnai.ui.motion.ImageOriginPreview>() }
     val chatEnterToSend by container.settingsStore.chatEnterToSend.collectAsStateWithLifecycle()
     var showShortcutCheatsheet by remember { mutableStateOf(false) }
+    var pendingComicBookId by rememberSaveable { mutableStateOf<String?>(null) }
+    var comicEditorOpen by rememberSaveable { mutableStateOf(false) }
+    fun openComics(bookId: String? = null) {
+        pendingComicBookId = bookId
+        navController.navigateToTab(Routes.COMICS)
+    }
 
     // Each destination owns its insets and navigation chrome, including while it leaves.
     Surface(
@@ -319,7 +328,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
         }) {
         val detailRoutes = remember { setOf(Routes.DETAIL, Routes.REFERENCE_DETAIL) }
         val secondaryRoutes = remember {
-            setOf(Routes.COMICS, Routes.ANLAS_STATISTICS, Routes.CHAT_SETTINGS, Routes.LOCAL_MCP, Routes.INPAINT, Routes.CONNECT)
+            setOf(Routes.ANLAS_STATISTICS, Routes.CHAT_SETTINGS, Routes.LOCAL_MCP, Routes.INPAINT, Routes.CONNECT, Routes.MATERIALS)
         }
         NavHost(
             navController = navController,
@@ -396,10 +405,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                 ImageMotionRoute(this, Routes.HOME) {
                     PocketNaiPageFrame(navController, Routes.HOME, chatEnabled, artistLabEnabled) {
                         HomeScreen(
-                            onComics = { bookId ->
-                                navController.navigate(Routes.COMICS)
-                                if (bookId != null) navController.currentBackStackEntry?.savedStateHandle?.set("comicBook", bookId)
-                            },
+                            onComics = { bookId -> openComics(bookId) },
                             generateViewModel = generateViewModel,
                             state = generateViewModel.state.collectAsStateWithLifecycle().value,
                             connected = connected,
@@ -437,8 +443,29 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                 }
             }
             composable(Routes.COMICS) { entry ->
-                net.pocketnai.ui.comic.ComicScreen(generateViewModel, connected,
-                    initialBook = entry.savedStateHandle["comicBook"]) { navController.popBackStack() }
+                ImageMotionRoute(this, Routes.COMICS) {
+                    PocketNaiPageFrame(
+                        navController = navController,
+                        route = Routes.COMICS,
+                        chatEnabled = chatEnabled,
+                        artistLabEnabled = artistLabEnabled,
+                        showBottomNavigation = !comicEditorOpen,
+                    ) {
+                        net.pocketnai.ui.comic.ComicScreen(
+                            generate = generateViewModel,
+                            connected = connected,
+                            initialBook = entry.savedStateHandle["comicBook"],
+                            pendingBookId = pendingComicBookId,
+                            onPendingBookHandled = { pendingComicBookId = null },
+                            onAskAssistant = if (chatEnabled) ({ book ->
+                                book?.let { chatViewModel.selectComics(listOf(it.id)) }
+                                navController.navigateToTab(Routes.CHAT)
+                            }) else null,
+                            onEditorOpenChanged = { comicEditorOpen = it },
+                            back = null,
+                        )
+                    }
+                }
             }
             composable(Routes.MATERIALS) {
                 ImageMotionRoute(this, Routes.MATERIALS) {
@@ -494,7 +521,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                     manager = container.localMcpManager,
                     onBack = { navController.popBackStack() },
                     onOpenGallery = { navController.navigateToTab(Routes.HOME) },
-                    onOpenComics = { navController.navigate(Routes.COMICS) { launchSingleTop = true } },
+                    onOpenComics = { openComics(null) },
                 )
             }
             composable(Routes.CHAT) {
@@ -503,10 +530,7 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                         ChatScreen(
                             viewModel = chatViewModel,
                             resolveImage = container.fileStore::resolve,
-                            onOpenComic = { bookId ->
-                                navController.navigate(Routes.COMICS)
-                                navController.currentBackStackEntry?.savedStateHandle?.set("comicBook", bookId)
-                            },
+                            onOpenComic = { bookId -> openComics(bookId) },
                             onOpenSettings = { navController.navigate(Routes.CHAT_SETTINGS) { launchSingleTop = true } },
                             onOpenImage = { imageId, order ->
                                 imageMotion.open(Routes.CHAT, imageId)
@@ -685,13 +709,14 @@ internal fun PocketNaiPageFrame(
     chatEnabled: Boolean,
     artistLabEnabled: Boolean,
     keyboardInsets: WindowInsets = WindowInsets.ime,
+    showBottomNavigation: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val keyboardPage = route == Routes.CHAT || route == Routes.ARTIST_LAB
     val ime = if (keyboardPage) keyboardInsets else WindowInsets(0, 0, 0, 0)
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val rail = maxWidth >= 600.dp
+        val rail = net.pocketnai.ui.common.rememberScopedDeviceProfile(maxWidth, maxHeight).useNavigationRail
         val phoneHome = !rail && route == Routes.HOME
         var homeNavigation by remember { mutableStateOf<SheetNavigation?>(null) }
         Row(Modifier.fillMaxSize()) {
@@ -699,7 +724,7 @@ internal fun PocketNaiPageFrame(
             Scaffold(
                 modifier = Modifier.weight(1f),
                 bottomBar = {
-                    if (!rail && route in Routes.tabs) {
+                    if (!rail && showBottomNavigation && route in Routes.tabs) {
                         // Its layout height stays stable even while the keyboard covers it.
                         // Only draw the exposed strip; no IME flag removes/recreates this slot.
                         Box(Modifier.imageMotionChrome(zIndex = 3f).graphicsLayer {
@@ -792,7 +817,7 @@ private fun PocketNaiNavRail(
 
 private fun tabSpecs(chatEnabled: Boolean, artistLabEnabled: Boolean) = buildList {
     add(TabSpec(Routes.HOME, Icons.Default.Image, R.string.nav_gallery))
-    add(TabSpec(Routes.MATERIALS, Icons.Default.Widgets, R.string.nav_materials))
+    add(TabSpec(Routes.COMICS, Icons.AutoMirrored.Filled.MenuBook, R.string.nav_comics))
     if (chatEnabled) add(TabSpec(Routes.CHAT, Icons.AutoMirrored.Filled.Chat, R.string.nav_chat))
     if (artistLabEnabled) add(TabSpec(Routes.ARTIST_LAB, Icons.Default.Casino, R.string.nav_artist_lab))
     add(TabSpec(Routes.SETTINGS, Icons.Default.Settings, R.string.nav_settings))

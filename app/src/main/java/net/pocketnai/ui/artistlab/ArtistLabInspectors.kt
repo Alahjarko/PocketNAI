@@ -183,7 +183,8 @@ internal fun ArtistLabCompareDialog(
                 }
                 Spacer(Modifier.height(10.dp))
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val columns = if (maxWidth >= 720.dp) cards.size.coerceIn(2, 4) else 2
+                    val deviceProfile = net.pocketnai.ui.common.rememberScopedDeviceProfile(maxWidth, maxHeight)
+                    val columns = if (deviceProfile.useSplitWorkspace) cards.size.coerceIn(2, 4) else 2
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         modifier = Modifier.fillMaxSize(),

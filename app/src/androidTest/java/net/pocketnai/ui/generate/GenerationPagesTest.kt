@@ -86,10 +86,12 @@ class GenerationPagesTest {
                 states.put("oa", images)
             }
         }
+        var navHost: androidx.navigation.NavHostController? = null
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides container) {
                 MaterialTheme(colorScheme = androidx.compose.material3.lightColorScheme()) {
                     val nav = rememberNavController()
+                    SideEffect { navHost = nav }
                     val library = remember { CharacterLibraryStore(isolated) }
                     NavHost(nav, Routes.HOME) {
                         composable(Routes.MATERIALS) {
@@ -115,8 +117,11 @@ class GenerationPagesTest {
             }
         }
         compose.onNodeWithTag("bottom-navigation").assertIsDisplayed()
+        compose.onNodeWithText("漫画").assertIsDisplayed()
+        compose.onNodeWithText("素材").assertDoesNotExist()
         if (showMaterials) {
-            compose.onNodeWithText("素材").performClick()
+            compose.runOnUiThread { checkNotNull(navHost).navigate(Routes.MATERIALS) }
+            compose.waitForIdle()
             return
         }
         compose.onNodeWithContentDescription("展开生成设置").performClick()

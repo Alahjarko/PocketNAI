@@ -624,7 +624,8 @@ private fun DetailPageContent(
     onImageWheel: (deltaY: Float, isCtrlPressed: Boolean) -> Unit = { _, _ -> },
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        if (maxWidth >= DETAIL_TWO_PANE_MIN_WIDTH) {
+        val deviceProfile = net.pocketnai.ui.common.rememberScopedDeviceProfile(maxWidth, maxHeight)
+        if (deviceProfile.useSplitWorkspace) {
             Row(modifier = Modifier.fillMaxSize()) {
                 DetailImagePane(
                     image = image,
@@ -1190,9 +1191,6 @@ private fun detailPromptCardColors() = CardDefaults.cardColors(
         .compositeOver(MaterialTheme.colorScheme.surface),
     contentColor = MaterialTheme.colorScheme.onSurface,
 )
-
-/** 详情页进入双栏的宽度阈值：与 HomeScreen 的"宽屏档"一致（屏幕约 800dp 起）。 */
-private val DETAIL_TWO_PANE_MIN_WIDTH = 720.dp
 
 /** 双栏时右侧参数列的宽度：够一行放"标签 + 值"，又不至于把图挤窄。 */
 private val DETAIL_INFO_PANE_WIDTH = 380.dp
