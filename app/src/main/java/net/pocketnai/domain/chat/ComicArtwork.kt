@@ -19,8 +19,8 @@ internal data class ArtworkRequest(val page: Int, val ref: String, val panel: In
     companion object {
         const val MAX = 64
         fun parse(args: JsonObject): List<ArtworkRequest> {
-            if (args.keys != setOf("action", "book_id", "order_revision", "replacements") ||
-                args.string("action") != "replace") throw ChatFailure("换图需提供 book_id、order_revision 和 replacements")
+            if (args.keys != setOf("action", "book_id", "book_revision", "replacements") ||
+                args.string("action") != "replace_art") throw ChatFailure("换图需提供 book_id、book_revision 和 replacements")
             val rows = args["replacements"] as? JsonArray
             if (rows == null || rows.size !in 1..MAX) throw ChatFailure("replacements 须为 1–$MAX 项")
             val swaps = rows.map { row ->

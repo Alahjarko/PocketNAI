@@ -103,6 +103,29 @@ internal fun ErrorCode.novelAiChatFailure(): ChatFailure {
     return ChatFailure(message, uncertain)
 }
 
+internal fun buildComicRequest(
+    params: GenerationParams,
+    cast: List<SavedCharacter>,
+    directorReference: (GenerateViewModel.UiState, PreparedReference, DirectorReferenceKind) -> ReferenceImage,
+): GenerationRequest {
+    val profile = ModelCatalog.profileOf(params.model)
+    val limit = CharacterPrompt.limitFor(params.model)
+    require(params.characters.size + cast.size <= limit) { "当前模型最多支持 $limit 个角色" }
+    var draft = GenerateViewModel.UiState(params = params.copy(sampleCount = 1))
+    for (role in cast) {
+        require(role.canSave) { "角色数据无效" }
+        val character = role.instantiate()
+        draft = draft.copy(params = draft.params.copy(characters = draft.params.characters + character))
+        val photo = role.photo?.takeIf { it.precise } ?: continue
+        draft.preciseIssue(photo.image.sha256)?.let { throw IllegalArgumentException(it) }
+        val ref = directorReference(draft, photo.image, DirectorReferenceKind.CHARACTER)
+            .copy(ownerCharacterId = character.id, sensitiveSource = photo.sensitive)
+        draft = draft.copy(directorReferences = draft.directorReferences + ref)
+    }
+    require(draft.blockingViolations.isEmpty()) { "请检查画布和模型设置" }
+    return GenerationRequest(profile.normalize(draft.params), draft.mode, draft.activeReferences)
+}
+
 /**
  * 生成页状态。
  *
@@ -1822,25 +1845,13 @@ class GenerateViewModel(
 
     internal fun comicRequest(
         params: GenerationParams, cast: List<SavedCharacter>,
-    ): GenerationRequest {
-        var draft = UiState(params = params)
-        require(cast.size <= CharacterPrompt.limitFor(params.model)) { "角色超过模型上限" }
-        for (role in cast) {
-            val character = role.instantiate()
-            draft = draft.copy(params = draft.params.copy(characters = draft.params.characters + character))
-            val photo = role.photo?.takeIf { it.precise } ?: continue
-            draft.preciseIssue(photo.image.sha256)?.let { throw IllegalArgumentException(it) }
-            val ref = directorReference(draft, photo.image, DirectorReferenceKind.CHARACTER)
-                .copy(ownerCharacterId = character.id, sensitiveSource = photo.sensitive)
-            draft = draft.copy(directorReferences = draft.directorReferences + ref)
-        }
-        require(draft.blockingViolations.isEmpty()) { "请检查画布和模型设置" }
-        return GenerationRequest(draft.params, draft.mode, draft.activeReferences)
-    }
+    ): GenerationRequest = buildComicRequest(params, cast, ::directorReference)
 
-    internal suspend fun generateForComic(request: GenerationRequest, account: String): String =
-        generateIsolated(request.params, {}, "漫画生成", expectedAccountFingerprint = account,
+    internal suspend fun generateForComic(request: GenerationRequest, account: String): String {
+        require(request.openAi == null && request.params.sampleCount == 1) { "漫画每次生成一张 NovelAI 图片" }
+        return generateIsolated(request.params, {}, "漫画生成", expectedAccountFingerprint = account,
             templatesResolved = true, references = request.references).single().relativePath
+    }
 
     suspend fun generateForChat(
         params: GenerationParams,

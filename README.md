@@ -22,22 +22,19 @@ PocketNAI 是一款 Android 绘图客户端，支持 NovelAI 和 OpenAI 生图�
 
 在「本机助手连接」中开启 MCP，在同一部手机上的 RikkaHub 等客户端添加 Streamable HTTP 服务。复制页面给出的地址，将认证值填入 `Authorization` 请求头，复制的值已含 `Bearer`。请勿分享认证值。
 
-更新后若助手缺少工具，保持本机 MCP 开启，在「连接设置」点「工具缺失？复制重连地址」，替换客户端原服务的地址并保存。无需重置令牌。「已返回工具清单」表示 PocketNAI 已响应请求，客户端仍可按助手设置筛选工具。
+连接地址是 `http://127.0.0.1:47761/mcp`。旧书签里的 `/mcp/v数字` 仍可使用。客户端重新读取工具清单后应收到 13 项工具。
 
-使用「从画廊选」授权本次连接可用的参考图。可以随时撤回，断开后共享失效。本次连接可选「每次确认」「仅单图」或「完全自动」。完全自动会直接执行并计费，包括普通批量和整单漫画。局部重绘仍需确认。
+启动前或连接中都能选择最多 16 张参考图、指定默认漫画、调整每本作品的只读或编辑权限。停止后客户端无法访问，当前进程会保留草稿供下次启动。重置连接会清空共享选择并更换令牌。默认锁屏暂停，开启锁屏保持后仍可手动停止，空闲 20 分钟会自动关闭连接。
 
-外部助手可以用 `generate_comic` 整页生成或逐格拼页，完成后自动保存到漫画。已有图片用 `create_comic` 建书、`append_comic_pages` 续页，不重复生图。每页的 `letters` 会成为可编辑图层。也可以先只传书名和请求编号建书，再填入第一页。
+用 `get_capabilities` 查看服务、参考图和授权。单图用 `generate_image` 传 `prompt`，批量传 2–12 项 `images`。单图自动仅适用于普通单图。完全自动也允许批量和漫画生成。`inpaint_image` 每次都要确认。已在等候确认的任务不会因权限提升而自动执行。生图使用稳定的 `request_id`，通过 `get_image_task` 查询、`get_image_result` 取图、`cancel_image_task` 停止尚未发送的请求。
 
-本次连接新建的作品会自动共享并允许换页与删除。旧作在「漫画创作 → 管理共享」中按书授权，可分别开启「追加」「改字」「整理」「换页与删除」。重连时勾选「恢复上次共享和权限」，或在连接后点恢复。
+漫画和绘伴使用相同工具。关闭看图后不能调用 `inspect_image`，漫画只返回文字和版本。查看画廊参考图还需单独允许。
 
-外部助手用 `list_comics` 取书号、权限和页序版本。每本书的 `page_change_tools` 列出可用的换页和删除操作，`automatic_tools` 仅列免确认的生图操作。单页换图或删页前用 `read_comic_page` 读取目标页的最新 `revision`。这些操作不消耗生图额度。
-
-- 多页换底图时，用 `edit_comic`，传 `action=replace`、`book_id`、`order_revision` 和 `replacements`。每项填写 `page`、`ref_id`，拼页还需指定 `panel`。一次最多换 64 处，保留可编辑文字，无需逐页读图。任一项失败，整批保持原样。成功后仅返回变更摘要，需要校样时再读指定页。
-
-- `replace_comic_page` 传 `ref_id` 只换底图，保留可编辑文字。拼页再传 `panel` 指定格位，按画面从上到下、同行从左到右计数。已画进底图的字无法分离。
-- 要整页替换，传 `replacement` 重组分镜、图片和文字，格式同追加页面中的一页。也可传 `source` 复制已共享的整页，需附来源的 `book_id`、`page` 和 `revision`。换页后返回新校样和版本。
-- `delete_comic_page` 只移除指定页，保留画廊原图，每本至少留一页。
-- `edit_comic` 支持跨书复制、合并、排序。用 `undo` 和最新的 `order_revision` 可撤销上一次整理、换页或删页。若替换后的页面已被编辑，撤销会停止以保留新改动。编辑器里也可以长按缩略图排序，从作品菜单迁移页面或撤销。
+- `create_or_append_comic` 用已有图片组页。只传标题和请求编号可建空书，传 `book_id` 可追加页面。`generate_comic_pages` 使用 NovelAI 或 OpenAI 付费生成新页。
+- `list_comics` 列出作品和 `book_revision`。`read_comic` 默认读末四页摘要，传 `page` 读单页和 `revision`，加 `region` 放大局部。
+- `letter_comic_page` 用最新的单页版本排字。新增文字只需 `text`、`x`、`y`，修改加 `id`，删除用 `remove_ids`。
+- `mutate_comic` 传 `book_id`、`book_revision` 和 `action`。`replace_art` 可用 `replacements` 一次替换最多 64 处底图，保留文字。单页替换另传页码和单页版本，选择 `ref_id` 换底图、`replacement` 重组页面或 `source` 复制已共享的页面。
+- `switch_mode` 切换整页与拼页并保留两套底图。`delete_page` 至少保留一页。`move` 移页，`insert` 和 `merge` 复制来源书的页面，需传 `source_book_id` 和 `source_revision`。`undo` 撤销上一次可恢复的编辑或整理。
 
 ## 收藏提示词
 

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
@@ -209,6 +210,7 @@ internal fun GalleryPane(
     onComics: ((String?) -> Unit)? = null,
     searchFocusRequester: FocusRequester? = null,
     onReuseItem: ((GalleryItem) -> Unit)? = null,
+    onAskAssistant: ((GalleryItem) -> Unit)? = null,
     galleryViewModel: GalleryViewModel? = null,
     tabletLayout: TabletGalleryLayout? = null,
     gridState: LazyStaggeredGridState = androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState(),
@@ -595,6 +597,9 @@ internal fun GalleryPane(
             } else null,
             onInpaint = if (!target.relativePath.endsWith(".svg", ignoreCase = true)) {
                 { onInpaintImage(target) }
+            } else null,
+            onAskAssistant = if (onAskAssistant != null && !target.relativePath.endsWith(".svg", ignoreCase = true)) {
+                { onAskAssistant(target) }
             } else null,
             onEnterBatchMode = { viewModel.enterSelectionMode(target.imageId) },
             onDelete = { viewModel.deleteImage(target.imageId) },
@@ -1131,6 +1136,7 @@ internal fun GalleryItemActionSheet(
     onEnterBatchMode: (() -> Unit)?,
     onDelete: () -> Unit,
     onReuseParams: (() -> Unit)? = null,
+    onAskAssistant: (() -> Unit)? = null,
 ) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -1180,8 +1186,8 @@ internal fun GalleryItemActionSheet(
             }
         },
     ) {
-        val cleanTitle = remember(target.title) {
-            target.title.trimEnd(',', ' ', '，', '、', ';').ifBlank { "生成图片" }
+        val cleanTitle = remember(target.prompt, target.title) {
+            PromptTitle.displayTitle(target.prompt, target.title)
         }
         Column(
             modifier = Modifier
@@ -1306,6 +1312,17 @@ internal fun GalleryItemActionSheet(
                         onClick = {
                             haptics.tick()
                             dismissWith(onInpaint)
+                        },
+                    )
+                }
+                if (onAskAssistant != null) {
+                    SheetActionDivider()
+                    SheetActionRow(
+                        icon = Icons.Default.AutoAwesome,
+                        label = "交给绘伴调整",
+                        onClick = {
+                            haptics.tick()
+                            dismissWith(onAskAssistant)
                         },
                     )
                 }

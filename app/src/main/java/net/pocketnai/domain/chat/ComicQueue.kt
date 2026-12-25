@@ -1,5 +1,6 @@
 package net.pocketnai.domain.chat
 
+import net.pocketnai.domain.agent.allowsAuto
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import net.pocketnai.domain.comic.ComicBook
@@ -14,6 +15,8 @@ class ComicWork internal constructor(
     val mode: ComicMode,
     val originalPages: List<String>,
     val items: List<ImageChatTools.ParsedNovelAiItem>,
+    val openAiItems: List<ImageChatTools.ParsedOpenAiItem> = emptyList(),
+    internal val starter: ComicPage? = null,
 ) {
     val bookId get() = draft.id
     val title get() = draft.title
@@ -36,7 +39,7 @@ data class ComicCheckpoint(
     val uncertain: Boolean = false,
 ) {
     val done get() = paths.size
-    val total get() = work.items.size
+    val total get() = work.items.size + work.openAiItems.size
 
     /** A partial panel set stays in the checkpoint, never in the reader. */
     internal fun completePages(): List<ComicPage> = buildList {
@@ -44,8 +47,8 @@ data class ComicCheckpoint(
         for (page in work.draft.pages) {
             val end = start + work.width(page)
             if (end > done) break
-            add(if (work.mode == ComicMode.Page) page.copy(fullArt = paths[start])
-                else page.copy(pictures = List(4) { if (start + it < end) paths[start + it] else "" }))
+            add(if (work.mode == ComicMode.Page) page.withWholeImage(paths[start])
+                else page.withPanelImages(List(4) { if (start + it < end) paths[start + it] else "" }))
             start = end
         }
     }
@@ -54,6 +57,10 @@ data class ComicCheckpoint(
         val completed = completePages()
         if (current == null && (work.originalPages.isNotEmpty() || attached > 0))
             throw ChatFailure("漫画已删除，已停止续画")
+        val starter = work.starter
+        if (starter != null && attached == 0 && current?.pages?.singleOrNull() == starter)
+            return if (completed.isEmpty()) current else checkNotNull(current).copy(pages = completed, lastPage = completed.first().id)
+        if (starter != null && current == null) throw ChatFailure("空白首页已删除，已停止续画")
         val ids = current?.pages.orEmpty().map { it.id }
         val expected = work.originalPages + completed.map { it.id }
         // A crash may have occurred between saving the book and recording the new page count.
@@ -84,7 +91,9 @@ internal class ComicQueue(
         val output = mutableListOf<ChatImage>()
         val requested = initial.total - initial.done
         fun result(status: String, message: String) = ChatBatchResult(output.toList(), status, message, requested)
-        fun valid() = active() && images.openAiParams() == null && images.authorizationKey() == account
+        val openAi = work.openAiItems.isNotEmpty()
+        fun valid() = active() && (images.openAiParams() != null) == openAi && images.authorizationKey() == account
+        if (!valid()) throw ChatFailure("请切换到原生图服务后续画")
         var state = initial
         suspend fun publishPages() {
             val complete = state.completePages().size
@@ -96,7 +105,12 @@ internal class ComicQueue(
         }
         publishPages()
         val cache = mutableMapOf<Pair<List<ChatReferenceSpec>, net.pocketnai.domain.model.ImageModel>, List<ReferenceImage>>()
-        val pending = work.items.drop(initial.done).map { item ->
+        val pending = if (openAi) work.openAiItems.drop(initial.done).map { item ->
+            if (!valid()) throw ChatFailure("已停止漫画计划")
+            val refs = images.prepareReferences(item.references, null)
+            ChatPlannedImage(images.currentParams().copy(prompt = item.params.prompt),
+                images.quoteOpenAi(item.params, refs), item.params, refs)
+        } else work.items.drop(initial.done).map { item ->
             if (!valid()) throw ChatFailure("已停止漫画计划")
             val refs = cache.getOrPut(item.references to item.params.model) {
                 images.prepareReferences(item.references, item.params.model)
@@ -104,9 +118,8 @@ internal class ComicQueue(
             ChatPlannedImage(item.params, images.quote(item.params, refs), references = refs)
         }
         // An ambiguous previous send can cost twice. Never silently resume that image.
-        val full = permission == ChatToolPermission.FULL && !initial.uncertain
-        val single = permission == ChatToolPermission.SINGLE_IMAGE && initial.total == 1 && !initial.uncertain
-        if (pending.isNotEmpty() && !full && !single && !confirm(ChatImagePlan(pending, initial.done)))
+        val full = permission.allowsAuto(initial.total, isComic = true) && !initial.uncertain
+        if (pending.isNotEmpty() && !full && !confirm(ChatImagePlan(pending, initial.done)))
             return result("cancelled", "已取消，未发送图片请求")
         if (!valid()) return result("cancelled", "授权条件改变，已停止生成")
         save(state)
@@ -117,15 +130,15 @@ internal class ComicQueue(
             val start = state.done
             val batch = ChatImageBatch(images, pause)
             var markedForSend = false
-            val outcome = batch.execute(
-                chunk.map { it.params }, if (full) ChatToolPermission.FULL else ChatToolPermission.ASK,
+            val outcome = batch.executeItems(
+                chunk, if (full) ChatToolPermission.FULL else ChatToolPermission.ASK,
                 confirm = { part ->
                     val index = start - initial.done + part.completed
                     val quotes = part.items.map { it.quote }
                     if (quotes == approved.drop(index).take(quotes.size).map { it.quote }) true
                     else {
                         val remaining = part.items + approved.drop(index + quotes.size).map {
-                            it.copy(quote = images.quote(it.params, it.references))
+                            it.copy(quote = images.quoteItem(it))
                         }
                         val accepted = confirm(ChatImagePlan(remaining, initial.done + index, changed = true))
                         if (accepted) approved = approved.take(index) + remaining
@@ -135,7 +148,6 @@ internal class ComicQueue(
                 active = ::valid,
                 onProgress = { n, _, quote -> progress(start + n, initial.total, quote) },
                 onImage = { output += it; onImage(it) },
-                referencesPerItem = chunk.map { it.references },
                 beforeRequest = {
                     state = state.copy(uncertain = true)
                     save(state)

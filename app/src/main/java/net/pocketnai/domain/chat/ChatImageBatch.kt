@@ -1,5 +1,6 @@
 package net.pocketnai.domain.chat
 
+import net.pocketnai.domain.agent.allowsAuto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import net.pocketnai.domain.billing.GenerationCostEstimate
@@ -90,67 +91,9 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
         onRejected: suspend () -> Unit = {},
         beforeRequest: suspend () -> Unit = {},
     ): ChatBatchResult {
-        if (params.isEmpty() || params.size > remaining) throw ChatFailure("本条消息剩余可生成 $remaining 张，请调整计划或发送新消息")
-        val account = images.authorizationKey()
-        fun refsAt(index: Int): List<ReferenceImage> = referencesPerItem.getOrElse(index) { emptyList() }
-        var plan = params.mapIndexed { idx, p ->
-            val refs = refsAt(idx)
-            ChatPlannedImage(p, images.quote(p, refs), references = refs)
-        }
-        val output = mutableListOf<ChatImage>()
-        fun finish(status: String, message: String): ChatBatchResult {
-            if (status != "succeeded") blocked = true
-            return ChatBatchResult(output.toList(), status, message, params.size)
-        }
-        val full = permission == ChatToolPermission.FULL
-        val autoSingle = permission == ChatToolPermission.SINGLE_IMAGE && params.size == 1 && attempted == 0
-        if (!full && !autoSingle && !confirm(ChatImagePlan(plan)))
-            return finish("cancelled", "用户取消计划，未发送图片请求")
-        for (index in params.indices) {
-            if (index > 0 || attempted > 0) pause()
-            if (!active()) return finish("cancelled", "已停止后续图片；已完成 ${output.size}/${params.size} 张")
-            if (images.authorizationKey() != account) return finish("cancelled", "账号或图片服务已改变，后续图片未发送")
-            val refs = refsAt(index)
-            try {
-                val latest = images.quote(params[index], refs)
-                if (latest != plan[index].quote) {
-                    val remainingPlan = params.drop(index).mapIndexed { offset, p ->
-                        val itemRefs = refsAt(index + offset)
-                        ChatPlannedImage(p, images.quote(p, itemRefs), references = itemRefs)
-                    }
-                    if (!full && !confirm(ChatImagePlan(remainingPlan, output.size, changed = true)))
-                        return finish("cancelled", "费用变化后用户取消，后续图片未发送")
-                    plan = plan.take(index) + remainingPlan
-                    // Confirmation is asynchronous: recheck the account and current price again.
-                    if (!active() || images.authorizationKey() != account)
-                        return finish("cancelled", "授权条件已改变，后续图片未发送")
-                    if (!full && images.quote(params[index], refs) != plan[index].quote)
-                        return finish("cancelled", "费用再次变化，请发送新消息重新确认")
-                }
-                attempted++ // A failed or uncertain request consumes its allowance too.
-                onProgress(index + 1, params.size, plan[index].quote)
-                val approvedQuote = plan[index].quote
-                val current = images.generate(params[index], refs, account, beforeSend = {
-                    beforeRequest()
-                    // The shared generation gate can wait behind another task after this loop's check.
-                    if (!active()) throw ChatFailure("用户已停止后续图片，本张未发送", uncertain = false)
-                    if (images.authorizationKey() != account) throw ChatFailure("账号已改变，本张未发送", uncertain = false)
-                    if (!full && images.quote(params[index], refs) != approvedQuote) throw ChatFailure("等待发送期间费用变化，本张未发送；请重新确认计划", uncertain = false)
-                }) { image ->
-                    if (output.none { it.imageId == image.imageId }) { output += image; onImage(image) }
-                }
-                if (current.isEmpty()) throw ChatFailure("未收到最终图片，未自动重试")
-                current.forEach { image -> if (output.none { it.imageId == image.imageId }) { output += image; onImage(image) } }
-                checkpoint(output.toList())
-            } catch (e: CancellationException) { blocked = true; throw e }
-            catch (e: ChatFailure) {
-                checkpoint(output.toList())
-                if (!e.uncertain) onRejected()
-                return finish("failed", "${e.userMessage}；后续图片已停止，已完成 ${output.size}/${params.size} 张")
-            }
-            catch (_: Exception) { checkpoint(output.toList()); return finish("failed", "图片任务失败，后续图片已停止；未自动重试") }
-        }
-        return finish("succeeded", "已生成 ${output.size} 张图片")
+        return executeItems(params.mapIndexed { i, p ->
+            ChatPlannedImage(p, ChatImageQuote(""), references = referencesPerItem.getOrElse(i) { emptyList() })
+        }, permission, confirm, active, onProgress, onImage, checkpoint, onRejected, beforeRequest)
     }
 
     suspend fun executeOpenAi(
@@ -164,59 +107,76 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
         checkpoint: suspend (List<ChatImage>) -> Unit,
         referencesPerItem: List<List<ReferenceImage>> = emptyList(),
     ): ChatBatchResult {
-        if (params.isEmpty() || params.size > remaining) throw ChatFailure("本条消息剩余可生成 $remaining 张，请调整计划或发送新消息")
+        return executeItems(params.mapIndexed { i, p ->
+            ChatPlannedImage(placeholder.copy(prompt = p.prompt), ChatImageQuote(""), p,
+                referencesPerItem.getOrElse(i) { emptyList() })
+        }, permission, confirm, active, onProgress, onImage, checkpoint)
+    }
+
+    internal suspend fun executeItems(
+        items: List<ChatPlannedImage>, permission: ChatToolPermission,
+        confirm: suspend (ChatImagePlan) -> Boolean, active: () -> Boolean,
+        onProgress: (Int, Int, ChatImageQuote) -> Unit, onImage: (ChatImage) -> Unit,
+        checkpoint: suspend (List<ChatImage>) -> Unit,
+        onRejected: suspend () -> Unit = {}, beforeRequest: suspend () -> Unit = {},
+    ): ChatBatchResult {
+        if (items.isEmpty() || items.size > remaining) throw ChatFailure("本条消息剩余可生成 $remaining 张，请调整计划或发送新消息")
         val account = images.authorizationKey()
-        fun refsAt(index: Int): List<ReferenceImage> = referencesPerItem.getOrElse(index) { emptyList() }
-        var plan = params.mapIndexed { idx, p ->
-            val refs = refsAt(idx)
-            ChatPlannedImage(placeholder.copy(prompt = p.prompt), images.quoteOpenAi(p, refs), openAi = p, references = refs)
-        }
+        var plan = items.map { it.copy(quote = images.quoteItem(it)) }
         val output = mutableListOf<ChatImage>()
         fun finish(status: String, message: String): ChatBatchResult {
             if (status != "succeeded") blocked = true
-            return ChatBatchResult(output.toList(), status, message, params.size)
+            return ChatBatchResult(output.toList(), status, message, items.size)
         }
         val full = permission == ChatToolPermission.FULL
-        val autoSingle = permission == ChatToolPermission.SINGLE_IMAGE && params.size == 1 && attempted == 0
-        if (!full && !autoSingle && !confirm(ChatImagePlan(plan)))
+        if (!permission.allowsAuto(items.size + attempted, isComic = false) && !confirm(ChatImagePlan(plan)))
             return finish("cancelled", "用户取消计划，未发送图片请求")
-        for (index in params.indices) {
+        for (index in items.indices) {
             if (index > 0 || attempted > 0) pause()
-            if (!active()) return finish("cancelled", "已停止后续图片；已完成 ${output.size}/${params.size} 张")
+            if (!active()) return finish("cancelled", "已停止后续图片；已完成 ${output.size}/${items.size} 张")
             if (images.authorizationKey() != account) return finish("cancelled", "账号或图片服务已改变，后续图片未发送")
-            val refs = refsAt(index)
+            val item = items[index]
             try {
-                val latest = images.quoteOpenAi(params[index], refs)
-                if (latest != plan[index].quote) {
-                    val remainingPlan = params.drop(index).mapIndexed { offset, p ->
-                        val itemRefs = refsAt(index + offset)
-                        ChatPlannedImage(placeholder.copy(prompt = p.prompt), images.quoteOpenAi(p, itemRefs), openAi = p, references = itemRefs)
-                    }
+                if (images.quoteItem(item) != plan[index].quote) {
+                    val remainingPlan = items.drop(index).map { it.copy(quote = images.quoteItem(it)) }
                     if (!full && !confirm(ChatImagePlan(remainingPlan, output.size, changed = true)))
                         return finish("cancelled", "费用变化后用户取消，后续图片未发送")
                     plan = plan.take(index) + remainingPlan
                     if (!active() || images.authorizationKey() != account)
                         return finish("cancelled", "授权条件已改变，后续图片未发送")
-                    if (!full && images.quoteOpenAi(params[index], refs) != plan[index].quote)
+                    if (!full && images.quoteItem(item) != plan[index].quote)
                         return finish("cancelled", "费用再次变化，请发送新消息重新确认")
                 }
                 attempted++
-                onProgress(index + 1, params.size, plan[index].quote)
                 val approvedQuote = plan[index].quote
-                val current = images.generateOpenAi(params[index], refs, account, beforeSend = {
+                onProgress(index + 1, items.size, approvedQuote)
+                val beforeSend: suspend () -> Unit = {
+                    beforeRequest()
                     if (!active()) throw ChatFailure("用户已停止后续图片，本张未发送", uncertain = false)
-                    if (images.authorizationKey() != account) throw ChatFailure("账号或图片服务已改变，本张未发送", uncertain = false)
-                    if (!full && images.quoteOpenAi(params[index], refs) != approvedQuote) throw ChatFailure("等待发送期间费用变化，本张未发送；请重新确认计划", uncertain = false)
-                }) { image ->
+                    if (images.authorizationKey() != account) throw ChatFailure("账号已改变，本张未发送", uncertain = false)
+                    if (!full && images.quoteItem(item) != approvedQuote)
+                        throw ChatFailure("等待发送期间费用变化，本张未发送；请重新确认计划", uncertain = false)
+                }
+                val receive: (ChatImage) -> Unit = { image ->
                     if (output.none { it.imageId == image.imageId }) { output += image; onImage(image) }
                 }
+                val current = if (item.openAi != null)
+                    images.generateOpenAi(item.openAi, item.references, account, beforeSend, receive)
+                else images.generate(item.params, item.references, account, beforeSend, receive)
                 if (current.isEmpty()) throw ChatFailure("未收到最终图片，未自动重试")
-                current.forEach { image -> if (output.none { it.imageId == image.imageId }) { output += image; onImage(image) } }
+                current.forEach(receive)
                 checkpoint(output.toList())
             } catch (e: CancellationException) { blocked = true; throw e }
-            catch (e: ChatFailure) { checkpoint(output.toList()); return finish("failed", "${e.userMessage}；后续图片已停止，已完成 ${output.size}/${params.size} 张") }
+            catch (e: ChatFailure) {
+                checkpoint(output.toList())
+                if (!e.uncertain) onRejected()
+                return finish("failed", "${e.userMessage}；后续图片已停止，已完成 ${output.size}/${items.size} 张")
+            }
             catch (_: Exception) { checkpoint(output.toList()); return finish("failed", "图片任务失败，后续图片已停止；未自动重试") }
         }
         return finish("succeeded", "已生成 ${output.size} 张图片")
     }
 }
+
+internal suspend fun ChatImageGenerator.quoteItem(item: ChatPlannedImage) =
+    if (item.openAi != null) quoteOpenAi(item.openAi, item.references) else quote(item.params, item.references)

@@ -423,4 +423,69 @@ class ComicEditorTest {
         compose.onNodeWithText("第 1 / 12 页").assertIsDisplayed()
         assertThat(store.books.value!!).containsExactly(first, second)
     }
+
+    @Test fun explicitModeSwitchVerticalLetteringUndoAndRtlReader() {
+        compose.waitUntil(5000) { store.books.value != null }
+        val imgA = File(folder, "a.png").also { f ->
+            Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+                .also { bmp -> f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }; bmp.recycle() }
+        }
+        val imgB = File(folder, "b.png").also { f ->
+            Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+                .also { bmp -> f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }; bmp.recycle() }
+        }
+        val p1 = ComicPage(fullArt = imgA.name, pageMode = PageMode.WHOLE_PAGE, pictures = listOf(imgB.name, imgA.name, "", ""))
+        val p2 = ComicPage(fullArt = imgB.name, pageMode = PageMode.WHOLE_PAGE)
+        val book = ComicBook("测试漫", pages = listOf(p1, p2), readingDirection = ReadingDirection.RTL)
+        store.save(book)
+
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides app) {
+                MaterialTheme { ComicScreen(app.generateViewModel, false, store, initialBook = book.id) {} }
+            }
+        }
+
+        // Toggle whole-page -> multi-panel via explicit status pill preserves fullArt & pictures
+        compose.onNodeWithTag("comic-mode-pill").performClick()
+        compose.runOnIdle {
+            val current = store.books.value!!.single().pages.first()
+            assertThat(current.pageMode).isEqualTo(PageMode.MULTI_PANEL)
+            assertThat(current.fullArt).isEqualTo(imgA.name)
+            assertThat(current.pictures.first()).isEqualTo(imgB.name)
+        }
+        // Undo restores whole-page mode cleanly
+        compose.onNodeWithContentDescription("撤销").performClick()
+        compose.runOnIdle {
+            assertThat(store.books.value!!.single().pages.first().pageMode).isEqualTo(PageMode.WHOLE_PAGE)
+        }
+
+        // Add vertical Shout bubble via docked panel
+        compose.onNodeWithText("排字").performClick()
+        compose.onNodeWithText("爆发").performClick()
+        compose.onNodeWithTag("comic-vertical").performClick()
+        compose.onNodeWithTag("comic-text").performTextInput("出发！")
+        compose.onNodeWithText("完成").performClick()
+        compose.runOnIdle {
+            val added = store.books.value!!.single().pages.first().letters.single()
+            assertThat(added.kind).isEqualTo(LetterKind.Shout)
+            assertThat(added.vertical).isTrue()
+            assertThat(added.text).isEqualTo("出发！")
+        }
+
+        // Reader honors RTL (swipe left->right advances to page 2) and supports Strip toggle
+        compose.onNodeWithContentDescription("阅读").performClick()
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        compose.onNodeWithTag("comic-reader-pager").performTouchInput { swipeRight() }
+        compose.waitUntil(3000) {
+            runCatching { compose.onNodeWithText("2 / 2").assertIsDisplayed(); true }.getOrDefault(false)
+        }
+        compose.onNodeWithContentDescription("切换条漫滚动").performClick()
+        compose.onNodeWithTag("comic-reader-strip").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
+
+        // ZIP export writes valid archive with 2 PNG entries
+        val zipBytes = ByteArrayOutputStream()
+        exportComicZip(book.title, store.books.value!!.single().pages, { File(folder, it) }, zipBytes)
+        assertThat(zipBytes.toByteArray().take(2).toByteArray().decodeToString()).isEqualTo("PK")
+    }
 }

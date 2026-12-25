@@ -1,5 +1,6 @@
 package net.pocketnai.domain.chat
 
+import net.pocketnai.domain.agent.AgentTools
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import net.pocketnai.domain.model.GenerationParams
@@ -7,9 +8,8 @@ import net.pocketnai.domain.model.ModelCatalog
 
 /** Normalized coordinates always refer to the whole original, never to a thumbnail. */
 internal object ReviewTools {
-    const val REGION = "inspect_comic_region"
-    const val IMAGE = "inspect_image"
-    const val INPAINT = "inpaint_image"
+    const val IMAGE = AgentTools.INSPECT_IMAGE
+    const val INPAINT = AgentTools.INPAINT_IMAGE
     const val MAX_CORRECTIONS = 2
 
     val rectangle = buildJsonObject {
@@ -17,30 +17,24 @@ internal object ReviewTools {
         put("description", "相对整图的矩形，左上为原点，坐标 0–1")
         val fields = listOf("left", "top", "right", "bottom")
         put("properties", buildJsonObject {
-            fields.forEach { put(it, buildJsonObject { put("type", "number") }) }
+            fields.forEach { put(it, buildJsonObject { put("type", "number"); put("minimum", 0); put("maximum", 1) }) }
         })
         put("required", JsonArray(fields.map(::JsonPrimitive)))
     }
     private fun field(type: String) = buildJsonObject { put("type", type) }
 
-    val region = ImageChatTools.function(REGION,
-        "查看当前漫画页局部高清校样，按需核对气泡、尾巴和遮挡。仅限审图授权，不修改页面或刷新版本。",
+    val image = ImageChatTools.function(IMAGE, "查看参考图或结果，可比较修改前的局部。",
         buildJsonObject {
-            put("book_id", field("string")); put("page", field("integer")); put("region", rectangle)
-        }, listOf("book_id", "page", "region"))
-    val image = ImageChatTools.function(IMAGE,
-        "按用户要求查看本对话已生成的图片或放大局部。ref_id 来自生图结果或 get_generation_settings，需用户同意。",
-        buildJsonObject { put("ref_id", field("string")); put("region", rectangle) }, listOf("ref_id"))
-    val inpaint = ImageChatTools.function(INPAINT,
-        "仅用户要求修图时，对本对话的 ref_id 做 NovelAI 矩形蒙版局部重绘。用原图尺寸，描述完整画面与修改目标，逐次确认。",
+            put("ref_id", field("string")); put("before_ref_id", field("string")); put("region", rectangle)
+        }, listOf("ref_id"))
+    val inpaint = ImageChatTools.function(INPAINT, "NovelAI 局部重绘，描述完整画面，每次确认。",
         buildJsonObject {
             put("ref_id", field("string")); put("region", rectangle)
-            put("prompt", field("string")); put("negative_prompt", field("string"))
-        }, listOf("ref_id", "region", "prompt", "negative_prompt"))
+            for (key in listOf("model", "prompt", "negative_prompt", "seed", "characters", "use_coords"))
+                put(key, ImageChatTools.imageFields.getValue(key))
+        }, listOf("ref_id", "region", "prompt"))
 
-    @Serializable data class Zoom(val book_id: String, val page: Int, val region: Area)
-    @Serializable data class Inspect(val ref_id: String, val region: Area? = null)
-    @Serializable private data class Repair(val ref_id: String, val region: Area, val prompt: String, val negative_prompt: String)
+    @Serializable data class Inspect(val ref_id: String, val region: Area? = null, val before_ref_id: String? = null)
     data class RepairPlan(val source: ChatReferenceCandidate, val region: Area, val params: GenerationParams)
 
     fun source(chat: ChatConversation, ref: String) =
@@ -54,20 +48,24 @@ internal object ReviewTools {
     }
 
     fun repair(call: ToolCall, chat: ChatConversation, base: GenerationParams): RepairPlan {
-        val request = ComicTools.parse { Json.decodeFromString<Repair>(call.arguments) }
-        val source = source(chat, request.ref_id)
-        val region = request.region
-        checkMask(region, base)
+        val request = ComicTools.parse {
+            Json.parseToJsonElement(call.arguments).jsonObject.also { args ->
+                require(args.keys.all { it in setOf("ref_id", "region", "prompt", "negative_prompt", "model", "seed", "characters", "use_coords") })
+            }
+        }
+        val source = source(chat, request.string("ref_id") ?: throw ChatFailure("请提供 ref_id"))
+        val region = ComicTools.parse { Json.decodeFromJsonElement<Area>(request.getValue("region")) }
         val size = chat.entries.firstNotNullOfOrNull { entry ->
             entry.images.find { it.relativePath == source.relativePath }?.let { it.width to it.height }
                 ?: entry.attachments.find { it.relativePath == source.relativePath }?.let { it.width to it.height }
         } ?: throw ChatFailure("原图尺寸不可用")
         // Keep the source aspect ratio so the approved mask cannot drift onto another subject.
         val args = buildJsonObject {
-            put("prompt", request.prompt); put("negative_prompt", request.negative_prompt)
+            (request - "ref_id" - "region").forEach { (key, value) -> put(key, value) }
             put("width", size.first); put("height", size.second)
         }
-        val params = ImageChatTools.parse(call.copy(name = "generate_image", arguments = args.toString()), base)
+        val params = ImageChatTools.parse(call.copy(name = AgentTools.GENERATE_IMAGE, arguments = args.toString()), base)
+        checkMask(region, params)
         return RepairPlan(source, region, params)
     }
 }

@@ -57,8 +57,14 @@ internal fun TransferPage(book: ComicBook, index: Int, store: ComicStore, close:
 }
 
 @Composable
-internal fun PageStrip(book: ComicBook, index: Int, store: ComicStore, modifier: Modifier, select: (ComicPage) -> Unit) {
-    val strip = rememberLazyListState()
+internal fun PageStrip(
+    book: ComicBook,
+    index: Int,
+    store: ComicStore,
+    modifier: Modifier,
+    select: (ComicPage) -> Unit,
+    strip: LazyListState = rememberLazyListState(),
+) {
     val haptics = rememberPocketHaptics()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var from by remember(book) { mutableIntStateOf(-1) }

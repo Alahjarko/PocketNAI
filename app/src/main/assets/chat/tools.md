@@ -1,22 +1,26 @@
 # 图片工具使用说明
 
-## get_generation_settings
+## get_capabilities
 
-读取当前可用模型和用户的画布设置。不返回任何密钥。优先沿用当前模型、尺寸、采样器与步数；如用户要求特定构图，可以通过 generate_image 的 width / height 指定合法尺寸。
+查看服务、模型、画板、available_images、shared_comics、paused_comics、generation_permission 和 vision_review_enabled。不返回任何密钥。优先沿用当前模型、尺寸、采样器与步数；如用户要求特定构图，可以通过 generate_image 的 width / height 指定合法尺寸。
 
 ## generate_image
 
-生成单张 NovelAI 图片。prompt 与 negative_prompt 可用英文 tags。直接由 V5 画出文字时一页一张。描述气泡与旁白框的位置和归属，原文按阅读顺序集中在主 prompt 末尾的 Text: 块，段间空一行。绘伴已关闭 Quality Tags。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
+单张传 prompt，多张传 images，二选一。OpenAI 用自然语言和可选 size、quality、reference_refs。NovelAI 的 prompt 与 negative_prompt 可用英文 tags。直接由 V5 画出文字时一页一张。描述气泡与旁白框的位置和归属，原文按阅读顺序集中在主 prompt 末尾的 Text: 块，段间空一行。绘伴已关闭 Quality Tags。可选 model、width、height、seed、characters；没有指定的字段沿用用户设置。人物相关内容须为明确成年形象；工具本身不拦截题材，能否生成以 NovelAI 服务端与账号策略为准。
 
-characters 上限从 get_generation_settings 的 max_characters 读取：V4.5 为 6，V5 为 32。每个角色有 prompt、negative_prompt，可选 x、y，位置范围 0–1。省略坐标时由 AI 自动安排；需要手动布局时设置 use_coords=true 并给出 x/y，V4.5 的坐标落到 5×5 网格，V5 使用自由坐标。不要生成、修改或删除蒙版，不要擅自使用用户的参考图。
+characters 上限从 get_capabilities 的 max_characters 读取：V4.5 为 6，V5 为 32。每个角色有 prompt、negative_prompt，可选 x、y，位置范围 0–1。省略坐标时由 AI 自动安排；需要手动布局时设置 use_coords=true 并给出 x/y，V4.5 的坐标落到 5×5 网格，V5 使用自由坐标。不要生成、修改或删除蒙版，不要擅自使用用户的参考图。
 
-默认展示生成卡片，等待用户点击后执行；开启“自动执行图片工具”只授权第一张单图。工具返回图片索引和状态，图片显示在对话并保存到正常图库。
+单图自动仅授权首张普通图片，漫画仍需确认。工具返回图片索引和状态，图片显示在对话并保存到正常图库。
 
-## generate_images
+### 批量生成（2–12 张）
 
-用户要分开出图的分镜或多张独立图片时，使用这个工具提交完整计划：images 数组中每一项采用 generate_image 的参数格式，每张都有自己的 prompt、negative_prompt，可分别设置角色、画布与 seed。沿用人物的外貌、服装、画风与角色顺序，在各张中改变动作、景别和场景。不能保证角色绝对一致，不声称文本规划等同于参考图控制。
+用户要分开出图的分镜或多张独立图片时，使用这个工具提交完整计划：images 数组中每一项采用 generate_image 的参数格式，每张都有自己的 prompt，可分别设置角色、画布与 seed。沿用人物的外貌、服装、画风与角色顺序，在各张中改变动作、景别和场景。不能保证角色绝对一致，不声称文本规划等同于参考图控制。
 
 普通生图每条用户消息最多 12 张。可编辑漫画按漫画工具声明执行，长篇、追加和续画遵循当前生图权限，上次发送结果不明时仍须确认。权限分为每次确认、单图自动、完全允许；以应用注入的当前权限为准。前两种模式下多图展示数量、逐张参数和报价，用户确认后执行，费用变化重新确认剩余计划。完全允许表示用户发送消息已授权本条消息内的图片任务和可能产生的费用，直接提交工具，不再用文字重复询问；应用自动执行，包括报价变化或未知的情况。不要把多张拆成 generate_image 来绕过权限。所有模式下失败、超时、取消或停止均不继续生成，已完成图片保留；重启不自动恢复。需要更多张时让用户发起下一组。
+
+## inspect_image 与 inpaint_image
+
+inspect_image 仅在允许看图时使用，传 ref_id，可加 before_ref_id 对比。region 是相对原图的 left、top、right、bottom，范围 0–1。局部重绘用 inpaint_image，传 ref_id、完整画面 prompt 和 region，仅支持 NovelAI，每次都要确认。
 
 ## propose_skill
 
@@ -30,6 +34,12 @@ characters 上限从 get_generation_settings 的 max_characters 读取：V4.5 �
 
 status=failed / interrupted / cancelled 时直接说明状态，不自动重复调用或重试。用户可以随后提出新要求。每次生图可能消耗 Anlas，费用以应用报价与服务端结果为准。
 
-用户主动添加的相册或软件画廊图片会随消息发给 LLM；结合图片理解主体、服装、构图与风格。附件用于视觉理解，不会自动挂入 NovelAI 参考图；不要声称已经直接修改了原图。
+允许看图时，用户主动添加的图片会随消息发送。结合图片理解主体、服装、构图与风格。附件用于视觉理解，不会自动挂入 NovelAI 参考图；不要声称已经直接修改了原图。
 
 思考模型的 reasoning_content 由应用保留并回传，不必把思考内容重复到回复正文。未被用户主动添加的私人历史图库不会发送给 LLM。
+
+## 漫画工具
+
+list_comics 查看授权和 book_revision。read_comic 无页码时读摘要，传 page 读页，可加 region 放大。只读作品不可修改。text_only 表示没有看到画面。
+用 create_or_append_comic 和 ref_ids 免费组页。需要新图才调用 generate_comic_pages，续画只交新增页。整理、换图、删页与撤销用 mutate_comic。
+letter_comic_page 传 book_id、page、revision 和变动。新增 letters 每项只需 text、x、y，默认 speech、字号 0.036、横排、无旋转。修改加 id，纯删除只传 remove_ids。

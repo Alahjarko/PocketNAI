@@ -107,7 +107,7 @@ import androidx.compose.ui.text.AnnotatedString
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenImage: (String, List<String>) -> Unit,
-    onOpenComic: (String) -> Unit = {}) {
+    onOpenComic: (String) -> Unit = {}, onOpenSettings: (() -> Unit)? = null) {
     // Streaming chunks belong to their own lazy item, not the header/editor/history.
     val chrome = remember(viewModel) { viewModel.state.map { it.copy(partial = null) }.distinctUntilChanged() }
     val state by chrome.collectAsStateWithLifecycle(initialValue = viewModel.state.value.copy(partial = null))
@@ -447,10 +447,18 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                             }
                                             Text("开始前先连接模型", style = MaterialTheme.typography.titleMedium)
                                             Text(
-                                                "请在设置 → 连接与人格配置提供商和模型",
+                                                "配置对话模型提供商与人格后即可开始协作创作",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
+                                            if (onOpenSettings != null) {
+                                                Spacer(Modifier.height(4.dp))
+                                                FilledTonalButton(onClick = onOpenSettings) {
+                                                    Icon(Icons.Default.Tune, null, Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("前往连接与人格")
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -613,6 +621,14 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                             } else Button({ viewModel.confirmReplacement(pending.id, true) },
                                                 Modifier.testTag("comic-replace")) { Text(if (batch) "全部替换" else "替换底图") }
                                         }
+                                    } else if (pending.appendPages > 0) {
+                                        Text("《${pending.title}》 · 追加 ${pending.appendPages} 页", style = MaterialTheme.typography.titleMedium)
+                                        Text("使用已有图片组装页面，不消耗生图额度", style = MaterialTheme.typography.bodyMedium)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton({ viewModel.confirmComic(pending.id, ComicReview.Cancel) }) { Text("取消") }
+                                            Button({ viewModel.confirmComic(pending.id, ComicReview.Text) },
+                                                Modifier.testTag("comic-append")) { Text("允许追加") }
+                                        }
                                     } else if (pending.outline) {
                                         Text("《${pending.title}》 · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)
                                         Text("本轮向 ${pending.model} 发送画风、分镜和台词节选", style = MaterialTheme.typography.bodyMedium)
@@ -623,12 +639,21 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
                                         }
                                     } else {
                                         Text("${pending.title} · ${pending.pages} 页", style = MaterialTheme.typography.titleMedium)
-                                        Text("审图会把本轮漫画校样发给 ${pending.model}", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            if (config.visionReviewEnabled) "审图会把本轮漫画校样发给 ${pending.model}"
+                                            else "当前已关闭看图审图，仅向 ${pending.model} 发送文字与布局数据",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             TextButton({ viewModel.confirmComic(pending.id, ComicReview.Cancel) }) { Text("取消") }
-                                            TextButton({ viewModel.confirmComic(pending.id, ComicReview.Text) }) { Text("仅排字") }
-                                            Button({ viewModel.confirmComic(pending.id, ComicReview.Vision) },
-                                                Modifier.testTag("comic-approve")) { Text("审图排字") }
+                                            if (config.visionReviewEnabled) {
+                                                TextButton({ viewModel.confirmComic(pending.id, ComicReview.Text) }) { Text("仅排字") }
+                                                Button({ viewModel.confirmComic(pending.id, ComicReview.Vision) },
+                                                    Modifier.testTag("comic-approve")) { Text("审图排字") }
+                                            } else {
+                                                Button({ viewModel.confirmComic(pending.id, ComicReview.Text) },
+                                                    Modifier.testTag("comic-approve")) { Text("仅排字") }
+                                            }
                                         }
                                     }
                                 }
@@ -894,6 +919,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
             onSelectEffort = { effort -> viewModel.updateActiveModel(thinkingEffort = effort) },
             onUpdateContextTokens = { tokens -> viewModel.updateActiveModel(contextTokens = tokens) },
             onOpenModelPicker = { modelsOpen = true },
+            onOpenSettings = onOpenSettings,
             onDismiss = { contextSheetOpen = false },
         )
     }

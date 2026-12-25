@@ -10,6 +10,7 @@ import kotlinx.serialization.json.*
 import net.pocketnai.core.AppError
 import net.pocketnai.core.ErrorCode
 import net.pocketnai.di.AppContainer
+import net.pocketnai.domain.agent.AgentTools
 import net.pocketnai.domain.chat.ChatFailure
 import net.pocketnai.domain.chat.Area
 import net.pocketnai.domain.chat.ComicTools
@@ -60,9 +61,9 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
                 put("sizes", JsonArray(OpenAiImageParams.SIZE_PRESETS.filter { it != "auto" }.map(::JsonPrimitive)))
                 put("qualities", JsonArray(OpenAiImageParams.QUALITIES.map(::JsonPrimitive))) })
         })
-        put("mode", "submit_image_task or submit_image_batch (2–12, see automatic_tools). Current draft references are never attached.")
+        put("mode", "generate_image (prompt or images, 2–12 per batch, see automatic_tools). Current draft references are never attached.")
         put("references", "Use ref_id from available_images (user-selected gallery images, in selection order) or get_image_result. NovelAI: img2img_ref and up to 6 precise_refs (V5 strength 0–5, V4.5 0–1) OR up to 4 vibe_refs (V4.5). OpenAI: up to 16 reference_refs.")
-        put("workflow", "submit_image_task once -> get_image_task -> get_image_result; confirmation in PocketNAI unless explicitly allowed for this connection")
+        put("workflow", "generate_image once -> get_image_task -> get_image_result; confirmation in PocketNAI unless explicitly allowed for this connection")
         put("result", "MCP image plus image_url and markdown for a large picture in the final reply. Copy the returned markdown exactly. Preview up to 1536px; full original remains in PocketNAI gallery.")
     }
     private fun secrets() = listOfNotNull(container.credentialStore.load()?.token, container.openAiImageSettings.apiKey()).filter { it.isNotBlank() }
@@ -119,15 +120,16 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
                     if (params.characters.isEmpty()) "" else " · ${params.characters.size} 个独立角色 · ${if (params.useCharacterCoordinates) "手动站位" else "AI 布局"}",
                 quote, McpNovelAiParams.characterDetails(params), references, sourceIds, nai = params, account = account)
         } else if (provider == "openai") {
-            if (arguments.keys.any { it in setOf("negative_prompt", "width", "height", "seed", "characters", "use_coords") })
+            if (arguments.keys.any { it in setOf("negative_prompt", "seed", "characters", "use_coords") })
                 throw McpToolFailure("OpenAI 请使用 size 和 quality；独立角色、排除词和 Seed 仅适用于 NovelAI")
             val key = container.openAiImageSettings.apiKey() ?: throw McpToolFailure("请先配置 OpenAI 生图密钥")
             val base = container.openAiImageViewModel.state.value.draft.params
-            val params = base.copy(prompt = prompt, model = string("model") ?: base.model,
+            val defaults = base.copy(prompt = prompt, model = string("model") ?: base.model,
                 size = string("size") ?: base.size.takeIf { it != "auto" } ?: "1024x1024",
                 quality = string("quality") ?: base.quality, count = 1, outputFormat = "png")
-            val payload = JsonObject(arguments - "request_id" - "provider" - "size")
-            val parsed = ImageChatTools.parseOpenAiWithReferences(ToolCall("mcp", "generate_image", payload.toString()), params, available)
+            val payload = JsonObject(arguments - "request_id" - "provider")
+            val parsed = ImageChatTools.parseOpenAiWithReferences(ToolCall("mcp", AgentTools.GENERATE_IMAGE, payload.toString()), defaults, available)
+            val params = parsed.params
             val references = container.prepareImageReferences(parsed.references, null)
             params.validate(references.size)?.let { throw McpToolFailure(it) }
             Plan(provider, prompt, "", "${params.modelLabel} · ${params.size} · ${params.quality} · PNG · 1 张 · 参考 ${references.size} 张",

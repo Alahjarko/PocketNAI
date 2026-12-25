@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import net.pocketnai.BuildConfig
 import net.pocketnai.data.account.AccountAdder
@@ -30,6 +31,7 @@ import net.pocketnai.data.proxy.PublicProxyNodes
 import net.pocketnai.data.repo.AccountBalanceRepository
 import net.pocketnai.data.repo.AnlasLedgerRepository
 import net.pocketnai.data.repo.FavoriteImageRepository
+import net.pocketnai.data.repo.GenerationEvent
 import net.pocketnai.data.repo.GenerationRepository
 import net.pocketnai.data.repo.PromptFavoriteRepository
 import net.pocketnai.data.security.CredentialStore
@@ -43,7 +45,12 @@ import net.pocketnai.domain.auth.AccessKeyDeriver
 import net.pocketnai.domain.auth.NovelAiAccessKeyDeriver
 import net.pocketnai.domain.billing.AnlasCostCalculator
 import net.pocketnai.domain.billing.NovelAiPaidAnlasFormula
+import net.pocketnai.domain.model.ReferenceImage
+import net.pocketnai.domain.openai.OpenAiImageDraft
+import net.pocketnai.domain.openai.OpenAiImageParams
 import net.pocketnai.domain.prompt.TagSuggestionSource
+import net.pocketnai.domain.safety.SfwPolicy
+import net.pocketnai.domain.task.BackgroundTasks
 import net.pocketnai.data.settings.SettingsStore
 import net.pocketnai.ui.state.GenerationDraftStore
 import net.pocketnai.ui.state.GenerationPreviewStore
@@ -212,6 +219,43 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
     val openAiImageViewModel by lazy {
         net.pocketnai.ui.openai.OpenAiImageViewModel(openAiImageSettings, openAiImageRepository,
             referenceImageProcessor, generateViewModel, draftStore, awaitStartup = ::awaitStartup, backgroundTasks = backgroundTasks)
+    }
+
+    internal suspend fun generateOpenAiForComic(
+        prompt: String, model: String, size: String, quality: String, references: List<ReferenceImage> = emptyList(),
+    ): String = withContext(Dispatchers.Main.immediate) {
+        val draft = OpenAiImageDraft(OpenAiImageParams(prompt, model, size, quality), references.toList())
+        draft.params.validate(draft.references.size)?.let { throw IllegalArgumentException(it) }
+        val revision = openAiImageSettings.keyRevision.value
+        fun checkAccess() {
+            check(openAiImageSettings.hasKey.value) { "请先在设置中保存 OpenAI API 密钥" }
+            check(openAiImageSettings.keyRevision.value == revision) { "OpenAI 密钥已改变，本张未发送" }
+            val sfw = settingsStore.sfwMode.value
+            check(!SfwPolicy.blocks(sfw, prompt)) { SfwPolicy.BLOCK_MESSAGE }
+            check(!sfw || draft.references.none { it.sensitiveSource }) { "参考图受 SFW 模式保护" }
+        }
+        checkAccess()
+        generateViewModel.withExternalGeneration({ error("另一个图片任务正在执行，请等待完成") }) {
+            val background = backgroundTasks.begin(BackgroundTasks.Kind.OPEN_AI_IMAGE) {}
+            try {
+                background.awaitReady()
+                var path: String? = null
+                generateViewModel.generationCoordinator.runOpenAi(openAiImageRepository, draft, beforeSend = {
+                    background.ensureRunning()
+                    checkAccess()
+                }) { event ->
+                    when (event) {
+                        is GenerationEvent.Final -> path = event.image.privateFilePath
+                        is GenerationEvent.FatalError -> error(event.error.detail ?: "OpenAI 图片生成未完成，未重试")
+                        is GenerationEvent.ItemError -> error(event.error.detail ?: "OpenAI 图片保存失败，未重试")
+                        else -> Unit
+                    }
+                }
+                checkNotNull(path) { "没有收到最终图片，未自动重试" }
+            } finally {
+                background.close()
+            }
+        }
     }
 
     suspend fun prepareImageReferences(

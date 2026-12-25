@@ -139,6 +139,7 @@ fun HomeScreen(
     onComics: ((String?) -> Unit)? = null,
     onOpenStatistics: (() -> Unit)? = null,
     onUseAsReference: ((net.pocketnai.domain.model.GalleryItem, net.pocketnai.domain.model.ReferenceRole) -> Unit)? = null,
+    onAskAssistant: ((net.pocketnai.domain.model.GalleryItem) -> Unit)? = null,
 ) {
     val container = LocalAppContainer.current
     val galleryViewModel: GalleryViewModel = viewModel(
@@ -307,6 +308,7 @@ fun HomeScreen(
                                         supportsVibeTransfer = supportsVibe,
                                         searchFocusRequester = searchFocusRequester,
                                         onReuseItem = generateViewModel::reuseGalleryItem,
+                                        onAskAssistant = onAskAssistant,
                                         galleryViewModel = galleryViewModel,
                                         tabletLayout = tabletGallery,
                                         gridState = if (rightPaneCollapsed) fullGrid else splitGrid,
@@ -408,6 +410,7 @@ fun HomeScreen(
                 supportsVibeTransfer = supportsVibe,
                 searchFocusRequester = searchFocusRequester,
                 onReuseItem = generateViewModel::reuseGalleryItem,
+                onAskAssistant = onAskAssistant,
                 galleryViewModel = galleryViewModel,
                 gridState = if (rightPaneCollapsed) fullGrid else splitGrid,
                 onCancelQueued = generateViewModel::cancelQueuedTask,

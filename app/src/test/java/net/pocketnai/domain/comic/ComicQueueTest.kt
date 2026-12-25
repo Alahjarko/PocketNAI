@@ -6,6 +6,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.model.*
+import net.pocketnai.domain.openai.OpenAiImageParams
 import org.junit.Test
 
 class ComicQueueTest {
@@ -49,14 +50,47 @@ class ComicQueueTest {
         assertThat(fake.sent).isEqualTo(13)
     }
 
-    @Test fun singleImagePermissionUsesActualCountForAppends() = runBlocking {
+    @Test fun singleImagePermissionNeverApprovesComics() = runBlocking {
         val fake = Fake()
         val queue = ComicQueue(fake, ChatToolPermission.SINGLE_IMAGE) {}
-        queue.run(start(plan(listOf(single))), { error("unexpected confirmation") }, { true },
+        queue.run(start(plan(listOf(single))), { false }, { true },
             { _, _, _ -> }, {}, {}, {})
         queue.run(start(plan(listOf(grid), ComicMode.Panels)), { false }, { true },
             { _, _, _ -> }, {}, {}, {})
-        assertThat(fake.sent).isEqualTo(1)
+        assertThat(fake.sent).isEqualTo(0)
+    }
+
+    @Test fun openAiCheckpointResumesOnlyTheRemainingPageAndPreservesQuoteChecks() = runBlocking {
+        val openAi = OpenAiImageParams(prompt = "first")
+        val sent = mutableListOf<String>()
+        val fake = object : ChatImageGenerator by Fake() {
+            override fun openAiParams() = openAi
+            override suspend fun quoteOpenAi(params: OpenAiImageParams, references: List<ReferenceImage>) =
+                ChatImageQuote("offline", usdMin = 0.1, usdMax = 0.2)
+            override suspend fun generateOpenAi(params: OpenAiImageParams, references: List<ReferenceImage>,
+                account: String?, beforeSend: suspend () -> Unit, onImage: (ChatImage) -> Unit): List<ChatImage> {
+                beforeSend()
+                sent += params.prompt
+                return listOf(ChatImage("second", "second.png", 1024, 1024)).onEach(onImage)
+            }
+        }
+        val plan = plan(listOf(single, single))
+        val work = ComicWork("chat", plan.draft, ComicMode.Page, emptyList(), emptyList(), listOf(
+            ImageChatTools.ParsedOpenAiItem(openAi), ImageChatTools.ParsedOpenAiItem(openAi.copy(prompt = "second"))))
+        val paused = ComicCheckpoint(work, paths = listOf("first.png"), attached = 1, uncertain = true)
+        val restored = Json.decodeFromString<ComicCheckpoint>(Json.encodeToString(paused))
+        var approvals = 0
+        var saved = restored
+        val outcome = ComicQueue(fake, ChatToolPermission.FULL) {}.run(restored, {
+            approvals++
+            check(it.completed == 1 && it.items.single().openAi?.prompt == "second")
+            true
+        }, { true }, { _, _, _ -> }, {}, { saved = it }, {})
+        assertThat(approvals).isEqualTo(1)
+        assertThat(outcome.status).isEqualTo("succeeded")
+        assertThat(sent).containsExactly("second")
+        assertThat(saved.completePages().map { it.fullArt }).containsExactly("first.png", "second.png").inOrder()
+        assertThat(saved.uncertain).isFalse()
     }
 
     @Test fun hundredPagesOneApprovalAndNoChangeToOrdinaryTools() = runBlocking {

@@ -13,7 +13,7 @@ class OpenAiResponsesTest {
     private val token = "fake-openai-key"
     private val hello = wireMessage("user", "你好")
     private val message = """{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"你好呀"}]}"""
-    private val call = """{"type":"function_call","id":"fc_1","name":"get_generation_settings","arguments":"{}","call_id":"call_1","status":"completed"}"""
+    private val call = """{"type":"function_call","id":"fc_1","name":"get_capabilities","arguments":"{}","call_id":"call_1","status":"completed"}"""
     private val answer = """{"status":"completed","output":[$message],"usage":{"input_tokens":99,"output_tokens":20,"output_tokens_details":{"reasoning_tokens":12}}}"""
 
     private fun client(server: MockWebServer) = OpenAiCompatibleChatClient(
@@ -152,11 +152,12 @@ class OpenAiResponsesTest {
             add(ComicTools.generate(ComicMode.Page))
             add(ComicTools.resume)
             add(ComicProjectTools.list)
-            add(ComicProjectTools.outline)
-            add(ComicProjectTools.edit)
+            add(ComicTools.assemble)
+            add(ComicProjectTools.mutate)
             add(ComicTools.read)
             add(ComicTools.letter)
-            add(ComicTools.replace)
+            add(ReviewTools.image)
+            add(ReviewTools.inpaint)
         }
         val converted = OpenAiResponses.request(config, listOf(hello), tools).getValue("tools").jsonArray
         assertThat(converted).hasSize(tools.size)

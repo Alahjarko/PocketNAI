@@ -440,7 +440,7 @@ internal fun ChatSkillEditorSheet(
                     onValueChange = { body = it; localError = null },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
                     label = { Text("技能指南正文（Markdown）") },
-                    placeholder = { Text("# 技能规范\n写出分步操作要求、标签组织顺序以及如何配合 get_generation_settings / propose_prompt_edit / generate_image 等工具…") },
+                    placeholder = { Text("# 技能规范\n写出分步操作要求、标签组织顺序以及如何配合 get_capabilities / propose_prompt_edit / generate_image 等工具…") },
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),

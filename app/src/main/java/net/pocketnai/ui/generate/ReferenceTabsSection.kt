@@ -199,6 +199,14 @@ fun ReferenceTabsSection(
                 }
             }
 
+            if (!state.supportsVibeTransfer) {
+                Text(
+                    text = "Vibe 风格迁移仅 V4.5 系列模型支持；当前模型支持图生图与 Precise 参考。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             AnimatedContent(
                 targetState = tab,
                 label = "reference-panel",

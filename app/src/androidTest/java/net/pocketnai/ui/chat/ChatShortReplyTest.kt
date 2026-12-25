@@ -449,7 +449,7 @@ class ChatShortReplyTest {
             // The saved FULL mode is exercised through the real settings UI and ViewModel.
             compose.runOnUiThread { agentSettings = true }
             compose.onNodeWithText("人格与工具权限").performScrollTo().performClick()
-            compose.onNodeWithText("完全允许").performScrollTo().performClick()
+            compose.onNodeWithText("全自动").performScrollTo().performClick()
             compose.onNodeWithText("保存").performClick()
             assertThat(fixture.savedPermission()).isEqualTo(net.pocketnai.domain.chat.ChatToolPermission.FULL)
             compose.onNodeWithContentDescription("返回设置").performClick()

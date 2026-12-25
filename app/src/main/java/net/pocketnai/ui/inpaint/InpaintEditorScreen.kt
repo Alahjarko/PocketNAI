@@ -26,6 +26,7 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -245,7 +246,6 @@ fun InpaintEditorScreen(
         panY = viewPan.y,
     )
 
-    val currentTransform by rememberUpdatedState(transform)
     val currentIsErase by rememberUpdatedState(isErase)
     val currentBrushRadius by rememberUpdatedState(brushRadius)
     val currentViewSize by rememberUpdatedState(viewSize)
@@ -387,14 +387,20 @@ fun InpaintEditorScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .onSizeChanged { viewSize = it },
+                    .onSizeChanged { if (it.width > 0 && it.height > 0) viewSize = it },
             ) {
+                val measuredSize = IntSize(constraints.maxWidth, constraints.maxHeight)
+                LaunchedEffect(measuredSize) {
+                    if (measuredSize.width > 0 && measuredSize.height > 0 && viewSize != measuredSize) {
+                        viewSize = measuredSize
+                    }
+                }
                 if (baseBitmap == null) {
                     CenteredHint(stringResource(R.string.error_reference_decode_failed))
                 } else {
@@ -405,7 +411,7 @@ fun InpaintEditorScreen(
                                 if (isCtrlPressed) {
                                     val factor = 1.15f.pow((-deltaY).coerceIn(-3f, 3f))
                                     val nextZoom = (currentZoom * factor).coerceIn(1f, MaskGeometry.MAX_VIEW_ZOOM)
-                                    val vsize = currentViewSize
+                                    val vsize = currentViewSize.takeIf { it.width > 0 && it.height > 0 } ?: measuredSize
                                     val (clampedX, clampedY) = MaskGeometry.clampPan(
                                         bitmapWidth = maskSize.width,
                                         bitmapHeight = maskSize.height,
@@ -441,8 +447,8 @@ fun InpaintEditorScreen(
                                             PointerEventType.Move,
                                             PointerEventType.Press,
                                             -> {
-                                                if (isHoverCapable && change != null) {
-                                                    hoverPosition = change.position
+                                                if (isHoverCapable) {
+                                                    hoverPosition = change!!.position
                                                     hoverIsEraser = change.type == PointerType.Eraser || event.buttons.isSecondaryPressed
                                                 } else {
                                                     hoverPosition = null
@@ -450,8 +456,8 @@ fun InpaintEditorScreen(
                                                 }
                                             }
                                             PointerEventType.Release -> {
-                                                if (isHoverCapable && change != null) {
-                                                    hoverPosition = change.position
+                                                if (isHoverCapable) {
+                                                    hoverPosition = change!!.position
                                                     hoverIsEraser = change.type == PointerType.Eraser
                                                 } else {
                                                     hoverPosition = null
@@ -469,6 +475,16 @@ fun InpaintEditorScreen(
                             }
                             .pointerInput(maskSize) {
                                 val touchSlop = viewConfiguration.touchSlop
+                                fun activeTransform() =
+                                    MaskGeometry.zoomedFit(
+                                        bitmapWidth = maskSize.width,
+                                        bitmapHeight = maskSize.height,
+                                        viewWidth = size.width.toFloat(),
+                                        viewHeight = size.height.toFloat(),
+                                        zoom = currentZoom,
+                                        panX = currentPan.x,
+                                        panY = currentPan.y,
+                                    )
                                 awaitEachGesture {
                                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                                     val isSecondaryDrag = currentEvent.buttons.isSecondaryPressed
@@ -477,7 +493,7 @@ fun InpaintEditorScreen(
                                     if (isSecondaryDrag) {
                                         firstDown.consume()
                                     }
-                                    val startTransform = currentTransform
+                                    val startTransform = activeTransform()
                                     val startPoint = startTransform.toBitmap(
                                         firstDown.position.x,
                                         firstDown.position.y,
@@ -511,12 +527,11 @@ fun InpaintEditorScreen(
                                             val zoomDelta = event.calculateZoom()
                                             val panDelta = event.calculatePan()
                                             val nextZoom = (currentZoom * zoomDelta).coerceIn(1f, MaskGeometry.MAX_VIEW_ZOOM)
-                                            val vsize = currentViewSize
                                             val (clampedX, clampedY) = MaskGeometry.clampPan(
                                                 bitmapWidth = maskSize.width,
                                                 bitmapHeight = maskSize.height,
-                                                viewWidth = vsize.width.toFloat(),
-                                                viewHeight = vsize.height.toFloat(),
+                                                viewWidth = size.width.toFloat(),
+                                                viewHeight = size.height.toFloat(),
                                                 zoom = nextZoom,
                                                 panX = currentPan.x + panDelta.x,
                                                 panY = currentPan.y + panDelta.y,
@@ -530,7 +545,7 @@ fun InpaintEditorScreen(
                                                 paintPastSlop = true
                                             }
                                             if (pointer.positionChanged()) {
-                                                val tf = currentTransform
+                                                val tf = activeTransform()
                                                 val pt = tf.toBitmap(
                                                     pointer.position.x,
                                                     pointer.position.y,
@@ -557,13 +572,23 @@ fun InpaintEditorScreen(
                                 }
                             },
                     ) {
+                        // Compute fit transform directly from DrawScope.size so Frame 0 never renders at unscaled 1:1!
+                        val drawTransform = MaskGeometry.zoomedFit(
+                            bitmapWidth = maskSize.width,
+                            bitmapHeight = maskSize.height,
+                            viewWidth = size.width,
+                            viewHeight = size.height,
+                            zoom = viewZoom,
+                            panX = viewPan.x,
+                            panY = viewPan.y,
+                        )
                         drawIntoCanvas { canvas ->
                             val native = canvas.nativeCanvas
                             val destination = android.graphics.RectF(
-                                transform.offsetX,
-                                transform.offsetY,
-                                transform.offsetX + maskSize.width * transform.scale,
-                                transform.offsetY + maskSize.height * transform.scale,
+                                drawTransform.offsetX,
+                                drawTransform.offsetY,
+                                drawTransform.offsetX + maskSize.width * drawTransform.scale,
+                                drawTransform.offsetY + maskSize.height * drawTransform.scale,
                             )
                             native.drawBitmap(baseBitmap, null, destination, bitmapPaint)
 
@@ -572,8 +597,8 @@ fun InpaintEditorScreen(
                             if (layerBounds.intersect(0f, 0f, size.width, size.height)) {
                                 val layer = native.saveLayer(layerBounds, overlayPaint)
                                 native.clipRect(layerBounds)
-                                native.translate(transform.offsetX, transform.offsetY)
-                                native.scale(transform.scale, transform.scale)
+                                native.translate(drawTransform.offsetX, drawTransform.offsetY)
+                                native.scale(drawTransform.scale, drawTransform.scale)
                                 committedPaths.forEach { (stroke, path) ->
                                     native.drawInk(stroke, path, dilation, inkPaint)
                                 }
@@ -586,9 +611,9 @@ fun InpaintEditorScreen(
 
                         // 滑块调参时的实时等比例笔刷预览圈。
                         if (previewAlpha > 0.01f) {
-                            val bmpRadius = MaskGeometry.bitmapRadius(brushRadius, transform)
+                            val bmpRadius = MaskGeometry.bitmapRadius(brushRadius, drawTransform)
                             val effectiveBmpRadius = if (isErase) bmpRadius else bmpRadius + dilation.coerceAtLeast(0f)
-                            val screenRadius = (effectiveBmpRadius * transform.scale).coerceAtLeast(2f)
+                            val screenRadius = (effectiveBmpRadius * drawTransform.scale).coerceAtLeast(2f)
                             val center = Offset(size.width / 2f, size.height / 2f)
                             val fillTint = if (isErase) {
                                 ComposeColor.White.copy(alpha = 0.25f * previewAlpha)
@@ -613,9 +638,9 @@ fun InpaintEditorScreen(
                         // 鼠标 / 手写笔悬停时的实时空心笔刷光标，严格匹配当前屏幕笔刷半径。
                         hoverPosition?.let { cursor ->
                             val cursorErase = currentStroke?.isErase ?: (isErase || hoverIsEraser)
-                            val bmpRadius = MaskGeometry.bitmapRadius(brushRadius, transform)
+                            val bmpRadius = MaskGeometry.bitmapRadius(brushRadius, drawTransform)
                             val effectiveBmpRadius = if (cursorErase) bmpRadius else bmpRadius + dilation.coerceAtLeast(0f)
-                            val screenRadius = (effectiveBmpRadius * transform.scale).coerceAtLeast(2f)
+                            val screenRadius = (effectiveBmpRadius * drawTransform.scale).coerceAtLeast(2f)
                             val strokeWidthPx = 1.5.dp.toPx()
                             drawCircle(
                                 color = ComposeColor.Black.copy(alpha = 0.55f),

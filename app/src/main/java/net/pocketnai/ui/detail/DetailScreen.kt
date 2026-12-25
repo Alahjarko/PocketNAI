@@ -573,6 +573,17 @@ fun DetailScreen(
                 },
                 revealed = revealedImageId == image.id,
                 initialScale = fullscreenInitialScale,
+                canSwipePrev = pagerState.currentPage > 0,
+                canSwipeNext = pagerState.currentPage < displayedIds.lastIndex,
+                onSwipePage = if (displayedIds.size > 1) {
+                    { delta ->
+                        val nextPage = (pagerState.currentPage + delta).coerceIn(0, displayedIds.lastIndex)
+                        if (nextPage != pagerState.currentPage) {
+                            displayedIds.getOrNull(nextPage)?.let(viewModel::ensureLoaded)
+                            scope.launch { pagerState.scrollToPage(nextPage) }
+                        }
+                    }
+                } else null,
             )
         }
     }
@@ -794,8 +805,8 @@ internal fun LazyListScope.detailInfoItems(
     item(key = "actions") {
         val context = LocalContext.current
         val detailHaptics = net.pocketnai.ui.motion.rememberPocketHaptics()
-        val cleanTitle = remember(generation.title) {
-            generation.title.trimEnd(',', ' ', '，', '、', ';').ifBlank { "生成图片" }
+        val cleanTitle = remember(generation.params.prompt, generation.title) {
+            net.pocketnai.domain.prompt.PromptTitle.displayTitle(generation.params.prompt, generation.title)
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(

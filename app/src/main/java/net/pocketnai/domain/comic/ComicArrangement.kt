@@ -6,8 +6,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal data class ArtworkSwap(val original: ComicPage, val paths: List<String>) {
     fun matches(page: ComicPage): Boolean {
-        val expected = if (original.fullArt != null) original.copy(fullArt = paths.singleOrNull() ?: return false)
-            else original.copy(pictures = paths)
+        val expected = if (original.isWholePage) original.copy(fullArt = paths.singleOrNull() ?: return false)
+            else original.withPanelImages(paths)
         return page == expected
     }
 }
@@ -25,8 +25,17 @@ internal data class ComicArrangement(
     val replacement: ComicPage? = null,
     val changeId: String? = null,
     val artwork: List<ArtworkSwap> = emptyList(),
+    val emptyCoverSlots: List<PanelSlot> = emptyList(),
 ) {
     val changesPages get() = displaced != null || artwork.isNotEmpty()
+
+    internal fun migrateSlots() = copy(
+        displaced = displaced?.migrateSlots(),
+        replacement = replacement?.migrateSlots(),
+        artwork = artwork.map { it.copy(original = it.original.migrateSlots()) },
+        emptyCoverSlots = if (emptyCover != null && emptyCoverSlots.isEmpty())
+            ComicPage(id = emptyCover, layout = Layout.Free).migrateSlots().panelSlots else emptyCoverSlots,
+    )
 
     fun restore(book: ComicBook, books: List<ComicBook>): ComicBook? {
         if (book.pages.map { it.id } != after || before.isEmpty()) return null
@@ -44,7 +53,8 @@ internal data class ComicArrangement(
             return book.copy(pages = pages, lastPage = selection, arrangement = null)
         }
         val restored = before.map { id ->
-            if (id == emptyCover) ComicPage(id = id, layout = Layout.Free) else byId[id] ?: return null
+            if (id == emptyCover) ComicPage(id = id, layout = Layout.Free, panelSlots = emptyCoverSlots)
+            else byId[id] ?: return null
         }
         val added = after - before.toSet()
         if (added.size != originals.size) return null
@@ -71,7 +81,8 @@ internal fun ComicBook.insertCopies(source: ComicBook, range: IntRange, afterPag
     val result = if (blank != null) added else pages.toMutableList().apply { addAll(afterPage, added) }
     val action = if (afterPage == pages.size && selected.size == source.pages.size) "合并" else "插页"
     return copy(pages = result, lastPage = added.first().id, arrangement = ComicArrangement(
-        action, pages.map { it.id }, result.map { it.id }, lastPage, source.id, selected.map { it.id }, blank?.id))
+        action, pages.map { it.id }, result.map { it.id }, lastPage, source.id, selected.map { it.id }, blank?.id,
+        emptyCoverSlots = blank?.panelSlots.orEmpty()))
 }
 
 internal fun ComicBook.moveRange(range: IntRange, toPage: Int): ComicBook {
@@ -87,8 +98,9 @@ internal fun ComicBook.moveRange(range: IntRange, toPage: Int): ComicBook {
 }
 
 // Only a pristine empty first page may be replaced when artwork arrives.
-internal fun ComicBook.blankCover(): ComicPage? = pages.singleOrNull()?.takeIf {
-    it == ComicPage(id = it.id, layout = Layout.Free)
+internal fun ComicBook.blankCover(): ComicPage? = pages.singleOrNull()?.takeIf { page ->
+    page.copy(panelSlots = emptyList()) == ComicPage(id = page.id, layout = Layout.Free) &&
+        (page.panelSlots.isEmpty() || page.panelSlots.singleOrNull()?.let { it == PanelSlot(id = it.id) } == true)
 }
 
 
@@ -111,7 +123,7 @@ internal fun ComicBook.replaceArtwork(changed: Map<Int, ComicPage>): ComicBook {
     val result = pages.toMutableList()
     val artwork = changed.map { (number, next) ->
         val old = pages[number - 1]
-        val swap = ArtworkSwap(old, next.fullArt?.let { listOf(it) } ?: next.pictures)
+        val swap = ArtworkSwap(old, if (next.isWholePage) listOf(requireNotNull(next.fullArt)) else next.pictures)
         require(next != old && swap.matches(next))
         result[number - 1] = next
         swap

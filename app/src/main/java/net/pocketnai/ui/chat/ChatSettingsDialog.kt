@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.pocketnai.domain.agent.ComicAccessLevel
 import net.pocketnai.domain.chat.*
 import net.pocketnai.ui.settings.*
 import java.util.UUID
@@ -69,11 +70,12 @@ fun ChatSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
 
 @Composable
 fun ChatPreferencesDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
+    val books by (viewModel.comicShelf?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(emptyList()) })
     val stored by viewModel.config.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     var config by remember { mutableStateOf(stored) }
     var editFile by remember { mutableStateOf<String?>(null) }
-    SettingsEditorSheet("人格与工具权限", Icons.Default.Face, onDismiss,
+    SettingsEditorSheet("人格与统一权限", Icons.Default.Face, onDismiss,
         saveEnabled = !state.busy, onSave = { viewModel.savePreferences(config) }) {
         SettingsSection("对话伙伴")
         SettingsCard {
@@ -82,21 +84,80 @@ fun ChatPreferencesDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
                     Modifier.fillMaxWidth(), label = { Text("伙伴名字") }, singleLine = true)
             }
         }
-        SettingsSection("工具权限") {
-            net.pocketnai.ui.common.InfoButton("每次确认：生成前核对计划。单图自动：仅第一张单图自动执行。完全允许：发送消息即授权普通生图（最多12张）、整单漫画（最多100页，含逐格出图、追加和续画）及已开启的搜索，可能产生Anlas和搜索费用，报价变化或未知时也不再询问。可随时停止后续任务；失败不重试，重启不续跑。")
+        SettingsSection("计费生图授权") {
+            net.pocketnai.ui.common.InfoButton("每次确认：生成前核对计划。仅单图自动：仅第一张单图自动执行。全自动：发送消息即授权普通生图（最多12张）、整单漫画（最多100页）及已开启的搜索，可能产生 Anlas 和搜索费用；局部重绘始终需要确认。失败不重试，重启不续跑。")
         }
         SettingsCard {
             ChatToolPermission.entries.forEachIndexed { index, permission ->
                 val selected = config.effectiveToolPermission == permission
-                Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).selectable(selected,
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).selectable(selected,
                     role = androidx.compose.ui.semantics.Role.RadioButton,
                     onClick = { config = config.copy(toolPermission = permission) }).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RadioButton(selected, onClick = null)
-                    Text(when (permission) { ChatToolPermission.ASK -> "每次确认"; ChatToolPermission.SINGLE_IMAGE -> "单图自动"; ChatToolPermission.FULL -> "完全允许" })
+                    Text(when (permission) {
+                        ChatToolPermission.ASK -> "每次确认"
+                        ChatToolPermission.SINGLE_IMAGE -> "仅单图自动"
+                        ChatToolPermission.FULL -> "全自动"
+                    })
                 }
                 if (index < ChatToolPermission.entries.lastIndex) HorizontalDivider(Modifier.padding(start = 56.dp, end = 16.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+            }
+        }
+        SettingsSection("看图审图权限")
+        SettingsCard {
+            ListItem(
+                headlineContent = { Text("允许看图审图") },
+                supportingContent = {
+                    Text(
+                        if (config.visionReviewEnabled) "允许助手查看附件、生成的复核图与漫画校样像素"
+                        else "已关闭：仅传递文字与结构元数据，不发送画面像素",
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = config.visionReviewEnabled,
+                        onCheckedChange = { config = config.copy(visionReviewEnabled = it) },
+                    )
+                },
+                modifier = Modifier.clickable { config = config.copy(visionReviewEnabled = !config.visionReviewEnabled) },
+                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+            )
+        }
+        val library = books.orEmpty()
+        if (library.isNotEmpty()) {
+            SettingsSection("漫画作品访问范围")
+            SettingsCard {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "与本机 MCP 共用同一三档权限：设为「只读」或「可编辑」的作品在本对话关联后无需每轮重复确认。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    library.forEachIndexed { index, book ->
+                        val level = config.comicAccess[book.id] ?: ComicAccessLevel.NONE
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "${book.title} · ${book.pages.size} 页",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            ComicAccessSelector(
+                                level = level,
+                                onSelect = { next ->
+                                    val updated = if (next == ComicAccessLevel.NONE) config.comicAccess - book.id
+                                    else config.comicAccess + (book.id to next)
+                                    config = config.copy(comicAccess = updated)
+                                },
+                            )
+                        }
+                        if (index < library.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        }
+                    }
+                }
             }
         }
         SettingsSection("人格与工具说明")

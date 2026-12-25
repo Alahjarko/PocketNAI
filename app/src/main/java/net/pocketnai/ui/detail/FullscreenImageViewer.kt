@@ -70,12 +70,19 @@ fun FullscreenImageViewer(
     onDismiss: () -> Unit,
     revealed: Boolean = false,
     initialScale: Float = MIN_SCALE,
+    canSwipePrev: Boolean = false,
+    canSwipeNext: Boolean = false,
+    onSwipePage: ((Int) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val visibilityAnim = remember { Animatable(0f) }
     var closing by remember { mutableStateOf(false) }
     var containerSize by remember { mutableStateOf(Size.Zero) }
     val dismissYAnim = remember { Animatable(0f) }
+    val swipeXAnim = remember { Animatable(0f) }
+    val latestCanPrev by androidx.compose.runtime.rememberUpdatedState(canSwipePrev)
+    val latestCanNext by androidx.compose.runtime.rememberUpdatedState(canSwipeNext)
+    val latestOnSwipe by androidx.compose.runtime.rememberUpdatedState(onSwipePage)
 
     LaunchedEffect(Unit) {
         visibilityAnim.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
@@ -115,6 +122,15 @@ fun FullscreenImageViewer(
         val scaleAnim = remember { Animatable(initialScale.coerceIn(MIN_SCALE, WHEEL_MAX_SCALE)) }
         val offsetXAnim = remember { Animatable(0f) }
         val offsetYAnim = remember { Animatable(0f) }
+
+        LaunchedEffect(imageFile) {
+            offsetXAnim.updateBounds(null, null)
+            offsetYAnim.updateBounds(null, null)
+            scaleAnim.snapTo(MIN_SCALE)
+            offsetXAnim.snapTo(0f)
+            offsetYAnim.snapTo(0f)
+            swipeXAnim.snapTo(0f)
+        }
 
         LaunchedEffect(Unit) {
             runCatching { focusRequester.requestFocus() }
@@ -156,11 +172,22 @@ fun FullscreenImageViewer(
                 .focusRequester(focusRequester)
                 .focusable()
                 .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown &&
-                        (event.key == Key.Escape || event.key == Key.Spacebar)
-                    ) {
-                        requestClose()
-                        true
+                    if (event.type == KeyEventType.KeyDown) {
+                        when {
+                            event.key == Key.Escape || event.key == Key.Spacebar -> {
+                                requestClose()
+                                true
+                            }
+                            scaleAnim.value <= MIN_SCALE + 0.02f && event.key == Key.DirectionLeft && latestCanPrev -> {
+                                latestOnSwipe?.invoke(-1)
+                                true
+                            }
+                            scaleAnim.value <= MIN_SCALE + 0.02f && event.key == Key.DirectionRight && latestCanNext -> {
+                                latestOnSwipe?.invoke(1)
+                                true
+                            }
+                            else -> false
+                        }
                     } else {
                         false
                     }
@@ -206,7 +233,12 @@ fun FullscreenImageViewer(
                 }
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { requestClose() },
+                        onTap = {
+                            // 放大浏览状态下轻点不再误退全屏（保留双击复原与 1x 轻点/下拉退出）。
+                            if (scaleAnim.value <= MIN_SCALE + 0.02f) {
+                                requestClose()
+                            }
+                        },
                         onDoubleTap = { tap ->
                             haptics.tick()
                             offsetXAnim.updateBounds(null, null)
@@ -287,6 +319,7 @@ fun FullscreenImageViewer(
                                         gestureMode = when {
                                             scaleAnim.value > 1.02f -> ViewerGestureMode.ZOOM_PAN
                                             abs(totalPan.y) > abs(totalPan.x) * 1.15f -> ViewerGestureMode.DISMISS
+                                            abs(totalPan.x) > abs(totalPan.y) * 1.15f && latestOnSwipe != null && (latestCanPrev || latestCanNext) -> ViewerGestureMode.SWIPE_PAGE
                                             else -> ViewerGestureMode.IGNORE
                                         }
                                         if (gestureMode != ViewerGestureMode.IGNORE) {
@@ -312,6 +345,15 @@ fun FullscreenImageViewer(
                                     ViewerGestureMode.DISMISS -> {
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         scope.launch { dismissYAnim.snapTo(dismissYAnim.value + pan.y) }
+                                        if (change.positionChanged()) change.consume()
+                                    }
+
+                                    ViewerGestureMode.SWIPE_PAGE -> {
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        val candidate = swipeXAnim.value + pan.x
+                                        val blocked = (candidate > 0f && !latestCanPrev) || (candidate < 0f && !latestCanNext)
+                                        val nextX = if (blocked) swipeXAnim.value + pan.x * 0.25f else candidate
+                                        scope.launch { swipeXAnim.snapTo(nextX) }
                                         if (change.positionChanged()) change.consume()
                                     }
 
@@ -363,6 +405,35 @@ fun FullscreenImageViewer(
                                 }
                             }
 
+                            ViewerGestureMode.SWIPE_PAGE -> {
+                                val vx = velocityTracker.calculateVelocity().x
+                                val dx = swipeXAnim.value
+                                val threshold = containerSize.width * 0.18f
+                                val goNext = (dx < -threshold || vx < -900f) && latestCanNext
+                                val goPrev = (dx > threshold || vx > 900f) && latestCanPrev
+                                when {
+                                    goNext -> {
+                                        haptics.tick()
+                                        latestOnSwipe?.invoke(1)
+                                    }
+                                    goPrev -> {
+                                        haptics.tick()
+                                        latestOnSwipe?.invoke(-1)
+                                    }
+                                    else -> {
+                                        scope.launch {
+                                            swipeXAnim.animateTo(
+                                                0f,
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             else -> Unit
                         }
                     }
@@ -386,7 +457,7 @@ fun FullscreenImageViewer(
                         scaleX = s
                         scaleY = s
                         alpha = vis
-                        translationX = offsetXAnim.value
+                        translationX = offsetXAnim.value + swipeXAnim.value
                         translationY = offsetYAnim.value + dismissYAnim.value
                     },
             )
@@ -398,6 +469,7 @@ private enum class ViewerGestureMode {
     UNDETERMINED,
     ZOOM_PAN,
     DISMISS,
+    SWIPE_PAGE,
     IGNORE,
 }
 

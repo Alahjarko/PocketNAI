@@ -56,7 +56,7 @@ class ComicPlanTest {
         val override = ComicTools.plan(call, ComicMode.Page, Layout.Pair)
         assertThat(override.draft.pages.map { it.layout }).containsExactly(Layout.Pair, Layout.Free).inOrder()
         assertThat(override.count).isEqualTo(2)
-        assertThat(ComicTools.generate(ComicMode.Panels).toString()).doesNotContain("composition")
+        assertThat(ComicTools.generate(ComicMode.Panels).toString()).contains("逐格拼页")
         assertThat(runCatching { plan(ComicMode.Panels, free) }.exceptionOrNull()).isInstanceOf(ChatFailure::class.java)
         for (invalid in listOf(free.replace("one", "Text: invalid"), free.replace("one", "“quoted line”"),
             """{"layout":"free","scenes":[],"negative_prompt":""}""")) {
@@ -106,7 +106,7 @@ class ComicPlanTest {
         }
         val tools = buildJsonArray { add(ComicTools.generate(ComicMode.Page)); add(ComicTools.read); add(ComicTools.letter) }
         val request = GeminiProtocol.request(LlmConfig(model = "gemini-test"), listOf(wireMessage("user", "漫画")), tools)
-        for (name in listOf("generate_comic", "read_comic_page", "letter_comic_page", "scenes", "avoid", "precise_refs"))
+        for (name in listOf("generate_comic_pages", "read_comic", "letter_comic_page", "scenes", "avoid", "precise_refs"))
             assertThat(request.toString()).contains(name)
     }
 }

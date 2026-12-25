@@ -96,7 +96,7 @@ class ChatVisionHttpTest {
 
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
             "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"analyzing image\"}]}}]}\n\n" +
-            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"It is a rose.\"},{\"functionCall\":{\"id\":\"fc1\",\"name\":\"get_generation_settings\",\"args\":{}},\"thoughtSignature\":\"sig-native\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4200,\"candidatesTokenCount\":120,\"thoughtsTokenCount\":300}}\n\n"
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"It is a rose.\"},{\"functionCall\":{\"id\":\"fc1\",\"name\":\"get_capabilities\",\"args\":{}},\"thoughtSignature\":\"sig-native\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4200,\"candidatesTokenCount\":120,\"thoughtsTokenCount\":300}}\n\n"
         ))
         val imgMsg = ChatProtocol.withImages(wireMessage("user", "分析"), listOf("data:image/jpeg;base64,dGVzdA=="))
         val reply = client.complete(cfg, secret, listOf(wireMessage("system", "sys"), imgMsg), ImageChatTools.schema)

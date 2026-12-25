@@ -44,10 +44,10 @@ class ComicProjectTest {
     }
 
     @Test fun insertRangeAndMoveUseFinalOneBasedPageAndKeepOriginalLayers() {
-        val inserted = edit("""{"action":"insert","book_id":"a","source_book_id":"b","first_page":2,"last_page":3,"to_page":2}""")
+        val inserted = edit("""{"action":"insert","book_id":"a","source_book_id":"b","source_revision":"${lower.orderRevision()}","first_page":2,"last_page":3,"to_page":2}""")
         assertThat(inserted.pages.take(4).map { it.fullArt }).containsExactly("a-0","b-1","b-2","a-1").inOrder()
         assertThat(inserted.arrangement!!.restore(inserted, listOf(inserted, lower))).isEqualTo(upper)
-        val extra = edit("""{"action":"insert","book_id":"a","source_book_id":"b","first_page":4,"to_page":4}""", listOf(inserted,lower))
+        val extra = edit("""{"action":"insert","book_id":"a","source_book_id":"b","source_revision":"${lower.orderRevision()}","first_page":4,"to_page":4}""", listOf(inserted,lower))
         assertThat(extra.pages[3].fullArt).isEqualTo("b-3")
         assertThat(extra.canInsert(lower, lower.pages.subList(2,4))).isFalse()
         val moved = edit("""{"action":"move","first_page":2,"last_page":4,"to_page":10}""")

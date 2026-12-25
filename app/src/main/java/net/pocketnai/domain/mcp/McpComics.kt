@@ -1,6 +1,7 @@
 package net.pocketnai.domain.mcp
 
 import kotlinx.serialization.json.*
+import net.pocketnai.domain.agent.AgentTools
 import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.comic.*
 
@@ -18,82 +19,59 @@ internal data class McpComicPlan(
     fun page(i: Int, paths: List<String>): ComicPage {
         require(paths.size == width(i))
         val page = draft.pages[i]
-        return if (mode == ComicMode.Page) page.copy(fullArt = paths.single())
-            else page.copy(pictures = List(4) { paths.getOrElse(it) { "" } })
+        return if (mode == ComicMode.Page) page.withWholeImage(paths.single())
+            else page.withPanelImages(List(4) { paths.getOrElse(it) { "" } })
     }
 }
 
 internal object McpComics {
-    const val DELETE = "delete_comic_page"
-    const val CREATE = "create_comic"
-    const val APPEND = "append_comic_pages"
-
-    private fun properties(tool: JsonObject) = tool.getValue("function").jsonObject
-        .getValue("parameters").jsonObject.getValue("properties").jsonObject
-
-    fun fields(name: String, requestId: JsonElement): JsonObject = buildJsonObject {
-        val generation = properties(ComicTools.generate(ComicMode.Page))
-        val page = generation.getValue("pages").jsonObject.getValue("items").jsonObject
-        val lettering = properties(ComicTools.letter)
-        put("request_id", requestId)
-        if (name != CREATE) put("book_id", generation.getValue("book_id"))
-        if (name != APPEND) {
-            put("title", generation.getValue("title"))
-            put("style", generation.getValue("style"))
+    fun parse(
+        name: String, args: JsonObject, previous: ComicBook?,
+        defaultMode: ComicMode = ComicMode.Page, preferred: Layout = Layout.Free,
+        defaultProvider: String = "novelai",
+    ): McpComicPlan = ComicTools.parse {
+        val generate = name == AgentTools.GENERATE_COMIC_PAGES
+        require(generate || name == AgentTools.CREATE_OR_APPEND_COMIC)
+        require(args.keys.all { it in setOf("book_id", "new_book", "title", "style", "mode", "reading_direction", "request_id", "pages") ||
+            (generate && it == "provider") })
+        args["new_book"]?.let {
+            require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null)
+            require(!it.boolean || ("book_id" !in args && previous == null))
         }
-        if (name == ComicTools.GENERATE) {
-            put("new_book", generation.getValue("new_book"))
-            put("action", buildJsonObject {
-                put("type", "string"); put("enum", buildJsonArray { add("generate"); add("replace"); add("undo") })
-            })
-            put("order_revision", buildJsonObject { put("type", "string") })
-            put("replacements", properties(ComicProjectTools.edit).getValue("replacements"))
+        if ("book_id" in args) require(args["book_id"] == JsonPrimitive(previous?.id ?: throw ChatFailure("请使用已有漫画编号")))
+        val provider = when (args["provider"]) {
+            null -> defaultProvider
+            JsonPrimitive("novelai") -> "novelai"
+            JsonPrimitive("openai") -> "openai"
+            else -> throw ChatFailure("不支持该生图服务")
         }
-        put("mode", buildJsonObject {
-            put("type", "string"); put("enum", buildJsonArray { add("page"); add("panels") })
-            put("description", "page (default): one image per page. panels: one per panel, fixed layout required.")
-        })
-        put("pages", buildJsonObject {
-            put("type", "array"); put("minItems", 1); put("maxItems", ComicTools.MAX_PAGES)
-            put("items", buildJsonObject {
-                put("type", "object"); put("additionalProperties", false)
-                put("properties", buildJsonObject {
-                    val generate = name == ComicTools.GENERATE
-                    page.getValue("properties").jsonObject.forEach { (key, field) ->
-                        if (generate || key in setOf("layout", "right_to_left", "scenes", "composition")) put(key, field)
-                    }
-                    if (!generate) put("ref_ids", buildJsonObject {
-                        put("type", "array"); put("minItems", 1); put("maxItems", 4)
-                        put("items", buildJsonObject { put("type", "string") })
-                        put("description", "One result or viewable gallery ref_id per image, in reading order. Never file paths.")
-                    })
-                    put("letters", lettering.getValue("letters")); put("avoid", lettering.getValue("avoid"))
-                })
-                put("required", buildJsonArray { add(if (name == ComicTools.GENERATE) "scenes" else "ref_ids") })
-            })
-        })
-    }
-
-    fun parse(name: String, args: JsonObject, previous: ComicBook?): McpComicPlan = ComicTools.parse {
-        val generate = name == ComicTools.GENERATE
+        val direction = when (args["reading_direction"]) {
+            null -> previous?.readingDirection ?: ReadingDirection.LTR
+            JsonPrimitive("ltr") -> ReadingDirection.LTR
+            JsonPrimitive("rtl") -> ReadingDirection.RTL
+            else -> throw ChatFailure("阅读方向请使用 ltr 或 rtl")
+        }
         val mode = when (args["mode"]) {
-            null, JsonPrimitive("page") -> ComicMode.Page
+            null -> defaultMode
+            JsonPrimitive("page") -> ComicMode.Page
             JsonPrimitive("panels") -> ComicMode.Panels
             else -> throw ChatFailure("mode 请使用 page 或 panels")
         }
         val title = if ("title" in args) with(ComicTools) { args.text("title", 80) }
-            else previous?.title ?: throw ChatFailure("新漫画需要 title")
+            else previous?.title ?: if ("pages" in args) "未命名漫画" else throw ChatFailure("新漫画需要 title")
         val style = if ("style" in args) with(ComicTools) { args.text("style", 4000, true) }
             else previous?.style.orEmpty()
-        if (name == CREATE && "pages" !in args)
-            return@parse McpComicPlan(ComicBook(title, style = style), mode, emptyList(), emptyList(), listOf(null))
+        if (!generate && previous == null && "pages" !in args)
+            return@parse McpComicPlan(ComicBook(title, style = style, readingDirection = direction), mode, emptyList(), emptyList(), listOf(null))
         val existing = mutableListOf<ComicPage>()
         val pages = args.getValue("pages").jsonArray
         require(pages.size in 1..ComicTools.MAX_PAGES)
         val overlays = mutableListOf<ComicEdit?>()
         val refs = mutableListOf<List<String>>()
         val rows = pages.mapIndexed { index, value ->
-            val row = value.jsonObject
+            val input = value.jsonObject
+            val row = if ("right_to_left" in input) input else
+                JsonObject(input + ("right_to_left" to JsonPrimitive(direction == ReadingDirection.RTL)))
             val layers = row["letters"]?.let { Json.decodeFromJsonElement<List<Layer>>(it) }.orEmpty()
             val avoid = row["avoid"]?.let { Json.decodeFromJsonElement<List<Area>>(it) }.orEmpty()
             require(layers.all { it.id == null } && avoid.size <= 32 && (layers.isNotEmpty() || avoid.isEmpty()))
@@ -119,16 +97,18 @@ internal object McpComics {
             }
         }
         if (!generate) {
-            val draft = previous?.copy(pages = existing) ?: ComicBook(title, style = style, pages = existing)
+            val draft = previous?.copy(pages = existing) ?: ComicBook(title, style = style, pages = existing, readingDirection = direction)
             return@parse McpComicPlan(draft, mode, emptyList(), refs, overlays)
         }
         val payload = buildJsonObject {
             put("title", title); put("style", style); put("pages", JsonArray(rows))
         }
-        val plan = ComicTools.plan(ToolCall("mcp", ComicTools.GENERATE, payload.toString()), mode)
-        val draft = previous?.copy(pages = plan.draft.pages) ?: plan.draft
-        val prompts = Json.parseToJsonElement(plan.batch.arguments).jsonObject.getValue("images").jsonArray.map {
-            JsonObject(it.jsonObject + ("provider" to JsonPrimitive("novelai")))
+        val plan = ComicTools.plan(ToolCall("comic", ComicTools.GENERATE, payload.toString()), mode, preferred)
+        val draft = previous?.copy(pages = plan.draft.pages) ?: plan.draft.copy(readingDirection = direction)
+        val prompts = plan.rows().map { row ->
+            if (provider == "openai") require(row.keys.all { it in setOf("prompt", "model", "size", "width", "height", "quality", "reference_refs") })
+            else require(row.keys.none { it in setOf("size", "quality", "reference_refs") })
+            JsonObject(row + ("provider" to JsonPrimitive(provider)))
         }
         McpComicPlan(draft, mode, prompts, refs, overlays)
     }

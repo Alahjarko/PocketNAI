@@ -68,7 +68,7 @@ class KimiReviewTest {
             assertThat(messages[3].string("reasoning_content")).isEqualTo("previous")
             assertThat(messages[5].string("reasoning_content")).isEqualTo("current")
             assertThat(messages[2].string("name")).isEqualTo("load_skill")
-            assertThat(messages[6].string("name")).isEqualTo(ComicTools.READ)
+            assertThat(messages[6].string("name")).isEqualTo("read_comic")
             assertThat(messages[7].string("name")).isEqualTo(ComicTools.READ)
             assertThat(messages.takeLast(3).map { it.string("role") }).containsExactly("tool", "tool", "user").inOrder()
             assertThat(messages.last()).isEqualTo(proof)

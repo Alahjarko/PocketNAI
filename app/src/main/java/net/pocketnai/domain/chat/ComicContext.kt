@@ -4,7 +4,7 @@ import kotlinx.serialization.json.*
 
 /** Request projection only. The book, conversation, branches and reference numbering stay intact. */
 internal object ComicContext {
-    private val operations = setOf(ComicTools.READ, ComicTools.LETTER, ComicTools.REPLACE, ReviewTools.REGION)
+    private val operations = setOf(ComicTools.READ, ComicTools.LETTER, net.pocketnai.domain.agent.AgentTools.MUTATE_COMIC)
 
     private data class PageResult(val book: String, val number: Int, val data: JsonObject) {
         val key get() = book to number

@@ -5,24 +5,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import net.pocketnai.data.comic.ComicStore
 import net.pocketnai.domain.comic.*
 import net.pocketnai.ui.LocalAppContainer
@@ -86,7 +85,11 @@ internal fun ComicScreen(
                                 ComicPaper(item.pages.first(), Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium))
                                 Text(item.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleMedium)
-                                Text("${item.pages.size} 页", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "${item.pages.size} 页" + if (item.readingDirection == ReadingDirection.RTL) " · 右向左" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
@@ -105,10 +108,21 @@ internal fun ComicScreen(
 }
 
 @Composable
-private fun ComicBar(title: String, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun ComicBar(
+    title: String,
+    back: () -> Unit,
+    onTitleClick: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            title,
+            Modifier.weight(1f).then(if (onTitleClick != null) Modifier.clickable { onTitleClick() } else Modifier),
+            style = MaterialTheme.typography.titleLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         actions()
     }
 }
@@ -121,7 +135,7 @@ internal fun ImportComic(
     val notice by store.error.collectAsStateWithLifecycle()
     if (books != null) {
         BookName("", close) { title ->
-            val book = ComicBook(title, pages = paths.map { ComicPage(fullArt = it) })
+            val book = ComicBook(title, pages = paths.map { ComicPage(fullArt = it, pageMode = PageMode.WHOLE_PAGE) })
             store.save(book)
             open(book.id)
         }
@@ -180,7 +194,7 @@ private fun MergeComic(target: ComicBook, store: ComicStore, close: () -> Unit) 
     }, dismissButton = { TextButton(close) { Text("取消") } })
 }
 
-private enum class Tool { Script, Cast, Render, Rename, Merge, Transfer, DeletePage, DeleteBook }
+private enum class Tool { BookSettings, Script, Cast, Render, Rename, Merge, Transfer, DeletePage, DeleteBook }
 
 private val comicUiJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -199,40 +213,71 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
     val index = book.pages.indexOfFirst { it.id == book.lastPage }.coerceAtLeast(0)
     val page = book.pages[index]
     val rendering by store.rendering.collectAsStateWithLifecycle()
+    val historyMap by store.historyState.collectAsStateWithLifecycle()
+    val history = historyMap[book.id]
     val locked = rendering == page.id
     var reading by rememberSaveable { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
     var tool by rememberSaveable(book.id, stateSaver = NullableToolSaver) { mutableStateOf<Tool?>(null) }
     var lettering by rememberSaveable(book.id, stateSaver = NullableLetterSaver) { mutableStateOf<Letter?>(null) }
+    var letterPanelOpen by rememberSaveable(book.id) { mutableStateOf(false) }
+    var showLetterLayers by rememberSaveable(book.id) { mutableStateOf(false) }
+    var liveDraftLetter by remember { mutableStateOf<Letter?>(null) }
     var picking by rememberSaveable(book.id) { mutableStateOf<Int?>(null) }
+    val pageStripState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = index)
+
     val close = { tool = null }
     fun change(value: ComicPage) = store.save(book.edit(value))
-    fun select(value: ComicPage) = store.selectPage(book.id, value.id)
+    fun select(value: ComicPage) {
+        letterPanelOpen = false
+        lettering = null
+        liveDraftLetter = null
+        store.selectPage(book.id, value.id)
+    }
     fun add(value: ComicPage) {
         val pages = book.pages.toMutableList().apply { add(index + 1, value) }
         store.save(book.copy(pages = pages, lastPage = value.id))
     }
 
     if (reading) {
-        val pager = rememberPagerState(initialPage = index) { book.pages.size }
-        fun finish() { select(book.pages[pager.currentPage.coerceAtMost(book.pages.lastIndex)]); reading = false }
-        BackHandler { finish() }
-        Column(Modifier.fillMaxSize()) {
-            ComicBar(book.title, ::finish) { Text("${pager.currentPage + 1} / ${book.pages.size}", Modifier.padding(end = 16.dp)) }
-            HorizontalPager(pager, modifier = Modifier.weight(1f), key = { book.pages[it].id }) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ComicPaper(book.pages[it]) }
-            }
+        ComicReader(book = book, initialIndex = index) { lastRead ->
+            select(lastRead)
+            reading = false
         }
         return
     }
+
+    BackHandler(letterPanelOpen) {
+        letterPanelOpen = false
+        lettering = null
+        liveDraftLetter = null
+    }
+
+    // Merge live-editing bubble onto canvas for real-time visual preview while editing
+    val displayPage = remember(page, liveDraftLetter, letterPanelOpen, showLetterLayers) {
+        val draft = liveDraftLetter
+        if (!letterPanelOpen || showLetterLayers || draft == null || draft.text.isBlank()) page
+        else if (page.letters.any { it.id == draft.id }) page.withLetter(draft)
+        else page.copy(letters = page.letters + draft)
+    }
+
     Column(Modifier.fillMaxSize()) {
-        ComicBar(book.title, back) {
+        ComicBar(book.title, back, onTitleClick = { if (!locked) tool = Tool.BookSettings }) {
+            IconButton(
+                onClick = { store.undoEdit(book.id) },
+                enabled = !locked && history?.canUndo == true,
+            ) { Icon(Icons.AutoMirrored.Outlined.Undo, "撤销") }
+            IconButton(
+                onClick = { store.redoEdit(book.id) },
+                enabled = !locked && history?.canRedo == true,
+            ) { Icon(Icons.AutoMirrored.Outlined.Redo, "重做") }
             IconButton({ reading = true }) { Icon(Icons.AutoMirrored.Outlined.MenuBook, "阅读") }
             ExportMenu(book, page, store)
             Box {
                 IconButton({ options = true }) { Icon(Icons.Outlined.MoreVert, "作品菜单") }
                 DropdownMenu(options, { options = false }) {
                     fun choose(action: Tool) { options = false; tool = action }
+                    DropdownMenuItem({ Text("全书设定") }, { choose(Tool.BookSettings) }, enabled = !locked)
                     DropdownMenuItem({ Text("重命名") }, { choose(Tool.Rename) })
                     DropdownMenuItem({ Text("合并漫画") }, { choose(Tool.Merge) },
                         enabled = book.pages.none { it.id == rendering } && store.books.value.orEmpty().any(book::canAppend))
@@ -254,59 +299,159 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
                     DropdownMenuItem({ Text("后移一页") }, {
                         options = false; store.reorder(book, index, index + 1)
                     }, enabled = index < book.pages.lastIndex)
-                    if (page.fullArt != null) {
-                        DropdownMenuItem({ Text("返回分格排版") }, {
-                            options = false; change(page.copy(fullArt = null, bakedLetters = false))
-                        }, enabled = !locked)
-                    }
+                    HorizontalDivider()
                     DropdownMenuItem({ Text("删除本页") }, { choose(Tool.DeletePage) },
                         enabled = book.pages.size > 1 && !locked)
-                    DropdownMenuItem({ Text("删除作品") }, { choose(Tool.DeleteBook) },
-                        enabled = book.pages.none { it.id == rendering })
+                    DropdownMenuItem(
+                        { Text("删除作品", color = MaterialTheme.colorScheme.error) },
+                        { choose(Tool.DeleteBook) },
+                        enabled = book.pages.none { it.id == rendering },
+                    )
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(12.dp), contentAlignment = Alignment.Center) {
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(if (letterPanelOpen) 0.36f else 1f)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             AnimatedContent(page.id, label = "comic-page") { id ->
-                val current = book.pages.find { it.id == id } ?: page
+                val current = if (id == page.id) displayPage else (book.pages.find { it.id == id } ?: page)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ComicPaper(current, Modifier.testTag("comic-paper"),
+                    ComicPaper(
+                        page = current,
+                        modifier = Modifier.testTag("comic-paper"),
                         pick = if (locked) null else { i -> picking = i },
-                        edit = if (locked) null else { value -> lettering = value },
-                        move = { store.moveLetter(book.id, current.id, it) })
+                        edit = if (locked) null else { value ->
+                            lettering = value
+                            showLetterLayers = false
+                            letterPanelOpen = true
+                        },
+                        move = { store.moveLetter(book.id, current.id, it) },
+                    )
                 }
             }
             if (locked) Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
                 GenerationOrb(Modifier.padding(18.dp).size(46.dp))
             }
         }
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("第 ${index + 1} / ${book.pages.size} 页", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            Text(if (page.fullArt == null) page.layout.title else if (page.bakedLetters) "V5 出字" else "整页底图",
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            PageStrip(book, index, store, Modifier.weight(1f), ::select)
-            IconButton({ add(ComicPage(layout = page.layout, rightToLeft = page.rightToLeft, cast = page.cast)) }) {
-                Icon(Icons.Outlined.Add, "添加页")
+
+        if (letterPanelOpen) {
+            Box(Modifier.fillMaxWidth().weight(0.64f)) {
+                LetteringDockedPanel(
+                    page = page,
+                    editing = lettering,
+                    showLayers = showLetterLayers,
+                    onDraftChange = { liveDraftLetter = it },
+                    onSelectLayer = { chosen ->
+                        lettering = chosen
+                        showLetterLayers = false
+                    },
+                    onNewLayer = {
+                        lettering = Letter("", y = (.17f + page.letters.size * .16f) % .9f)
+                        showLetterLayers = false
+                    },
+                    onToggleLayers = { showLetterLayers = it },
+                    onDeleteLayer = { target ->
+                        change(page.copy(letters = page.letters.filterNot { it.id == target.id }))
+                        if (lettering?.id == target.id) {
+                            lettering = null
+                            liveDraftLetter = null
+                            showLetterLayers = page.letters.size > 1
+                            if (page.letters.size <= 1) letterPanelOpen = false
+                        }
+                    },
+                    onCommit = { committed ->
+                        val isExisting = page.letters.any { it.id == committed.id }
+                        change(if (isExisting) page.withLetter(committed) else page.copy(letters = page.letters + committed))
+                        lettering = null
+                        liveDraftLetter = null
+                        letterPanelOpen = false
+                    },
+                    onClose = {
+                        lettering = null
+                        liveDraftLetter = null
+                        letterPanelOpen = false
+                    },
+                )
             }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            ToolButton(Icons.Outlined.Dashboard, "分镜", !locked) { tool = Tool.Script }
-            ToolButton(Icons.Outlined.People, "角色", !locked) { tool = Tool.Cast }
-            ToolButton(Icons.Outlined.ChatBubbleOutline, "排字", !locked && !page.bakedLetters) {
-                lettering = Letter("", y = (.17f + page.letters.size * .16f) % .9f)
+        } else {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("第 ${index + 1} / ${book.pages.size} 页", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                if (book.readingDirection == ReadingDirection.RTL) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text("右向左", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                }
+                // Explicit non-destructive mode switch pill — replaces hidden ⋮ -> 返回分格排版!
+                Surface(
+                    onClick = {
+                        if (!locked) {
+                            val nextMode = if (page.isWholePage) PageMode.MULTI_PANEL else PageMode.WHOLE_PAGE
+                            change(page.switchPageMode(nextMode))
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.testTag("comic-mode-pill"),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            when {
+                                !page.isWholePage -> "分格 · ${page.layout.title}"
+                                page.bakedLetters -> "整页 · V5 出字"
+                                else -> "整页 · ${page.layout.title}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(Icons.Outlined.SwapHoriz, "切换整页与分格模式", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
-            ToolButton(Icons.Outlined.PhotoLibrary, "画面", !locked) { picking = -1 }
-            Button({ tool = Tool.Render }, enabled = !locked && page.hasScene && rendering == null,
-                contentPadding = PaddingValues(horizontal = 16.dp)) { Text("生成") }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                PageStrip(book, index, store, Modifier.weight(1f), ::select, strip = pageStripState)
+                IconButton({ add(book.newPage(after = page)) }) {
+                    Icon(Icons.Outlined.Add, "添加页")
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ToolButton(Icons.Outlined.Dashboard, "分镜", !locked) { tool = Tool.Script }
+                ToolButton(Icons.Outlined.People, "角色", !locked) { tool = Tool.Cast }
+                ToolButton(Icons.Outlined.ChatBubbleOutline, "排字", !locked) {
+                    lettering = Letter("", y = (.17f + page.letters.size * .16f) % .9f)
+                    showLetterLayers = false
+                    letterPanelOpen = true
+                }
+                ToolButton(Icons.Outlined.PhotoLibrary, "画面", !locked) {
+                    picking = if (page.isWholePage) -1 else (page.blankPanelIndices().firstOrNull() ?: 0)
+                }
+                Button(
+                    onClick = { tool = Tool.Render },
+                    enabled = !locked && page.hasScene && rendering == null,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                ) { Text("生成") }
+            }
         }
     }
+
     when (tool) {
+        Tool.BookSettings -> BookSettingsSheet(book, close, store::save)
         Tool.Merge -> MergeComic(book, store, close)
         Tool.Transfer -> key(book.id) { TransferPage(book, index, store, close) }
-        Tool.Script -> ScriptSheet(book, page, close, store::save)
+        Tool.Script -> ScriptSheet(book, page, close, openBookSettings = { tool = Tool.BookSettings }, save = store::save)
         Tool.Cast -> CastSheet(page, close, ::change)
         Tool.Render -> RenderSheet(book, page, generate, connected, close)
         Tool.Rename -> BookName(book.title, close) { store.save(book.copy(title = it)); close() }
@@ -324,21 +469,13 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
         }
         null -> Unit
     }
-    lettering?.let { selected ->
-        val existing = page.letters.any { it.id == selected.id }
-        LetterDialog(selected, existing, { lettering = null }) {
-            change(when {
-                it == null -> page.copy(letters = page.letters - selected)
-                existing -> page.withLetter(it)
-                else -> page.copy(letters = page.letters + it)
-            })
-            lettering = null
-        }
-    }
+
     picking?.let { i ->
         HistoryImagePickerDialog(onPick = { path ->
-            change(if (i < 0 || page.fullArt != null) page.copy(fullArt = path, bakedLetters = false)
-                else page.copy(pictures = page.pictures.toMutableList().apply { set(i, path) }))
+            change(
+                if (i < 0 || page.isWholePage) page.withWholeImage(path, baked = false)
+                else page.withPanelImage(i, path),
+            )
             picking = null
         }, onDismiss = { picking = null })
     }
@@ -356,40 +493,145 @@ private fun RowScope.ToolButton(icon: ImageVector, label: String, enabled: Boole
 
 @Composable
 private fun ExportMenu(book: ComicBook, page: ComicPage, store: ComicStore) {
-    val files = LocalAppContainer.current.fileStore
+    val container = LocalAppContainer.current
+    val files = container.fileStore
     val sfw = LocalSfwDisplay.current
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    fun valid(item: ComicPage) = item.paths.all { it.isNotBlank() && !sfw.masks(files.resolve(it)) }
-    fun write(uri: android.net.Uri?, pdf: Boolean) {
+
+    fun pageIssue(item: ComicPage): String? {
+        if (item.paths.any { it.isBlank() }) return "尚未填图"
+        if (item.paths.any { sfw.masks(files.resolve(it)) }) return "受 SFW 保护"
+        return null
+    }
+    fun valid(item: ComicPage) = pageIssue(item) == null
+
+    val currentIssue = pageIssue(page)
+    val bookIssues = book.pages.mapIndexedNotNull { idx, item ->
+        pageIssue(item)?.let { "第 ${idx + 1} 页$it" }
+    }
+    val bookIssueSummary = when {
+        bookIssues.isEmpty() -> null
+        bookIssues.size <= 2 -> bookIssues.joinToString("、")
+        else -> "${bookIssues.take(2).joinToString("、")} 等 ${bookIssues.size} 页不可导出"
+    }
+
+    fun writeStream(uri: android.net.Uri?, kind: String) {
         if (uri == null) return
-        val pages = if (pdf) book.pages else listOf(page)
+        val pages = if (kind == "png") listOf(page) else book.pages
         if (!pages.all(::valid)) return
         saving = true
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    requireNotNull(resolver.openOutputStream(uri)).use { exportComic(pages, pdf, files::resolve, it) }
+                    requireNotNull(resolver.openOutputStream(uri)).use { out ->
+                        when (kind) {
+                            "png" -> exportComic(pages, false, files::resolve, out)
+                            "pdf" -> exportComic(pages, true, files::resolve, out)
+                            "zip" -> exportComicZip(book.title, pages, files::resolve, out)
+                        }
+                    }
                 }
-                store.error.value = "已导出"
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { store.error.value = "导出失败，请检查画面文件和存储空间" }
-            finally { saving = false }
+                store.error.value = when (kind) {
+                    "png" -> "已导出本页 PNG"
+                    "pdf" -> "已导出整本 PDF"
+                    else -> "已导出整本图片包 (ZIP)"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                store.error.value = "导出失败，请检查画面文件和存储空间"
+            } finally {
+                saving = false
+            }
         }
     }
-    val png = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { write(it, false) }
-    val pdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { write(it, true) }
+
+    val png = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { writeStream(it, "png") }
+    val pdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { writeStream(it, "pdf") }
+    val zip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { writeStream(it, "zip") }
+
     Box {
         IconButton({ open = true }, enabled = !saving) { Icon(Icons.Outlined.FileDownload, "导出") }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text("本页 PNG") }, {
-                open = false; png.launch("${book.title}-${book.pages.indexOf(page) + 1}.png")
-            }, enabled = valid(page))
-            DropdownMenuItem({ Text("整本 PDF") }, {
-                open = false; pdf.launch("${book.title}.pdf")
-            }, enabled = book.pages.all(::valid))
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text("本页 PNG")
+                        if (currentIssue != null) Text("本页$currentIssue", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                onClick = {
+                    open = false
+                    if (currentIssue != null) store.error.value = "本页$currentIssue，暂时无法导出"
+                    else png.launch("${book.title}-${book.pages.indexOf(page) + 1}.png")
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text("整本 PDF")
+                        if (bookIssueSummary != null) Text(bookIssueSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                onClick = {
+                    open = false
+                    if (bookIssueSummary != null) store.error.value = "无法导出：$bookIssueSummary"
+                    else pdf.launch("${book.title}.pdf")
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text("整本图片包 (ZIP)")
+                        if (bookIssueSummary != null) Text(bookIssueSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                onClick = {
+                    open = false
+                    if (bookIssueSummary != null) store.error.value = "无法导出：$bookIssueSummary"
+                    else zip.launch("${book.title}.zip")
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text("批量保存到相册")
+                        if (bookIssueSummary != null) Text(bookIssueSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                onClick = {
+                    open = false
+                    if (bookIssueSummary != null) {
+                        store.error.value = "无法保存：$bookIssueSummary"
+                        return@DropdownMenuItem
+                    }
+                    saving = true
+                    scope.launch {
+                        try {
+                            val (saved, fail) = exportComicToGallery(
+                                bookTitle = book.title,
+                                pages = book.pages,
+                                resolve = files::resolve,
+                                exporter = container.mediaStoreExporter,
+                                cacheDir = context.cacheDir,
+                            )
+                            store.error.value = when {
+                                fail == null -> "已保存全部 $saved 页到系统相册"
+                                saved > 0 -> "已保存 $saved / ${book.pages.size} 页：$fail"
+                                else -> fail
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+            )
         }
     }
 }

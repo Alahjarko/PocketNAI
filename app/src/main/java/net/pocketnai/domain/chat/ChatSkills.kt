@@ -56,7 +56,7 @@ object ChatSkillTool {
             name = "参考图反推与提示词精修",
             shortLabel = "Tag 精修",
             description = "拆解参考图或自然语言中的主体、服饰材质、镜头景别与光影层次，组织规范的英文 NovelAI 标签权重并联动改词卡。",
-            fallbackBody = "# 参考图反推与提示词精修\n先通过 get_generation_settings 确认当前服务与已有提示词，按人数主体、外貌神态、服饰材质、构图景别、环境光影分层组织标签，未要求直接生图时优先用 propose_prompt_edit 提交改词卡。",
+            fallbackBody = "# 参考图反推与提示词精修\n先通过 get_capabilities 确认当前服务与已有提示词，按人数主体、外貌神态、服饰材质、构图景别、环境光影分层组织标签，未要求直接生图时优先用 propose_prompt_edit 提交改词卡。",
         ),
         BuiltInSpec(
             id = "multi-character",
@@ -69,15 +69,15 @@ object ChatSkillTool {
             id = "character-storyboard",
             name = "角色考据与连续分镜",
             shortLabel = "考据与分镜",
-            description = "针对特定作品角色或连续差分/漫画分镜：优先用 web_search 交叉核对官方外貌锚点，锁定统一角色与画风串后用 generate_images 规划多图。",
-            fallbackBody = "# 角色考据与连续分镜\n不确定角色设定且搜索可用时先用 web_search 核实外貌服饰锚点；固定角色核心特征与画风串，通过景别与姿态变化调用 generate_images 规划连贯分镜。",
+            description = "针对特定作品角色或连续差分/漫画分镜：优先用 web_search 交叉核对官方外貌锚点，锁定统一角色与画风串后用 generate_image 的 images 规划多图。",
+            fallbackBody = "# 角色考据与连续分镜\n不确定角色设定且搜索可用时先用 web_search 核实外貌服饰锚点；固定角色核心特征与画风串，通过景别与姿态变化调用 generate_image 的 images 规划连贯分镜。",
         ),
         BuiltInSpec(
             id = "v5-comic-page",
             name = "V5 漫画",
             shortLabel = "漫画",
             description = "按剧情自由分镜，编排角色、对白与旁白，生成可编辑的漫画草稿。",
-            fallbackBody = "# V5 漫画\n优先 generate_comic，整页默认 free，按故事逐页安排 composition 和 scenes。逐格拼页只用固定版式。用 read_comic_page 读取校样，再用 letter_comic_page 排字。仅要求原图直接出字时，一页四格只调用一次 generate_image。先写格数与阅读顺序，逐格写位置、动作、气泡归属与无尾旁白框。有字页加 text 和语言标签，主 prompt 末尾只写一次 Text:，按阅读顺序列原文，段间空一行，后面不加标签。无字页省略文字块。多页才用 generate_images 按页提交。只要提示词时不要出图。",
+            fallbackBody = "# V5 漫画\n优先 generate_comic_pages，整页默认 free，按故事逐页安排 composition 和 scenes。逐格拼页只用固定版式。用 read_comic 读取校样，再用 letter_comic_page 排字。仅要求原图直接出字时，一页四格只调用一次 generate_image。先写格数与阅读顺序，逐格写位置、动作、气泡归属与无尾旁白框。有字页加 text 和语言标签，主 prompt 末尾只写一次 Text:，按阅读顺序列原文，段间空一行，后面不加标签。无字页省略文字块。多页才用 generate_image 的 images 按页提交。只要提示词时不要出图。",
         ),
     )
 

@@ -158,6 +158,13 @@ fun SettingsScreen(
     }
 
     val haptics = net.pocketnai.ui.motion.rememberPocketHaptics()
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val hasHardwareKeyboard = configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS &&
+        configuration.keyboard != android.content.res.Configuration.KEYBOARD_UNDEFINED &&
+        configuration.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+    var keyboardSectionExpanded by rememberSaveable { mutableStateOf(hasHardwareKeyboard) }
+    var proxyNotice by remember { mutableStateOf<String?>(null) }
+    val proxyConfigured = proxySettings.host.isNotBlank() && proxySettings.port in 1..65535
     val activeAccount = remember(connected, accountSwitchDialogOpen) {
         container.credentialStore.listAccounts().firstOrNull { it.isActive }
     }
@@ -166,9 +173,9 @@ fun SettingsScreen(
         SettingsRow(
             title = stringResource(R.string.proxy_section_title),
             icon = Icons.Default.Language,
-            active = proxySettings.enabled,
+            active = proxySettings.enabled && proxyConfigured,
             subtitle = proxySummaryLabel(
-                enabled = proxySettings.enabled,
+                enabled = proxySettings.enabled && proxyConfigured,
                 mode = proxySettings.mode,
                 host = proxySettings.host,
                 port = proxySettings.port,
@@ -176,14 +183,21 @@ fun SettingsScreen(
             ),
             onClick = {
                 haptics.tick()
+                proxyNotice = null
                 proxyDialogOpen = true
             },
             trailing = {
                 Switch(
-                    checked = proxySettings.enabled,
-                    onCheckedChange = {
+                    checked = proxySettings.enabled && proxyConfigured,
+                    onCheckedChange = { enable ->
                         haptics.tick()
-                        container.proxyStore.update(proxySettings.copy(enabled = it))
+                        if (enable && !proxyConfigured) {
+                            proxyNotice = "请先填写代理服务器地址与端口后再开启"
+                            proxyDialogOpen = true
+                        } else {
+                            proxyNotice = null
+                            container.proxyStore.update(proxySettings.copy(enabled = enable))
+                        }
                     },
                 )
             },
@@ -575,13 +589,36 @@ fun SettingsScreen(
                     SettingsDivider()
                     featureRows()
                     SettingsDivider()
-                    chatEnterToSendRow()
-                    SettingsDivider()
-                    shortcutsRow()
-                    SettingsDivider()
                     storageRow()
                     SettingsDivider()
                     updateRow()
+                }
+
+                // 紧凑手机无外接键盘时将键鼠项收纳到底部次级折叠区，不挤占存储与更新位置。
+                SettingsCard {
+                    SettingsRow(
+                        title = "外接键盘与鼠标",
+                        icon = Icons.Default.Keyboard,
+                        subtitle = if (keyboardSectionExpanded) "收起外接键鼠选项" else "外接键盘发送方式与快捷键一览",
+                        onClick = {
+                            haptics.tick()
+                            keyboardSectionExpanded = !keyboardSectionExpanded
+                        },
+                        trailing = {
+                            Icon(
+                                imageVector = if (keyboardSectionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                            )
+                        },
+                    )
+                    net.pocketnai.ui.common.AnimatedDisclosure(keyboardSectionExpanded) {
+                        Column {
+                            SettingsDivider()
+                            chatEnterToSendRow()
+                            SettingsDivider()
+                            shortcutsRow()
+                        }
+                    }
                 }
 
                 maintenanceBanner()
@@ -602,16 +639,33 @@ fun SettingsScreen(
     }
 
     if (proxyDialogOpen) {
+        fun closeProxyDialog() {
+            if (proxySettings.enabled && (proxySettings.host.isBlank() || proxySettings.port !in 1..65535)) {
+                container.proxyStore.update(proxySettings.copy(enabled = false))
+            }
+            proxyNotice = null
+            proxyDialogOpen = false
+        }
         AlertDialog(
-            onDismissRequest = { proxyDialogOpen = false },
+            onDismissRequest = ::closeProxyDialog,
             title = { Text(stringResource(R.string.proxy_section_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         text = stringResource(R.string.proxy_section_desc),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    proxyNotice?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -622,22 +676,28 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Switch(
-                            checked = proxySettings.enabled,
-                            onCheckedChange = {
-                                container.proxyStore.update(proxySettings.copy(enabled = it))
+                            checked = proxySettings.enabled && proxyConfigured,
+                            onCheckedChange = { want ->
+                                if (want && !proxyConfigured) {
+                                    proxyNotice = "请先填写有效的服务器地址和端口（1–65535）"
+                                } else {
+                                    proxyNotice = null
+                                    container.proxyStore.update(proxySettings.copy(enabled = want))
+                                }
                             },
                         )
                     }
-                    if (proxySettings.enabled) {
-                        ProxyConfigContent(
-                            settings = proxySettings,
-                            onSettingsChange = container.proxyStore::update,
-                        )
-                    }
+                    ProxyConfigContent(
+                        settings = proxySettings,
+                        onSettingsChange = { updated ->
+                            proxyNotice = null
+                            container.proxyStore.update(updated)
+                        },
+                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { proxyDialogOpen = false }) {
+                TextButton(onClick = ::closeProxyDialog) {
                     Text(stringResource(R.string.action_done))
                 }
             },

@@ -104,6 +104,6 @@ class LocalMcpServer(
     companion object {
         const val MAX_BODY = 128 * 1024
         // A saved reconnect address must keep working on later app versions.
-        private val endpoint = Regex("/mcp(?:/v[1-9][0-9]{0,9})?")
+        private val endpoint = Regex("/mcp(?:/v[0-9]+)?")
     }
 }

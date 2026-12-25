@@ -211,6 +211,7 @@ internal fun ChatContextAndThinkingSheet(
     onUpdateContextTokens: (Int) -> Unit,
     onOpenModelPicker: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val inferredDefault = remember(config.model) { KnownModelCatalog.inferContextTokens(config.model) }
     var customInput by remember(config.model, config.contextTokens) {
@@ -270,10 +271,22 @@ internal fun ChatContextAndThinkingSheet(
                     ) {
                         Text("尚未选择对话模型", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "请先在设置中配置提供商并导入模型；导入时可查看接口返回的上下文容量，也可随时手动改为 100 万（1M）等规格。",
+                            "请先配置提供商并导入模型；导入时可查看接口返回的上下文容量，也可随时手动改为 100 万（1M）等规格。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (onOpenSettings != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenSettings()
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("前往连接与人格")
+                            }
+                        }
                     }
                 }
             } else {

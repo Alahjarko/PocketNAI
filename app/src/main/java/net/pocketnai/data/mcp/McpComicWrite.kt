@@ -5,9 +5,10 @@ import kotlinx.serialization.json.*
 import net.pocketnai.domain.chat.*
 import net.pocketnai.domain.comic.*
 import net.pocketnai.domain.mcp.McpComics
+import net.pocketnai.domain.agent.AgentTools
 import net.pocketnai.domain.mcp.McpComicPlan
 import net.pocketnai.ui.comic.ComicAgent
-import net.pocketnai.ui.comic.fitLetters
+import net.pocketnai.ui.comic.typeset
 
 /** Only complete pages are visible. Never persist a file path received from the caller. */
 internal class McpComicWrite private constructor(
@@ -61,7 +62,7 @@ internal class McpComicWrite private constructor(
             jobId: String, name: String, args: JsonObject, shared: McpComicSession?, newAgent: () -> ComicAgent,
             current: (String) -> McpComicSession?, connected: () -> Boolean, share: (McpComicSession) -> Unit,
         ): McpComicWrite {
-            val create = name == McpComics.CREATE || args["new_book"] == JsonPrimitive(true)
+            val create = (name == AgentTools.CREATE_OR_APPEND_COMIC && "book_id" !in args) || args["new_book"] == JsonPrimitive(true)
             if (("new_book" in args && args["new_book"] !in listOf(JsonPrimitive(true), JsonPrimitive(false))) ||
                 (create && "book_id" in args)) throw McpToolFailure("请明确新建或续画")
             val parent = if (create) null else shared
@@ -77,15 +78,9 @@ internal class McpComicWrite private constructor(
             if (parent != null && !parent.lettering && plan.overlays.any { it != null })
                 throw McpToolFailure("请在「管理共享」中为该漫画开启「改字」")
             // Typeset before quoting. A bad overlay must never trigger a paid call.
-            val pages = withContext(Dispatchers.Default) {
-                plan.draft.pages.mapIndexed { index, page ->
-                    val edit = plan.overlays[index] ?: return@mapIndexed page
-                    val layout = if (plan.mode == ComicMode.Page) page.copy(fullArt = "pending") else page
-                    ComicTools.parse { fitLetters(layout, edit) }.copy(fullArt = null)
-                }
-            }
-            val target = parent ?: McpComicSession(plan.draft.id, true, agent, append = true,
-                starter = if (plan.blank) pages.single() else null, arrange = true, pageChanges = true)
+            val pages = plan.draft.pages.mapIndexed { index, page -> typeset(page, plan.overlays[index]) }
+            val target = parent ?: McpComicSession(plan.draft.id, McpBookGrant.editable(), agent,
+                starter = if (plan.blank) pages.single() else null)
             var owner = parent
             return McpComicWrite(jobId, plan, pages, target, previous?.pages.orEmpty().map { it.id },
                 starter = parent?.starter?.takeIf { previous?.pages?.singleOrNull() == it },

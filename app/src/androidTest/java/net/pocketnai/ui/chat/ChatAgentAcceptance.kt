@@ -52,6 +52,7 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
     var onReply: ((List<JsonObject>, JsonArray) -> JsonObject)? = null
     fun otherComicPlans() = runBlocking { store.otherComicPlans("another-conversation") }
     fun savedChat() = runBlocking { store.load(viewModel.state.value.current!!.id)!! }
+    fun savedConfig() = LlmSettingsStore(context).config.value
     fun savedLayout() = LlmSettingsStore(context).comicLayout
     fun savedMode() = LlmSettingsStore(context).comicMode
     val viewModel = ChatViewModel(settings, object : ChatClient {
@@ -95,8 +96,10 @@ internal class ChatAgentAcceptance(base: Context, val image: File,
                     put("function", buildJsonObject { put("name", "propose_prompt_edit"); put("arguments", """{"title":"柔化光线","prompt":"soft evening light"}""") })
                 }) })
             }
-            val name = if (count == 0) "web_search" else "generate_images"
-            val arguments = if (count == 0) """{"query":"forest traveler official costume"}""" else buildJsonObject {
+            val name = if (count == 0) "web_search" else "generate_image"
+            val arguments = if (count == 0) """{"query":"forest traveler official costume"}"""
+            else if (plannedCount == 1) """{"prompt":"sfw, quiet forest","negative_prompt":"lowres"}"""
+            else buildJsonObject {
                 put("images", buildJsonArray { repeat(plannedCount) { index -> add(buildJsonObject {
                     put("prompt", listOf("sfw, quiet forest", "sfw, sunset coast", "sfw, mountain village").getOrElse(index) { "sfw, landscape panel ${index + 1}" })
                     put("negative_prompt", "lowres")

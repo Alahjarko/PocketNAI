@@ -38,9 +38,18 @@ import net.pocketnai.ui.safety.SfwAsyncImage
 import net.pocketnai.ui.settings.SettingsEditorSheet
 import kotlinx.coroutines.flow.collect
 
-/** One selection surface shared by NovelAI references, OpenAI editing and chat attachments. */
+/** One selection surface shared by NovelAI references, OpenAI editing, chat attachments, and MCP multi-pick. */
 @Composable
-internal fun HistoryImagePickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit, onPickItem: ((GalleryItem) -> Unit)? = null) {
+internal fun HistoryImagePickerDialog(
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onPickItem: ((GalleryItem) -> Unit)? = null,
+    maxSelection: Int = 1,
+    alreadySelectedIds: Set<String> = emptySet(),
+    onPickItems: ((List<GalleryItem>) -> Unit)? = null,
+) {
+    val multiSelect = maxSelection > 1 || onPickItems != null
+    val effectiveMax = maxSelection.coerceAtLeast(1)
     val container = LocalAppContainer.current
     val vm: GalleryViewModel = viewModel(key = "history-image-picker", factory = viewModelFactory {
         initializer { GalleryViewModel(container.generationRepository, container.favoriteImageRepository) }
@@ -54,17 +63,50 @@ internal fun HistoryImagePickerDialog(onPick: (String) -> Unit, onDismiss: () ->
     val sfw = net.pocketnai.ui.safety.LocalSfwDisplay.current
     val haptics = net.pocketnai.ui.motion.rememberPocketHaptics()
     var selected by remember { mutableStateOf<GalleryItem?>(null) }
+    var selectedMulti by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var preview by remember { mutableStateOf<GalleryItem?>(null) }
     var confirmed by remember { mutableStateOf(false) }
     LaunchedEffect(grid) {
         snapshotFlow { grid.layoutInfo.let { Triple(it.visibleItemsInfo.lastOrNull()?.index ?: -1, it.totalItemsCount, hasMore) } }
             .collect { (last, count, more) -> if (more && (count == 0 || last >= count - 12)) vm.loadMore() }
     }
-    SettingsEditorSheet("从历史选择图片", Icons.Default.PhotoLibrary, onDismiss = {
-        val choice = selected
-        if (confirmed && choice != null) onPickItem?.invoke(choice) ?: onPick(choice.relativePath) else onDismiss()
-    }, scrollContent = false, saveLabel = "使用图片", saveEnabled = selected != null,
-        onSave = { confirmed = true; true }) {
+    fun toggleItem(item: GalleryItem) {
+        if (!multiSelect) {
+            selected = item
+            return
+        }
+        if (item.imageId in alreadySelectedIds) return
+        val existingIdx = selectedMulti.indexOfFirst { it.imageId == item.imageId }
+        selectedMulti = if (existingIdx >= 0) {
+            selectedMulti.filterNot { it.imageId == item.imageId }
+        } else if (selectedMulti.size < effectiveMax) {
+            selectedMulti + item
+        } else {
+            selectedMulti
+        }
+    }
+    val hasSelection = if (multiSelect) selectedMulti.isNotEmpty() else selected != null
+    val saveButtonText = if (multiSelect && selectedMulti.isNotEmpty()) "添加图片 (${selectedMulti.size})" else "使用图片"
+    SettingsEditorSheet(
+        title = if (multiSelect) "从历史多选参考图" else "从历史选择图片",
+        icon = Icons.Default.PhotoLibrary,
+        onDismiss = {
+            if (confirmed) {
+                if (multiSelect && selectedMulti.isNotEmpty()) {
+                    onPickItems?.invoke(selectedMulti) ?: selectedMulti.firstOrNull()?.let { onPickItem?.invoke(it) ?: onPick(it.relativePath) }
+                } else {
+                    val choice = selected
+                    if (choice != null) onPickItem?.invoke(choice) ?: onPick(choice.relativePath) else onDismiss()
+                }
+            } else {
+                onDismiss()
+            }
+        },
+        scrollContent = false,
+        saveLabel = saveButtonText,
+        saveEnabled = hasSelection,
+        onSave = { confirmed = true; true },
+    ) {
         net.pocketnai.ui.common.PillSearchField(
             value = query,
             onValueChange = { query = it; vm.onQueryChange(it.text) },
@@ -86,22 +128,47 @@ internal fun HistoryImagePickerDialog(onPick: (String) -> Unit, onDismiss: () ->
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(items, key = { it.imageId }) { item ->
                 val file = container.fileStore.resolve(item.relativePath)
+                val alreadyAdded = multiSelect && item.imageId in alreadySelectedIds
+                val multiIndex = if (multiSelect) selectedMulti.indexOfFirst { it.imageId == item.imageId } else -1
+                val isSelected = if (multiSelect) multiIndex >= 0 else selected?.imageId == item.imageId
                 Box(Modifier.aspectRatio(item.width.toFloat() / item.height.coerceAtLeast(1)).clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainer).testTag("history-image-${item.imageId}")
-                    .clickable {
+                    .clickable(enabled = !alreadyAdded) {
                         if (sfw.masks(file, item.sensitivePrompt)) haptics.tick()
-                        selected = item
+                        toggleItem(item)
                     }) {
                     SfwAsyncImage(file, "选择图片", sensitive = item.sensitivePrompt,
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    if (alreadyAdded) {
+                        Surface(
+                            modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                        ) {
+                            Text("已添加", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                    }
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = selected?.imageId == item.imageId,
+                        visible = isSelected,
                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
                         enter = fadeIn(tween(100)) + scaleIn(spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium), initialScale = 0.7f),
                         exit = fadeOut(tween(80)) + scaleOut(tween(80), targetScale = 0.8f),
                     ) {
-                        Icon(Icons.Default.CheckCircle, "已选中", tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(50)))
+                        if (multiSelect) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("${multiIndex + 1}", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        } else {
+                            Icon(Icons.Default.CheckCircle, "已选中", tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(50)))
+                        }
                     }
                     FilledTonalIconButton(onClick = {
                         if (sfw.masks(file, item.sensitivePrompt)) haptics.tick()
@@ -112,8 +179,18 @@ internal fun HistoryImagePickerDialog(onPick: (String) -> Unit, onDismiss: () ->
                 }
             }
         }
-        selected?.let { Text("已选 · ${net.pocketnai.domain.model.GalleryModels.labelOf(it.modelApiId)}", style = MaterialTheme.typography.labelMedium,
-            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+        if (multiSelect) {
+            Text(
+                "已选 ${selectedMulti.size} / $effectiveMax 张（按选择顺序传入参考图）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        } else {
+            selected?.let { Text("已选 · ${net.pocketnai.domain.model.GalleryModels.labelOf(it.modelApiId)}", style = MaterialTheme.typography.labelMedium,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+        }
     }
     preview?.let { item -> Dialog(onDismissRequest = { preview = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -122,7 +199,15 @@ internal fun HistoryImagePickerDialog(onPick: (String) -> Unit, onDismiss: () ->
                 SfwAsyncImage(container.fileStore.resolve(item.relativePath), "图片预览", sensitive = item.sensitivePrompt,
                     contentScale = ContentScale.Fit, modifier = Modifier.weight(1f).fillMaxWidth())
                 Text(item.prompt, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                Button(onClick = { selected = item; preview = null }, modifier = Modifier.fillMaxWidth()) { Text("选择这张") }
+                val alreadyIn = multiSelect && (item.imageId in alreadySelectedIds || selectedMulti.any { it.imageId == item.imageId })
+                Button(
+                    onClick = {
+                        if (!alreadyIn) toggleItem(item)
+                        preview = null
+                    },
+                    enabled = !alreadyIn,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (alreadyIn) "已选中" else "选择这张") }
             }
         }
     } }

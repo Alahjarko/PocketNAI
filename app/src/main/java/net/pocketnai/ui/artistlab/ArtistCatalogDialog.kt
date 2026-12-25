@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -151,7 +152,10 @@ fun ArtistCatalogDialog(vm: ArtistLabViewModel, onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(visible, key = { it.tag }) { artist ->
                         var sample by rememberSaveable(artist.tag) { mutableIntStateOf(0) }
-                        Card {
+                        val isLocked = artist.tag in form?.lockedArtists.orEmpty()
+                        Card(
+                            border = if (isLocked) androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        ) {
                             val preview = artist.previews.getOrNull(sample.coerceAtMost(artist.previews.lastIndex).coerceAtLeast(0))
                             Box(Modifier.fillMaxWidth()) {
                                 if (preview != null) AsyncImage("file:///android_asset/artist-lab/previews/${preview.asset}", "${artist.name} 代表作",
@@ -171,9 +175,34 @@ fun ArtistCatalogDialog(vm: ArtistLabViewModel, onDismiss: () -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (artist.sourceName.isNotBlank()) Text(artist.sourceName, Modifier.padding(horizontal = 8.dp),
                                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = { vm.setArtistEnabled(artist.tag, removed) }, enabled = !importing,
-                                modifier = Modifier.align(Alignment.End)) {
-                                Text(if (removed) "重新启用" else "移出抽卡")
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (!removed) {
+                                    TextButton(
+                                        onClick = {
+                                            if (isLocked) vm.unpinArtistFromForm(artist.tag)
+                                            else vm.pinArtistToForm(artist.tag)
+                                        },
+                                        enabled = !importing,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Icon(Icons.Default.PushPin, null, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(if (isLocked) "已锁定" else "锁定基底", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                } else {
+                                    Spacer(Modifier.width(1.dp))
+                                }
+                                TextButton(
+                                    onClick = { vm.setArtistEnabled(artist.tag, removed) },
+                                    enabled = !importing,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(if (removed) "重新启用" else "移出", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }

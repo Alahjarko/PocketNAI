@@ -1,6 +1,6 @@
 package net.pocketnai.ui.chat
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -11,7 +11,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -137,9 +136,9 @@ internal fun ChatReasoningBlock(
                     enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
                     exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
                 ) {
-                    AnimatedContent(
+                    Crossfade(
                         targetState = peekSnippet,
-                        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
+                        animationSpec = tween(120),
                         label = "thinking-live-peek",
                     ) { snippet ->
                         Text(
@@ -232,9 +231,9 @@ internal fun describeToolStep(
             connectTop,
             connectBottom,
         )
-        "get_generation_settings" -> ToolStepDescriptor(
+        "get_capabilities" -> ToolStepDescriptor(
             name,
-            entry.notice ?: "已读取当前画板与参考图状态",
+            entry.notice ?: "已读取当前能力与画板状态",
             Icons.Default.Tune,
             connectTop,
             connectBottom,
@@ -252,10 +251,10 @@ internal fun describeToolStep(
             connectTop,
             connectBottom,
         )
-        "read_comic_outline", "list_comics", "edit_comic", "read_comic_page", "letter_comic_page", "inspect_image", "inspect_comic_region" -> ToolStepDescriptor(
-            name, entry.notice ?: "漫画排版", Icons.Default.EditNote, connectTop, connectBottom,
+        "list_comics", "read_comic", "create_or_append_comic", "mutate_comic", "letter_comic_page", "inspect_image" -> ToolStepDescriptor(
+            name, entry.notice ?: "漫画与画面协作", Icons.Default.EditNote, connectTop, connectBottom,
         )
-        "generate_image", "generate_images", "generate_comic", "resume_comic", "inpaint_image" -> ToolStepDescriptor(
+        "generate_image", "generate_comic_pages", "resume_comic", "inpaint_image" -> ToolStepDescriptor(
             name,
             entry.notice ?: if (entry.images.isNotEmpty()) "已完成 ${entry.images.size} 张图片生成" else "已提交图片生成任务",
             Icons.Default.Brush,

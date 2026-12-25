@@ -34,19 +34,41 @@ object PromptTitle {
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
 
     /**
-     * 从正向提示词提取标题。空白或无法形成标题时返回 null，由调用方决定回退文案。
+     * 界面展示用标题：优先取完整正向提示词（去括号与多余空白、最长 160 字符），
+     * 把截断交给 Compose `TextOverflow.Ellipsis` 按实际屏幕宽度处理，彻底消除硬按 48 字符截断
+     * 导致的半截单词（如 `speech bub`）。
      */
-    fun titleFromPrompt(prompt: String): String? {
+    fun displayTitle(prompt: String, savedTitle: String): String {
+        val cleanedPrompt = cleanPromptText(prompt)
+        if (cleanedPrompt.isNotEmpty()) {
+            return cleanedPrompt.take(160).trimEnd(',', ' ', '，', '、', ';').ifEmpty { "生成图片" }
+        }
+        return savedTitle.trim().trimEnd(',', ' ', '，', '、', ';').ifBlank { "生成图片" }
+    }
+
+    private fun cleanPromptText(prompt: String): String {
         val normalized = prompt
             .replace(Regex("\\s+"), " ")
             .trim()
-        if (normalized.isEmpty()) return null
-        // 去掉 NovelAI 的强调语法包裹符，避免标题里出现一堆 {} []。
+        if (normalized.isEmpty()) return ""
         val unwrapped = normalized
             .replace(Regex("[{}\\[\\]]"), "")
             .trim()
-        val source = unwrapped.ifEmpty { normalized }
-        return source.take(MAX_TITLE_CHARS).trim().ifEmpty { null }
+        return unwrapped.ifEmpty { normalized }
+    }
+
+    /**
+     * 从正向提示词提取标题。空白或无法形成标题时返回 null，由调用方决定回退文案。
+     */
+    fun titleFromPrompt(prompt: String): String? {
+        val source = cleanPromptText(prompt)
+        if (source.isEmpty()) return null
+        if (source.length <= MAX_TITLE_CHARS) return source.trim().ifEmpty { null }
+        val cut = source.take(MAX_TITLE_CHARS)
+        // 避免在英文单词中间硬切（如 speech bub），尽量退回最后一个分隔符。
+        val boundary = cut.lastIndexOfAny(charArrayOf(',', ' ', '，', '、', ';'))
+        val trimmed = if (boundary >= MAX_TITLE_CHARS / 2) cut.substring(0, boundary) else cut
+        return trimmed.trimEnd(',', ' ', '，', '、', ';').trim().ifEmpty { cut.trim().ifEmpty { null } }
     }
 
     /** 回退标题：未命名生成 + 时间。 */

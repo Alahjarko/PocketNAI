@@ -96,7 +96,7 @@ class ComicContextTest {
         val batch = batch(ComicTools.READ, 1..2)
         val mixed = batch.first().copy(wire = Json.parseToJsonElement(batch.first().wire.toString()
             .replaceFirst(ComicTools.READ, "generate_image")).jsonObject)
-        val error = batch.last().copy(wire = wireMessage("tool", """{"status":"failed"}""", "read_comic_page-2"))
+        val error = batch.last().copy(wire = wireMessage("tool", """{"status":"failed"}""", "read_comic-2"))
         for (history in listOf(batch.dropLast(1), listOf(mixed) + batch.drop(1), batch.dropLast(1) + error)) {
             assertThat(ComicContext.project(history, history.size)).isEqualTo(history)
         }
@@ -177,7 +177,7 @@ class ComicContextTest {
     @Test fun nativeReplayKeepsEncryptedReasoningAndCallsButNotEchoedCommentary() {
         val notes = "${ComicEcho.NOTES_START}旧台词${ComicEcho.NOTES_END}"
         val output = Json.parseToJsonElement(
-            """{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"message","content":[{"type":"output_text","text":"已检查$notes"}]},{"type":"function_call","name":"read_comic_page","call_id":"c1","arguments":"{}"}]}"""
+            """{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"message","content":[{"type":"output_text","text":"已检查$notes"}]},{"type":"function_call","name":"read_comic","call_id":"c1","arguments":"{}"}]}"""
         ).jsonObject
         val reply = OpenAiResponses.completed(output)
         val turn = OpenAiResponses.Turn()

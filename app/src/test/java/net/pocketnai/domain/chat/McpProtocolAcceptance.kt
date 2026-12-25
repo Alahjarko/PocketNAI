@@ -39,9 +39,10 @@ internal fun verifyLocalMcpProtocol() = runBlocking {
     val names = listed.map { it.jsonObject.getValue("name").jsonPrimitive.content }
     assertThat(listedCount).isEqualTo(names.size)
     assertThat(names).containsNoDuplicates()
-    assertThat(names).containsAtLeast("submit_image_task", "get_image_task", "get_image_result",
-        "replace_comic_page", "delete_comic_page", "edit_comic", "read_comic_page")
-    request("tools/call", buildJsonObject { put("name", "get_image_capabilities") })
+    assertThat(names).containsExactly("get_capabilities", "generate_image", "inpaint_image", "inspect_image",
+        "get_image_task", "get_image_result", "cancel_image_task", "list_comics", "read_comic",
+        "create_or_append_comic", "generate_comic_pages", "mutate_comic", "letter_comic_page")
+    request("tools/call", buildJsonObject { put("name", "get_capabilities") })
     assertThat(calls).isEqualTo(1)
     val unknown = request("tools/call", buildJsonObject { put("name", "delete_all_files") })
     assertThat(unknown.body).contains("Unknown tool")
@@ -52,7 +53,7 @@ internal fun verifyLocalMcpProtocol() = runBlocking {
     assertThat(protocol.handle("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", "unsupported").status).isEqualTo(400)
     assertThat(request("not_a_method").body).contains("-32601")
 
-    val properties = listed.single { it.jsonObject["name"]!!.jsonPrimitive.content == "submit_image_task" }
+    val properties = listed.single { it.jsonObject["name"]!!.jsonPrimitive.content == "generate_image" }
         .jsonObject["inputSchema"]!!.jsonObject["properties"]!!.jsonObject
     assertThat(properties.keys).containsAtLeast("characters", "use_coords")
     val base = GenerationParams.defaultsFor(ModelCatalog.profileOf(ImageModel.V5_FULL))

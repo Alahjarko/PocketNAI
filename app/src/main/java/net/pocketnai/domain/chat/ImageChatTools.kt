@@ -1,6 +1,7 @@
 package net.pocketnai.domain.chat
 
 import kotlinx.serialization.json.*
+import net.pocketnai.domain.agent.AgentTools
 import net.pocketnai.domain.model.*
 import net.pocketnai.domain.openai.OpenAiImageParams
 
@@ -55,45 +56,45 @@ object ImageChatTools {
             })
         }
     }
-    private val singleSchema = buildJsonArray {
-        add(function("get_generation_settings", "读取当前图像模型和画布设置，不读取任何密钥。", buildJsonObject {}, emptyList()))
-        add(function("generate_image", "根据用户要求生成一张 NovelAI 图片；可能消耗 Anlas。", buildJsonObject {
-            put("prompt", text("English tags or V5 layout. For lettering describe containers and speakers, then end the base prompt with one Text: block of exact strings separated by blank lines in reading order.")); put("negative_prompt", text("English negative tags"))
-            put("model", buildJsonObject { put("type", "string"); put("enum", JsonArray(ImageModel.entries.map { JsonPrimitive(it.apiModelId) })) })
-            put("width", number("integer", "画布宽度（256–2048，64 步长）")); put("height", number("integer", "画布高度（256–2048，64 步长）"))
-            put("seed", number("integer", "固定随机种子（非负整数）"))
-            put("use_coords", buildJsonObject { put("type", "boolean"); put("description", "false: AI 自动安排角色；true: 使用角色 x/y 坐标") })
-            put("characters", buildJsonObject {
-                put("type", "array"); put("description", "独立角色列表（最多 ${CharacterPrompt.MAX_COUNT} 个）")
-                put("items", buildJsonObject {
-                    put("type", "object")
-                    put("properties", buildJsonObject {
-                        put("prompt", text("角色正向 tags")); put("negative_prompt", text("角色逆向 tags"))
-                        put("x", number("number", "角色水平坐标（0.0–1.0）")); put("y", number("number", "角色垂直坐标（0.0–1.0）"))
-                    }); put("required", JsonArray(listOf(JsonPrimitive("prompt"))))
-                })
+    internal val imageFields = buildJsonObject {
+        put("prompt", text("English tags or V5 layout. For lettering describe containers and speakers, then end the base prompt with one Text: block of exact strings separated by blank lines in reading order.")); put("negative_prompt", text("English negative tags"))
+        put("model", buildJsonObject { put("type", "string") })
+        put("width", number("integer", "画布宽度（256–2048，64 步长）")); put("height", number("integer", "画布高度（256–2048，64 步长）"))
+        put("seed", number("integer", "固定随机种子（非负整数）"))
+        put("use_coords", buildJsonObject { put("type", "boolean"); put("description", "false: AI 自动安排角色；true: 使用角色 x/y 坐标") })
+        put("characters", buildJsonObject {
+            put("type", "array"); put("description", "独立角色列表（最多 ${CharacterPrompt.MAX_COUNT} 个）")
+            put("items", buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("prompt", text("角色正向 tags")); put("negative_prompt", text("角色逆向 tags"))
+                    put("x", number("number", "角色水平坐标（0.0–1.0）")); put("y", number("number", "角色垂直坐标（0.0–1.0）"))
+                }); put("required", JsonArray(listOf(JsonPrimitive("prompt"))))
             })
-            referenceFields.forEach { (key, value) -> put(key, value) }
-            put("precise_ref", text("兼容旧版单张精确参考，不能同时传 precise_refs"))
-            put("precise_kind", text("单图 precise_ref 类型"))
-            put("vibe_ref", text("兼容旧版单张 Vibe，不能同时传 vibe_refs"))
-        }, listOf("prompt", "negative_prompt")))
+        })
+        referenceFields.forEach { (key, value) -> put(key, value) }
+        put("precise_ref", text("兼容旧版单张精确参考，不能同时传 precise_refs"))
+        put("precise_kind", text("单图 precise_ref 类型"))
+        put("vibe_ref", text("兼容旧版单张 Vibe，不能同时传 vibe_refs"))
+        put("size", text("OpenAI 图片尺寸，如 1024x1024"))
+        put("quality", buildJsonObject { put("type", "string"); put("enum", JsonArray(OpenAiImageParams.QUALITIES.map(::JsonPrimitive))) })
+        put("reference_refs", buildJsonObject {
+            put("type", "array")
+            put("description", "可选，对话中已有图片的 ref_id 列表，用作编辑或参考图（最多 16 张）")
+            put("items", buildJsonObject { put("type", "string") })
+        })
     }
 
-    private val openAiSingleSchema = buildJsonArray {
-        add(function("get_generation_settings", "读取当前图像模型和画布设置，不读取任何密钥。", buildJsonObject {}, emptyList()))
-        add(function("generate_image", "根据用户要求生成一张 OpenAI（GPT Image）图片；按 OpenAI API 实际用量计费。", buildJsonObject {
-            put("prompt", text("自然语言图片描述（无需 NovelAI 标签或逆向提示词）"))
-            put("model", buildJsonObject { put("type", "string"); put("enum", JsonArray(OpenAiImageParams.MODELS.map(::JsonPrimitive))) })
-            put("width", number("integer", "可选宽度（16 的倍数，省略则沿用当前画布）"))
-            put("height", number("integer", "可选高度（16 的倍数，省略则沿用当前画布）"))
-            put("quality", buildJsonObject { put("type", "string"); put("enum", JsonArray(OpenAiImageParams.QUALITIES.map(::JsonPrimitive))) })
-            put("reference_refs", buildJsonObject {
-                put("type", "array")
-                put("description", "可选，对话中已有图片的 ref_id 列表，用作编辑或参考图（最多 16 张）")
-                put("items", buildJsonObject { put("type", "string") })
+    internal val generateFields = buildJsonObject {
+        imageFields.forEach { (key, value) -> put(key, value) }
+        put("images", buildJsonObject {
+            put("type", "array"); put("minItems", 2); put("maxItems", MAX_IMAGES)
+            put("items", buildJsonObject {
+                put("type", "object")
+                put("properties", JsonObject(imageFields.mapValues { compactSchema(it.value.jsonObject) }))
+                put("required", buildJsonArray { add("prompt") })
             })
-        }, listOf("prompt")))
+        })
     }
 
     private val promptEditTool = function(
@@ -106,29 +107,23 @@ object ImageChatTools {
         emptyList(),
     )
 
-    val schema = buildJsonArray {
-        singleSchema.forEach(::add)
+    private fun tools(provider: String) = buildJsonArray {
+        add(function(AgentTools.GET_CAPABILITIES, "查看模型、画板、参考图、漫画与授权。", buildJsonObject {}, emptyList()))
+        add(function(AgentTools.GENERATE_IMAGE, "$provider 生图，可能收费。单张传 prompt，多张只传 images（2–12 项）。",
+            generateFields, emptyList()))
         add(promptEditTool)
-        add(function("generate_images", "规划多张独立图片或漫画分镜，应用按用户选择的工具权限串行执行。每条消息最多 12 张，失败不重试。", buildJsonObject {
-            put("images", buildJsonObject {
-                put("type", "array"); put("description", "每项同 generate_image（1–$MAX_IMAGES 张）")
-                put("items", compactSchema(singleSchema[1].jsonObject["function"]!!.jsonObject["parameters"]!!.jsonObject))
-            })
-        }, listOf("images")))
     }
-
-    val openAiSchema = buildJsonArray {
-        openAiSingleSchema.forEach(::add)
-        add(promptEditTool)
-        add(function("generate_images", "规划多张 OpenAI（GPT Image）独立图片或分镜，应用按用户选择的工具权限串行执行。每条消息最多 12 张，失败不重试。", buildJsonObject {
-            put("images", buildJsonObject {
-                put("type", "array"); put("description", "每项同 generate_image（1–$MAX_IMAGES 张）")
-                put("items", compactSchema(openAiSingleSchema[1].jsonObject["function"]!!.jsonObject["parameters"]!!.jsonObject))
-            })
-        }, listOf("images")))
-    }
-
+    val schema = tools("NovelAI")
+    val openAiSchema = tools("OpenAI")
     fun schemaFor(isOpenAi: Boolean): JsonArray = if (isOpenAi) openAiSchema else schema
+
+    private fun rows(call: ToolCall): List<JsonObject> {
+        if (call.name != AgentTools.GENERATE_IMAGE) throw ChatFailure("未知图片工具")
+        if (call.arguments.length > 192 * 1024) throw ChatFailure("多图计划过长，请减少张数或提示词")
+        val args = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
+            ?: throw ChatFailure("图片计划格式不正确")
+        return AgentTools.imageRows(args)
+    }
 
     @kotlinx.serialization.Serializable
     data class ParsedNovelAiItem(
@@ -136,6 +131,7 @@ object ImageChatTools {
         val references: List<ChatReferenceSpec> = emptyList(),
     )
 
+    @kotlinx.serialization.Serializable
     data class ParsedOpenAiItem(
         val params: OpenAiImageParams,
         val references: List<ChatReferenceSpec> = emptyList(),
@@ -149,16 +145,8 @@ object ImageChatTools {
         base: OpenAiImageParams,
         availableRefs: Map<String, String>,
     ): List<ParsedOpenAiItem> {
-        if (call.name == "generate_image") return listOf(parseOpenAiWithReferences(call, base, availableRefs))
-        if (call.name != "generate_images") throw ChatFailure("未知图片工具")
-        if (call.arguments.length > 192 * 1024) throw ChatFailure("多图计划过长，请减少张数或提示词")
-        val obj = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
-            ?: throw ChatFailure("多图计划格式不正确")
-        if (obj.keys != setOf("images")) throw ChatFailure("多图计划包含不支持的参数")
-        val rows = obj["images"] as? JsonArray ?: throw ChatFailure("images 必须为数组")
-        if (rows.size !in 1..MAX_IMAGES) throw ChatFailure("每次计划须包含 1–$MAX_IMAGES 张图片")
-        return rows.mapIndexed { index, row ->
-            parseOpenAiWithReferences(ToolCall("${call.id}-$index", "generate_image", row.toString()), base, availableRefs)
+        return rows(call).mapIndexed { index, row ->
+            parseOpenAiWithReferences(ToolCall("${call.id}-$index", AgentTools.GENERATE_IMAGE, row.toString()), base, availableRefs)
         }
     }
 
@@ -170,10 +158,10 @@ object ImageChatTools {
         base: OpenAiImageParams,
         availableRefs: Map<String, String>,
     ): ParsedOpenAiItem {
-        if (call.name != "generate_image") throw ChatFailure("未知图片工具")
+        if (call.name != AgentTools.GENERATE_IMAGE) throw ChatFailure("未知图片工具")
         val obj = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
             ?: throw ChatFailure("模型提供的图片参数格式不正确")
-        if (obj.keys.any { it !in setOf("prompt", "negative_prompt", "model", "width", "height", "quality", "reference_refs") })
+        if (obj.keys.any { it !in setOf("prompt", "negative_prompt", "model", "width", "height", "quality", "size", "reference_refs") })
             throw ChatFailure("模型提供了不支持的图片参数")
         val prompt = obj.string("prompt")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 32_000 }
             ?: throw ChatFailure("图片描述为空或过长")
@@ -186,7 +174,10 @@ object ImageChatTools {
         } ?: base.quality
         val hasW = "width" in obj
         val hasH = "height" in obj
-        val size = if (!hasW && !hasH) base.size else {
+        val size = if ("size" in obj) {
+            if (hasW || hasH) throw ChatFailure("size 与宽高不能同时指定")
+            obj.string("size") ?: throw ChatFailure("图片尺寸无效")
+        } else if (!hasW && !hasH) base.size else {
             if (!hasW || !hasH) throw ChatFailure("图片宽度和高度需要同时提供")
             val w = (obj["width"] as? JsonPrimitive)?.intOrNull ?: throw ChatFailure("图片 width 必须为整数")
             val h = (obj["height"] as? JsonPrimitive)?.intOrNull ?: throw ChatFailure("图片 height 必须为整数")
@@ -201,7 +192,7 @@ object ImageChatTools {
             arr.mapNotNull { elem ->
                 val refId = (elem as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                     ?: throw ChatFailure("reference_refs 中包含无效的 ref_id")
-                val path = availableRefs[refId] ?: throw ChatFailure("未找到参考图 $refId，请先调用 get_generation_settings 查看可用图片")
+                val path = availableRefs[refId] ?: throw ChatFailure("未找到参考图 $refId，请先调用 get_capabilities 查看可用图片")
                 if (seenPaths.add(path)) ChatReferenceSpec(refId, path, ReferenceRole.IMG2IMG, strength = 1.0) else null
             }
         }
@@ -218,17 +209,8 @@ object ImageChatTools {
         base: GenerationParams,
         availableRefs: Map<String, String>,
     ): List<ParsedNovelAiItem> {
-        if (call.name == "generate_image") return listOf(parseWithReferences(call, base, availableRefs))
-        if (call.name != "generate_images") throw ChatFailure("未知图片工具")
-        if (call.arguments.length > 192 * 1024) throw ChatFailure("多图计划过长，请减少张数或提示词")
-        val obj = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
-            ?: throw ChatFailure("多图计划格式不正确")
-        if (obj.keys != setOf("images")) throw ChatFailure("多图计划包含不支持的参数")
-        val rows = obj["images"] as? JsonArray ?: throw ChatFailure("images 必须为数组")
-        if (rows.size !in 1..MAX_IMAGES) throw ChatFailure("每次计划须包含 1–$MAX_IMAGES 张图片")
-        // Validate the entire plan before asking for permission or issuing any request.
-        return rows.mapIndexed { index, row ->
-            parseWithReferences(ToolCall("${call.id}-$index", "generate_image", row.toString()), base, availableRefs)
+        return rows(call).mapIndexed { index, row ->
+            parseWithReferences(ToolCall("${call.id}-$index", AgentTools.GENERATE_IMAGE, row.toString()), base, availableRefs)
         }
     }
 
@@ -245,7 +227,7 @@ object ImageChatTools {
         base: GenerationParams,
         availableRefs: Map<String, String>,
     ): ParsedNovelAiItem {
-        if (call.name != "generate_image") throw ChatFailure("未知图片工具")
+        if (call.name != AgentTools.GENERATE_IMAGE) throw ChatFailure("未知图片工具")
         val obj = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
             ?: throw ChatFailure("模型提供的图片参数格式不正确")
         val allowedKeys = setOf(
@@ -256,7 +238,7 @@ object ImageChatTools {
             throw ChatFailure("模型提供了不支持的图片参数")
         val prompt = obj.string("prompt")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 16000 }
             ?: throw ChatFailure("图片正向提示词为空或过长")
-        val negative = obj.string("negative_prompt") ?: throw ChatFailure("图片缺少逆向提示词")
+        val negative = obj.string("negative_prompt") ?: base.negativePrompt
         if (negative.length > 16000) throw ChatFailure("图片逆向提示词过长")
         if (childSafetyTags.containsMatchIn(prompt)) throw ChatFailure("不支持涉及未成年人的性内容")
         val model = obj.string("model")?.let { ImageModel.fromApiModelId(it) ?: throw ChatFailure("不支持该图像模型") } ?: base.model

@@ -52,7 +52,7 @@ class ChatProtocolTest {
             assertThat(it).isInstanceOf(ChatFailure::class.java)
             assertThat(it).hasMessageThat().contains("逆向提示词过长")
         }
-        val panels = ToolCall("panels", "generate_images", """{"images":[{"prompt":"quiet forest","negative_prompt":"lowres","seed":42},{"prompt":"sunset coast","negative_prompt":"lowres","seed":43}]}""")
+        val panels = ToolCall("panels", "generate_image", """{"images":[{"prompt":"quiet forest","negative_prompt":"lowres","seed":42},{"prompt":"sunset coast","negative_prompt":"lowres","seed":43}]}""")
         val plan = ImageChatTools.parsePlan(panels, base)
         assertThat(plan.map { it.prompt }).containsExactly("quiet forest", "sunset coast").inOrder()
         assertThat(plan.map { it.baseSeed }).containsExactly(42L, 43L).inOrder()
@@ -105,8 +105,8 @@ class ChatProtocolTest {
 
         // Google OpenAI 兼容端点的多轮工具流：保留 thought_signature、处理缺 index 并行调用与重复 id，且不回传 reasoning_content。
         val stream = ChatStreamAccumulator()
-        stream.append(Json.parseToJsonElement("""{"choices":[{"delta":{"reasoning_content":"think","tool_calls":[{"id":"call_a","function":{"name":"get_generation_settings","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-a"}}},{"id":"call_b","function":{"name":"web_search","arguments":"{\"query\":\"rose\"}"},"extra_content":{"google":{"thought_signature":"sig-b"}}}]}}]}""") as JsonObject)
-        stream.append(Json.parseToJsonElement("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"get_generation_settings","arguments":""}}]},"finish_reason":"tool_calls"}]}""") as JsonObject)
+        stream.append(Json.parseToJsonElement("""{"choices":[{"delta":{"reasoning_content":"think","tool_calls":[{"id":"call_a","function":{"name":"get_capabilities","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-a"}}},{"id":"call_b","function":{"name":"web_search","arguments":"{\"query\":\"rose\"}"},"extra_content":{"google":{"thought_signature":"sig-b"}}}]}}]}""") as JsonObject)
+        stream.append(Json.parseToJsonElement("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"get_capabilities","arguments":""}}]},"finish_reason":"tool_calls"}]}""") as JsonObject)
         val streamedAssistant = stream.complete()
         val streamedCalls = streamedAssistant["tool_calls"] as JsonArray
         assertThat(streamedCalls).hasSize(2)
@@ -133,7 +133,7 @@ class ChatProtocolTest {
         val outbound = googleReq["messages"] as JsonArray
         assertThat(outbound[1].jsonObject.containsKey("reasoning_content")).isFalse()
         assertThat(outbound[1].jsonObject["tool_calls"].toString()).contains("sig-a")
-        assertThat(outbound[2].jsonObject.string("name")).isEqualTo("get_generation_settings")
+        assertThat(outbound[2].jsonObject.string("name")).isEqualTo("get_capabilities")
 
         val deepseekReq = ChatProtocol.request(
             LlmConfig(baseUrl = "https://api.deepseek.com/v1", model = "deepseek-reasoner"),
@@ -172,7 +172,7 @@ class ChatProtocolTest {
 
         // Kimi 跨模型/中途开启思考：旧轮或当前轮缺少 reasoning_content 的工具调用自动补非空占位，关闭思考时全部剥离。
         val unsignedToolAssistant = Json.parseToJsonElement(
-            """{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"get_generation_settings","arguments":"{}"}},{"id":"call_b","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"rose\"}"}}]}"""
+            """{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"get_capabilities","arguments":"{}"}},{"id":"call_b","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"rose\"}"}}]}"""
         ) as JsonObject
         val interruptedThinkingOnly = interruptedChatEntry(
             "stop-1",
@@ -242,7 +242,7 @@ class ChatProtocolTest {
         assertThat(runCatching { GeminiProtocol.streamEndpoint("https://generativelanguage.googleapis.com/v1beta", "../bad") }.isFailure).isTrue()
 
         val geminiAcc = GeminiStreamAccumulator()
-        geminiAcc.append(Json.parseToJsonElement("""{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan step"},{"functionCall":{"id":"g1","name":"get_generation_settings","args":{}},"thoughtSignature":"gsig-1"},{"functionCall":{"id":"g2","name":"web_search","args":{"query":"rose"}},"thoughtSignature":"gsig-2"}]}}]}""") as JsonObject)
+        geminiAcc.append(Json.parseToJsonElement("""{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan step"},{"functionCall":{"id":"g1","name":"get_capabilities","args":{}},"thoughtSignature":"gsig-1"},{"functionCall":{"id":"g2","name":"web_search","args":{"query":"rose"}},"thoughtSignature":"gsig-2"}]}}]}""") as JsonObject)
         geminiAcc.append(Json.parseToJsonElement("""{"candidates":[{"finishReason":"STOP"}]}""") as JsonObject)
         val geminiAssistant = geminiAcc.complete()
         assertThat(geminiAssistant.string("reasoning_content")).isEqualTo("plan step")
@@ -267,7 +267,7 @@ class ChatProtocolTest {
         assertThat(nativeReq["generationConfig"]!!.jsonObject.containsKey("maxOutputTokens")).isFalse()
         assertThat(nativeReq["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["includeThoughts"]!!.jsonPrimitive.boolean).isTrue()
         val decls = nativeReq["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray
-        val getSettingsDecl = decls.first { it.jsonObject.string("name") == "get_generation_settings" }.jsonObject
+        val getSettingsDecl = decls.first { it.jsonObject.string("name") == "get_capabilities" }.jsonObject
         assertThat(getSettingsDecl.containsKey("parameters")).isFalse()
         val contents = nativeReq["contents"]!!.jsonArray
         assertThat(contents).hasSize(3) // user(text+image), model(2 functionCalls), user(2 merged functionResponses)
@@ -275,7 +275,7 @@ class ChatProtocolTest {
         assertThat(contents[1].jsonObject["parts"]!!.jsonArray[0].jsonObject.string("thoughtSignature")).isEqualTo("gsig-1")
         val toolTurnParts = contents[2].jsonObject["parts"]!!.jsonArray
         assertThat(toolTurnParts).hasSize(2)
-        assertThat(toolTurnParts[0].jsonObject["functionResponse"]!!.jsonObject.string("name")).isEqualTo("get_generation_settings")
+        assertThat(toolTurnParts[0].jsonObject["functionResponse"]!!.jsonObject.string("name")).isEqualTo("get_capabilities")
         assertThat(toolTurnParts[1].jsonObject["functionResponse"]!!.jsonObject.string("name")).isEqualTo("web_search")
 
         // Gemini 原生协议跨轮次：旧轮次与新轮次均完整保留 thoughtSignature；无签名旧工具调用自动在首项补 skip_thought_signature_validator。
@@ -480,7 +480,7 @@ class ChatProtocolTest {
 
         // 上下文编辑、重试截断与分支克隆（含工具链配对保护）。
         val u1 = ChatEntry("u1", wireMessage("user", "画一只猫"))
-        val a1 = ChatEntry("a1", Json.parseToJsonElement("""{"role":"assistant","content":null,"tool_calls":[{"id":"tc1","type":"function","function":{"name":"get_generation_settings","arguments":"{}"}}]}""") as JsonObject)
+        val a1 = ChatEntry("a1", Json.parseToJsonElement("""{"role":"assistant","content":null,"tool_calls":[{"id":"tc1","type":"function","function":{"name":"get_capabilities","arguments":"{}"}}]}""") as JsonObject)
         val t1 = ChatEntry("t1", wireMessage("tool", """{"ok":true}""", "tc1"))
         val a2 = ChatEntry("a2", wireMessage("assistant", "已为你构思好画面"))
         val u2 = ChatEntry("u2", wireMessage("user", "换夜景"))
@@ -631,7 +631,7 @@ class ChatProtocolTest {
             quality = "low",
         )
         val openAiPlanItems = ImageChatTools.parseOpenAiPlan(
-            ToolCall("oa", "generate_images", """{"images":[{"prompt":"a sunny meadow"},{"prompt":"a starry sky","width":1536,"height":1024,"quality":"medium"}]}"""),
+            ToolCall("oa", "generate_image", """{"images":[{"prompt":"a sunny meadow"},{"prompt":"a starry sky","width":1536,"height":1024,"quality":"medium"}]}"""),
             openAiBase,
         )
         assertThat(openAiPlanItems).hasSize(2)

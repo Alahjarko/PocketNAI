@@ -428,6 +428,10 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                                     generateViewModel.sendImageAsReference(ReferenceSource.LocalPath(item.relativePath), role)
                                 }
                             },
+                            onAskAssistant = if (chatEnabled) ({ item ->
+                                chatViewModel.addGalleryImage(item.relativePath, item.imageId)
+                                navController.navigateToTab(Routes.CHAT)
+                            }) else null,
                         )
                     }
                 }
@@ -486,20 +490,31 @@ private fun PocketNaiAppContent(sharedImageUri: String?, onSharedImageHandled: (
                 enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(300)) { it / 7 } },
                 popExitTransition = { fadeOut(tween(220)) + scaleOut(tween(300), targetScale = .96f) + slideOutHorizontally(tween(300)) { it / 5 } },
             ) {
-                net.pocketnai.ui.settings.LocalMcpScreen(container.localMcpManager) { navController.popBackStack() }
+                net.pocketnai.ui.settings.LocalMcpScreen(
+                    manager = container.localMcpManager,
+                    onBack = { navController.popBackStack() },
+                    onOpenGallery = { navController.navigateToTab(Routes.HOME) },
+                    onOpenComics = { navController.navigate(Routes.COMICS) { launchSingleTop = true } },
+                )
             }
             composable(Routes.CHAT) {
                 ImageMotionRoute(this, Routes.CHAT) {
                     PocketNaiPageFrame(navController, Routes.CHAT, chatEnabled, artistLabEnabled) {
-                        ChatScreen(chatViewModel, container.fileStore::resolve, onOpenComic = { bookId ->
-                            navController.navigate(Routes.COMICS)
-                            navController.currentBackStackEntry?.savedStateHandle?.set("comicBook", bookId)
-                        }, onOpenImage = { imageId, order ->
-                            imageMotion.open(Routes.CHAT, imageId)
-                            navController.navigate(Routes.detail(imageId))
-                            // Keep this source's order on its own route, independent of gallery filters.
-                            navController.currentBackStackEntry?.savedStateHandle?.set("detail-image-order", ArrayList(order))
-                        })
+                        ChatScreen(
+                            viewModel = chatViewModel,
+                            resolveImage = container.fileStore::resolve,
+                            onOpenComic = { bookId ->
+                                navController.navigate(Routes.COMICS)
+                                navController.currentBackStackEntry?.savedStateHandle?.set("comicBook", bookId)
+                            },
+                            onOpenSettings = { navController.navigate(Routes.CHAT_SETTINGS) { launchSingleTop = true } },
+                            onOpenImage = { imageId, order ->
+                                imageMotion.open(Routes.CHAT, imageId)
+                                navController.navigate(Routes.detail(imageId))
+                                // Keep this source's order on its own route, independent of gallery filters.
+                                navController.currentBackStackEntry?.savedStateHandle?.set("detail-image-order", ArrayList(order))
+                            },
+                        )
                     }
                 }
             }

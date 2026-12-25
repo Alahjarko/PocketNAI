@@ -1,14 +1,11 @@
 package net.pocketnai.ui.chat
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -71,9 +68,9 @@ internal fun ChatReplyIndicator(label: String) {
                 modifier = Modifier.size(30.dp, 24.dp),
             )
         }
-        AnimatedContent(
+        Crossfade(
             targetState = label,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            animationSpec = tween(180),
             label = "reply-phase-label",
         ) { currentLabel ->
             val highlightText = !isGenerating && (currentLabel.startsWith("正在思考") || currentLabel.startsWith("正在搜索"))

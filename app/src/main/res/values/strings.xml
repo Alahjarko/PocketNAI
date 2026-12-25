@@ -138,7 +138,7 @@
     <string name="inpaint_clear_confirm_message">这会丢掉你涂过的所有区域，且不能撤销。底图不受影响。</string>
     <string name="inpaint_brush_size">笔刷 %1$d px</string>
     <string name="inpaint_dilation">蒙版扩张 %1$d px</string>
-    <string name="inpaint_hint">只重画被涂抹的区域，其余部分保持不变。涂抹边缘太靠近不想改的地方时，把「蒙版扩张」调大一点；蒙版边缘会按 8px 网格对齐（与服务端的处理精度一致）。</string>
+    <string name="inpaint_hint">只重画被涂抹的区域，其余部分保持不变。调大「蒙版扩张」会向外扩大重绘范围以帮助过渡边缘；如果涂抹边缘紧贴不想改动的主体，请将「蒙版扩张」调小或设为 0 px。蒙版边缘会按 8px 网格对齐（与服务端处理精度一致）。</string>
     <string name="inpaint_empty_hint">还没有涂抹任何区域，此时不能生成。</string>
     <string name="inpaint_open_editor">涂抹要重画的区域</string>
     <string name="inpaint_needs_base">当前模型不支持局部重绘。请切换到支持重绘的模型（V4.5 / V5 均可）。</string>
@@ -204,7 +204,7 @@
     <string name="generate_reference_remove">移除参考图</string>
     <string name="generate_reference_importing">正在读取图片…</string>
     <string name="generate_reference_source_size">源图 %1$d × %2$d</string>
-    <string name="generate_reference_target_size">提交尺寸 %1$s（按源图比例，可在上方「尺寸」里改）</string>
+    <string name="generate_reference_target_size">提交尺寸 %1$s（按源图比例，可在「生成参数 → 尺寸」里改）</string>
     <string name="generate_reference_strength">Strength</string>
     <string name="generate_reference_strength_hint">越小越接近源图，越大越接近纯文字生成的结果。</string>
     <string name="generate_reference_billing_hint">图生图不额外收费（与纯文字生成的费用一致）。</string>

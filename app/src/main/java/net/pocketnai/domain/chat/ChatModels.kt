@@ -1,5 +1,7 @@
 package net.pocketnai.domain.chat
 
+import net.pocketnai.domain.agent.ComicAccessLevel
+
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -22,6 +24,8 @@ data class LlmConfig(
     val toolPermission: ChatToolPermission? = null,
     val thinkingEffort: ThinkingEffort? = null,
     val contextTokens: Int = 0,
+    val visionReviewEnabled: Boolean = true,
+    val comicAccess: Map<String, ComicAccessLevel> = emptyMap(),
 ) {
     // Existing installations retain their old behavior; FULL is never inferred during migration.
     val effectiveToolPermission: ChatToolPermission get() = toolPermission

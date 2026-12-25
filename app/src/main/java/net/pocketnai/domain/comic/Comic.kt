@@ -1,9 +1,51 @@
 package net.pocketnai.domain.comic
 
-import kotlinx.serialization.Serializable
 import java.util.UUID
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KeepGeneratedSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.jsonObject
 
 @Serializable
+internal enum class ReadingDirection { LTR, RTL }
+
+@Serializable
+internal enum class PageMode { WHOLE_PAGE, MULTI_PANEL }
+
+@Serializable
+internal enum class BubbleShape { OVAL, CLOUD, RECT, BURST, NONE }
+
+@Serializable
+internal data class PanelSlot(
+    val id: String = UUID.randomUUID().toString(),
+    val prompt: String = "",
+    val imagePath: String = "",
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val width: Float = 1f,
+    val height: Float = 1f,
+    val cropScale: Float = 1f,
+    val cropOffsetX: Float = 0f,
+    val cropOffsetY: Float = 0f,
+)
+
+// Missing versions belong to V1, even when decoding a book nested in a chat checkpoint.
+@OptIn(ExperimentalSerializationApi::class)
+internal object ComicBookSerializer : JsonTransformingSerializer<ComicBook>(ComicBook.generatedSerializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        val fields = element.jsonObject
+        return if ("schemaVersion" in fields) fields else JsonObject(fields + ("schemaVersion" to JsonPrimitive(1)))
+    }
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = ComicBookSerializer::class)
 internal data class ComicBook(
     val title: String,
     val id: String = UUID.randomUUID().toString(),
@@ -11,7 +53,37 @@ internal data class ComicBook(
     val pages: List<ComicPage> = listOf(ComicPage(layout = Layout.Free)),
     val lastPage: String = "",
     val arrangement: ComicArrangement? = null,
+    val readingDirection: ReadingDirection = ReadingDirection.LTR,
+    val defaultCast: List<String> = emptyList(),
+    @EncodeDefault val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
 ) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 2
+    }
+
+    fun withReadingDirection(direction: ReadingDirection) = copy(
+        readingDirection = direction,
+        pages = pages.map { it.copy(rightToLeft = direction == ReadingDirection.RTL) },
+    )
+
+    fun newPage(after: ComicPage? = null) = ComicPage(
+        pageMode = after?.pageMode ?: PageMode.WHOLE_PAGE,
+        layout = after?.layout ?: Layout.Free,
+        rightToLeft = readingDirection == ReadingDirection.RTL,
+        cast = after?.cast?.takeIf { it.isNotEmpty() } ?: defaultCast,
+    )
+
+    fun migrateIfNeeded(): ComicBook {
+        if (schemaVersion >= CURRENT_SCHEMA_VERSION) return this
+        val rtl = readingDirection == ReadingDirection.RTL || pages.any { it.rightToLeft }
+        return copy(
+            readingDirection = if (rtl) ReadingDirection.RTL else ReadingDirection.LTR,
+            pages = pages.map { it.migrateSlots() },
+            arrangement = arrangement?.migrateSlots(),
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+        )
+    }
+
     fun canAppend(source: ComicBook) = id != source.id && source.pages.isNotEmpty() &&
         pages.none { it.sourceBookId == source.id } && source.pages.none { it.sourceBookId == id }
 
@@ -54,6 +126,7 @@ internal enum class Layout(val title: String, val description: String, val panel
 internal enum class LetterKind(val title: String, val description: String) {
     Speech("对白", "white speech bubble"), Thought("心声", "thought bubble"),
     Caption("旁白", "rectangular narration box without a tail"), Sound("拟声", "bold sound effect outside any bubble"),
+    Shout("爆发", "jagged shouting speech bubble"),
 }
 
 @Serializable
@@ -72,7 +145,25 @@ internal data class Letter(
     val size: Float = .043f,
     val tail: Tail = Tail.down_right,
     val id: String = UUID.randomUUID().toString(),
-)
+    val vertical: Boolean = false,
+    val boxStyle: BubbleShape? = null,
+    val rotationDeg: Float = 0f,
+    val textColor: Long? = null,
+    val fillColor: Long? = null,
+    val strokeColor: Long? = null,
+) {
+    val effectiveShape: BubbleShape get() = boxStyle ?: when (kind) {
+        LetterKind.Speech -> BubbleShape.OVAL
+        LetterKind.Thought -> BubbleShape.CLOUD
+        LetterKind.Caption -> BubbleShape.RECT
+        LetterKind.Shout -> BubbleShape.BURST
+        LetterKind.Sound -> BubbleShape.NONE
+    }
+    val supportsTail: Boolean get() = when (effectiveShape) {
+        BubbleShape.OVAL, BubbleShape.CLOUD, BubbleShape.BURST -> true
+        BubbleShape.RECT, BubbleShape.NONE -> false
+    }
+}
 
 @Serializable
 internal data class ComicPage(
@@ -88,13 +179,68 @@ internal data class ComicPage(
     val composition: String = "",
     val sourceBookId: String? = null,
     val sourcePageId: String? = null,
+    val pageMode: PageMode = if (fullArt != null || layout == Layout.Free) PageMode.WHOLE_PAGE else PageMode.MULTI_PANEL,
+    val panelSlots: List<PanelSlot> = emptyList(),
 ) {
-    val frames: List<Panel> get() = if (fullArt != null) Layout.Single.panels else layout.panels
-    val paths: List<String> get() = fullArt?.let { listOf(it) } ?: pictures.take(frames.size)
-    val overlays: List<Letter> get() = if (bakedLetters && fullArt != null) emptyList() else letters
+    val isWholePage: Boolean get() = pageMode == PageMode.WHOLE_PAGE
+    val frames: List<Panel> get() = if (isWholePage) Layout.Single.panels else layout.panels
+    val paths: List<String> get() = if (isWholePage) listOf(fullArt.orEmpty()) else pictures.take(frames.size)
+    val overlays: List<Letter> get() = letters
     val activeScenes: List<String> get() = if (layout == Layout.Free) scenes.filter { it.isNotBlank() }
         else scenes.take(layout.panels.size)
     val hasScene: Boolean get() = activeScenes.any { it.isNotBlank() }
+
+    internal fun migrateSlots(): ComicPage {
+        if (panelSlots.isNotEmpty()) return this
+        return copy(panelSlots = layout.panels.mapIndexed { index, panel ->
+            // Copies and arrangement snapshots must agree on the original slot identity.
+            PanelSlot(id = "${sourcePageId ?: id}:$index", prompt = scenes.getOrNull(index).orEmpty(),
+                imagePath = pictures.getOrNull(index).orEmpty(), left = panel.left, top = panel.top,
+                width = panel.width, height = panel.height)
+        })
+    }
+
+    fun switchPageMode(next: PageMode, targetLayout: Layout? = null): ComicPage {
+        val resolved = when (next) {
+            PageMode.MULTI_PANEL -> targetLayout?.takeIf { it != Layout.Free }
+                ?: if (layout == Layout.Free) Layout.Grid else layout
+            PageMode.WHOLE_PAGE -> targetLayout ?: layout
+        }
+        return switchLayout(resolved).copy(pageMode = next)
+    }
+
+    fun hasPanelScene(panelIndex: Int) = scenes.getOrNull(panelIndex)?.isNotBlank() == true
+
+    fun blankPanelIndices() = layout.panels.indices.filter { pictures.getOrNull(it).isNullOrBlank() }
+
+    fun blankDrawablePanelIndices() = blankPanelIndices().filter(::hasPanelScene)
+
+    fun panelPrompt(style: String, panelIndex: Int): String {
+        val scene = scenes.getOrNull(panelIndex).orEmpty().trim()
+        require(panelIndex in layout.panels.indices && scene.isNotBlank()) { "请填写该格分镜" }
+        val prompt = "Single borderless manga panel, no text, no speech bubbles, ${style.trim().ifEmpty { "clean ink lines" }}\n$scene"
+        require('|' !in prompt && !prompt.contains("text:", ignoreCase = true)) { "分镜中含有提示词分隔符" }
+        return prompt
+    }
+
+    fun withPanelImage(panelIndex: Int, path: String): ComicPage {
+        require(panelIndex in layout.panels.indices) { "格位无效" }
+        val updated = pictures.toMutableList()
+        while (updated.size <= panelIndex) updated.add("")
+        updated[panelIndex] = path
+        return withPanelImages(updated)
+    }
+
+    internal fun withPanelImages(paths: List<String>) = copy(
+        pictures = paths,
+        panelSlots = panelSlots.mapIndexed { index, slot ->
+            if (index in paths.indices && pictures.getOrNull(index) != paths[index]) slot.copy(imagePath = paths[index])
+            else slot
+        },
+    )
+
+    fun withWholeImage(path: String, baked: Boolean = false) =
+        copy(fullArt = path, bakedLetters = baked, pageMode = PageMode.WHOLE_PAGE)
 
     fun switchLayout(next: Layout): ComicPage {
         if (layout == next) return this
@@ -147,12 +293,12 @@ internal data class ComicPage(
                 val p = layout.panels[i]
                 if (layout == Layout.Free) {
                     append(activeScenes.joinToString("\n") { it.trim() })
-                } else append("${p.name}: ${scenes[i].trim()}")
+                } else append("${p.name}: ${scenes.getOrNull(i).orEmpty().trim()}")
                 for (l in entries.filter { panelFor(it) == i }) {
                     val row = when ((l.y - p.top) / p.height) { in 0f..0.33f -> "upper"; in .67f..1f -> "lower"; else -> "middle" }
                     val col = when ((l.x - p.left) / p.width) { in 0f..0.33f -> "left"; in .67f..1f -> "right"; else -> "center" }
                     append(" One ${l.kind.description} at $row $col")
-                    if (l.speaker.isNotBlank() && l.kind in listOf(LetterKind.Speech, LetterKind.Thought))
+                    if (l.speaker.isNotBlank() && l.supportsTail)
                         append(" pointing to ${l.speaker.trim()}")
                     append(".")
                 }

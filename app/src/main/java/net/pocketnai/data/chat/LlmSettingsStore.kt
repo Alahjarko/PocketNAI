@@ -124,6 +124,8 @@ class LlmSettingsStore(context: Context) {
             assistantName = config.assistantName,
             autoGenerate = config.autoGenerate,
             toolPermission = config.toolPermission,
+            visionReviewEnabled = config.visionReviewEnabled,
+            comicAccess = config.comicAccess.toMap(),
         ))
     }
 

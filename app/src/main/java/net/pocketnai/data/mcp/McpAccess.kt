@@ -10,6 +10,13 @@ import java.security.SecureRandom
 class McpAccess(context: Context) {
     private val prefs = context.getSharedPreferences("pocketnai_mcp", Context.MODE_PRIVATE)
     private val box = SecretBox("pocketnai_mcp_secret_key")
+    var keepRunningOnScreenOff: Boolean
+        get() = prefs.getBoolean("keep_running_on_screen_off", false)
+        set(value) { prefs.edit().putBoolean("keep_running_on_screen_off", value).apply() }
+    var visionReviewEnabled: Boolean
+        get() = prefs.getBoolean("vision_review_enabled", true)
+        set(value) { prefs.edit().putBoolean("vision_review_enabled", value).apply() }
+
     @Synchronized fun token(): String {
         prefs.getString("access_ciphertext", null)?.let { box.decrypt(it) }?.let { return it }
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }

@@ -103,8 +103,9 @@ class LocalMcpService : Service() {
             state.starting -> "正在开启本机连接"
             else -> "等待本机助手调用"
         }
+        val detail = if (state.running && state.keepRunningOnScreenOff) "$status · 锁屏保持连接" else status
         return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_gallery)
-            .setContentTitle("PocketNAI 本机 MCP").setContentText(status).setContentIntent(open)
+            .setContentTitle("PocketNAI 本机 MCP").setContentText(detail).setContentIntent(open)
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .addAction(0, "停止连接", stop).build()
     }

@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,6 +28,8 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -974,6 +978,14 @@ private fun LabConfigDialog(
     val draft = ArtistLabForm(prompt, negative, seed, count, artists, min, max, lockedArtists, tieredWeights, characters, coordinates)
     LaunchedEffect(draft) { onChange(draft) }
     val (lowerMax, upperMin) = remember(min, max) { ArtistLabPlanner.tieredBounds(min, max) }
+    val formScroll = rememberScrollState()
+    LaunchedEffect(error) {
+        if (error.isNotBlank()) formScroll.animateScrollTo(0)
+    }
+    // Guard RangeSlider against accidental touch-down thumb jump during vertical form scrolling.
+    var rangeGuardBlocked by remember { mutableStateOf(false) }
+    val latestMin by rememberUpdatedState(min)
+    val latestMax by rememberUpdatedState(max)
 
     val fieldShape = RoundedCornerShape(16.dp)
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -1060,7 +1072,7 @@ private fun LabConfigDialog(
                     Column(
                         modifier = Modifier
                             .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(formScroll)
                             .padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1306,12 +1318,48 @@ private fun LabConfigDialog(
                                         )
                                     }
                                 }
-                                RangeSlider(
-                                    value = min.toFloat()..max.toFloat(),
-                                    onValueChange = { min = it.start.roundToInt(); max = it.endInclusive.roundToInt() },
-                                    valueRange = 10f..30f,
-                                    steps = 19,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerInput(Unit) {
+                                            val slop = viewConfiguration.touchSlop
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                val savedMin = latestMin
+                                                val savedMax = latestMax
+                                                rangeGuardBlocked = false
+                                                var decidedHorizontal = false
+                                                do {
+                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    val dx = kotlin.math.abs(change.position.x - down.position.x)
+                                                    val dy = kotlin.math.abs(change.position.y - down.position.y)
+                                                    if (!decidedHorizontal && !rangeGuardBlocked && (dx > slop || dy > slop)) {
+                                                        if (dy > dx * 1.15f) {
+                                                            rangeGuardBlocked = true
+                                                            min = savedMin
+                                                            max = savedMax
+                                                        } else {
+                                                            decidedHorizontal = true
+                                                        }
+                                                    }
+                                                } while (event.changes.any { it.pressed })
+                                                rangeGuardBlocked = false
+                                            }
+                                        },
+                                ) {
+                                    RangeSlider(
+                                        value = min.toFloat()..max.toFloat(),
+                                        onValueChange = {
+                                            if (!rangeGuardBlocked && !formScroll.isScrollInProgress) {
+                                                min = it.start.roundToInt()
+                                                max = it.endInclusive.roundToInt()
+                                            }
+                                        },
+                                        valueRange = 10f..30f,
+                                        steps = 19,
+                                    )
+                                }
 
                                 // 阶梯权重（主高辅低）开关
                                 Surface(
@@ -1340,6 +1388,33 @@ private fun LabConfigDialog(
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    if (error.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = error,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier

@@ -36,14 +36,14 @@ class ReviewToolsTest {
     }
 
     @Test fun schemasRetainRectangleFieldsAcrossProviders() {
-        val tools = JsonArray(listOf(ReviewTools.image, ReviewTools.region, ReviewTools.inpaint))
+        val tools = JsonArray(listOf(ReviewTools.image, ComicTools.read, ReviewTools.inpaint))
         val input = listOf(wireMessage("user", "细看"))
         val requests = listOf(ChatProtocol.request(LlmConfig(model = "local"), input, tools),
             GeminiProtocol.request(LlmConfig(model = "gemini-4-neon"), input, tools),
             OpenAiResponses.request(LlmConfig(model = "gpt-6.2-sol"), input, tools))
         requests.forEach { payload ->
             val functions = payload.getValue("tools").toString()
-            for (field in listOf(ReviewTools.IMAGE, ReviewTools.REGION, ReviewTools.INPAINT, "left", "right", "top", "bottom"))
+            for (field in listOf(ReviewTools.IMAGE, ComicTools.READ, ReviewTools.INPAINT, "left", "right", "top", "bottom"))
                 assertThat(functions).contains(field)
         }
     }
