@@ -2,12 +2,18 @@ package net.pocketnai.ui.detail
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.pocketnai.core.ErrorCode
 import net.pocketnai.core.Outcome
 import net.pocketnai.data.export.MediaStoreExporter
@@ -55,6 +61,7 @@ class DetailViewModel(
         val savedToGallery: Boolean = false,
         val savingImageIds: Set<String> = emptySet(),
         val deleted: Boolean = false,
+        val undoDeletedImageId: String? = null,
         /** 这一张是否已收藏。它来自 `favorite_images`，不是图片记录自己的字段。 */
         val favorite: Boolean = false,
         /** 是否正在进行图像超分放大。 */
@@ -77,6 +84,15 @@ class DetailViewModel(
 
     private var favoriteJob: Job? = null
     private val inFlight = mutableSetOf<String>()
+    private data class PendingUndo(
+        val imageId: String,
+        val previousIndex: Int,
+        val detail: GenerationRepository.ImageDetail?,
+    )
+    private var pendingUndo: PendingUndo? = null
+    private var undoTimer: Job? = null
+    private var changingImages = false
+    private var cleared = false
 
     /** 进入详情页时调用一次：定下滑动顺序并载入当前页。 */
     fun bind(imageId: String, order: List<String>) {
@@ -88,7 +104,7 @@ class DetailViewModel(
 
     /** 滑到另一页：换当前页、重置"已保存"提示、按需载入并重新订阅收藏状态。 */
     fun selectPage(imageId: String) {
-        if (_state.value.currentId == imageId) return
+        if (_state.value.currentId == imageId || imageId !in _state.value.pagerIds) return
         _state.update { it.copy(currentId = imageId, savedToGallery = false, errorCode = null) }
         ensureLoaded(imageId)
         observeFavorite(imageId)
@@ -103,7 +119,8 @@ class DetailViewModel(
             val detail = repository.loadDetail(imageId)
             inFlight -= imageId
             _state.update {
-                if (detail == null) {
+                if (imageId !in it.pagerIds) it
+                else if (detail == null) {
                     it.copy(failedIds = it.failedIds + imageId)
                 } else {
                     it.copy(details = it.details + (imageId to detail))
@@ -180,12 +197,113 @@ class DetailViewModel(
         )
     }
 
-    fun deleteGeneration() {
-        val generationId = _state.value.generation?.id ?: return
+    fun deleteGeneration() = deleteCurrentImage()
+
+    fun deleteCurrentImage() {
+        val currentId = _state.value.currentId ?: return
+        if (changingImages || _state.value.deleted) return
+        changingImages = true
         viewModelScope.launch {
-            repository.deleteImmediately(generationId)
-            _state.update { it.copy(deleted = true) }
+            try {
+                purgePendingUndo()
+                val ids = _state.value.pagerIds
+                val previousIndex = ids.indexOf(currentId)
+                if (previousIndex < 0) return@launch
+                if (ids.size <= 1) {
+                    withContext(NonCancellable) { repository.deleteImageImmediately(currentId) }
+                    _state.update { it.copy(deleted = true, undoDeletedImageId = null) }
+                    return@launch
+                }
+                val remaining = ids.filterNot { it == currentId }
+                val next = remaining[previousIndex.coerceAtMost(remaining.lastIndex)]
+                // A navigation away during the Room write must also finalize this deletion.
+                withContext(NonCancellable) {
+                    repository.setImagesDeleted(setOf(currentId), true)
+                    if (cleared) {
+                        repository.purgeDeleted(setOf(currentId))
+                        return@withContext
+                    }
+                    val detail = _state.value.details[currentId]
+                    pendingUndo = PendingUndo(currentId, previousIndex, detail)
+                    _state.update {
+                        it.copy(
+                            pagerIds = remaining, currentId = next, undoDeletedImageId = currentId,
+                            details = it.adjustSiblingCounts(detail, -1) - currentId,
+                            failedIds = it.failedIds - currentId, savedToGallery = false, errorCode = null,
+                        )
+                    }
+                    ensureLoaded(next)
+                    observeFavorite(next)
+                    undoTimer = viewModelScope.launch {
+                        delay(5_000L)
+                        commitPendingDelete()
+                    }
+                }
+            } finally {
+                changingImages = false
+            }
         }
+    }
+
+    private fun UiState.adjustSiblingCounts(detail: GenerationRepository.ImageDetail?, delta: Int) =
+        details.mapValues { (_, cached) ->
+            if (cached.generation.id == detail?.generation?.id)
+                cached.copy(liveSiblingCount = (cached.liveSiblingCount + delta).coerceAtLeast(1))
+            else cached
+        }
+
+    private fun takePendingUndo(): PendingUndo? {
+        val pending = pendingUndo ?: return null
+        pendingUndo = null
+        undoTimer?.cancel()
+        undoTimer = null
+        _state.update { it.copy(undoDeletedImageId = null) }
+        return pending
+    }
+
+    fun undoDelete() {
+        val pending = takePendingUndo() ?: return
+        changingImages = true
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) { repository.setImagesDeleted(setOf(pending.imageId), false) }
+                _state.update { state ->
+                    val ids = state.pagerIds.toMutableList()
+                    ids.add(pending.previousIndex.coerceIn(0, ids.size), pending.imageId)
+                    val details = state.adjustSiblingCounts(pending.detail, 1)
+                    state.copy(
+                        pagerIds = ids, currentId = pending.imageId,
+                        details = if (pending.detail == null) details else details + (pending.imageId to pending.detail),
+                        failedIds = state.failedIds - pending.imageId,
+                        savedToGallery = false, errorCode = null, undoDeletedImageId = null,
+                    )
+                }
+                ensureLoaded(pending.imageId)
+                observeFavorite(pending.imageId)
+            } finally {
+                changingImages = false
+            }
+        }
+    }
+
+    private suspend fun purgePendingUndo() {
+        val pending = takePendingUndo() ?: return
+        withContext(NonCancellable) { repository.purgeDeleted(setOf(pending.imageId)) }
+    }
+
+    fun commitPendingDelete() {
+        viewModelScope.launch { purgePendingUndo() }
+    }
+
+    override fun onCleared() {
+        cleared = true
+        val pending = takePendingUndo()
+        if (pending != null) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                repository.purgeDeleted(setOf(pending.imageId))
+            }
+        }
+        super.onCleared()
     }
 
     fun dismissError() {

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -31,6 +32,8 @@ import net.pocketnai.data.repo.GenerationRepository
 import net.pocketnai.data.security.CredentialStore
 import net.pocketnai.data.settings.GenerationDraftPreferences
 import net.pocketnai.data.settings.SettingsStore
+import net.pocketnai.domain.artistlab.ArtistLabRequestFailure
+import net.pocketnai.domain.chat.ChatFailure
 import net.pocketnai.domain.billing.AnlasCostCalculator
 import net.pocketnai.domain.billing.GenerationCostEstimate
 import net.pocketnai.domain.billing.ObservedBalanceChange
@@ -75,11 +78,30 @@ import net.pocketnai.domain.model.ReferenceRole
 import net.pocketnai.domain.model.ResolutionTier
 import net.pocketnai.domain.model.Sampler
 import net.pocketnai.domain.model.SeedMode
+import net.pocketnai.domain.model.SerialGenerationGate
 import net.pocketnai.domain.prompt.PromptRandomizer
+import net.pocketnai.domain.prompt.PromptTitle
 import net.pocketnai.domain.prompt.TagSuggestionSource
 import net.pocketnai.ui.state.GenerationDraftStore
 import net.pocketnai.ui.state.GenerationPreviewStore
 import java.util.UUID
+
+internal fun ErrorCode.novelAiChatFailure(): ChatFailure {
+    val uncertain = when (this) {
+        ErrorCode.RATE_LIMITED, ErrorCode.INVALID_PARAMS, ErrorCode.TOKEN_INVALID,
+        ErrorCode.INSUFFICIENT_ANLAS, ErrorCode.MODEL_UNAVAILABLE, ErrorCode.CLIENT_UPDATE_REQUIRED,
+        ErrorCode.PROXY_QUOTA_EXCEEDED, ErrorCode.NETWORK_UNAVAILABLE, ErrorCode.REFERENCE_MISSING,
+        ErrorCode.REFERENCE_DECODE_FAILED, ErrorCode.REFERENCE_TOO_LARGE, ErrorCode.STORAGE_FULL,
+        ErrorCode.VIBE_ENCODE_FAILED -> false
+        else -> true
+    }
+    val message = when (this) {
+        ErrorCode.RATE_LIMITED -> "请求过于繁忙，请稍后再试（RATE_LIMITED），未自动重试"
+        ErrorCode.TIMEOUT_UNCERTAIN -> "图片请求超时，可能已计费；请先核对图库和余额，未自动重试"
+        else -> "图片生成失败（${name}），未自动重试"
+    }
+    return ChatFailure(message, uncertain)
+}
 
 /**
  * 生成页状态。
@@ -109,6 +131,14 @@ class GenerateViewModel(
     private val backgroundTasks: net.pocketnai.domain.task.BackgroundTasks,
 ) : ViewModel() {
 
+    data class QueuedHomeTask(
+        val localId: String,
+        val generationId: String? = null,
+        val title: String,
+        val sampleCount: Int,
+        val submittedAt: Long,
+    )
+
     data class UiState(
         val params: GenerationParams,
         val promptTemplate: String = "",
@@ -135,6 +165,8 @@ class GenerateViewModel(
         val textRevision: Int = 0,
         val inFlight: Boolean = false,
         val homeOutstanding: Int = 0,
+        val queuedTasks: List<QueuedHomeTask> = emptyList(),
+        val queueNotice: String? = null,
         val submissionRevision: Int = 0,
         val completedImages: Int = 0,
         /**
@@ -340,6 +372,8 @@ class GenerateViewModel(
      * 的做法一致；异步读会让表单先闪一下出厂默认值，反而更糟。
      */
     internal val generationCoordinator = GenerationCoordinator(repository)
+    private val pendingTickets = LinkedHashMap<String, SerialGenerationGate.Ticket>()
+    private val pendingLocalByGenId = mutableMapOf<String, String>()
     private val _state = MutableStateFlow(restoreDraft())
     private val editor = GenerationParameterEditor(
         _state, { settingsStore.opusV5PresetEnabled.value && isOpusV5Normal(it) },
@@ -1138,6 +1172,7 @@ class GenerateViewModel(
             )
         }
         _inpaintStrokes.value = emptyList()
+        _inpaintRedoStrokes.value = emptyList()
         _inpaintDilation.value = 0f
     }
 
@@ -1150,6 +1185,9 @@ class GenerateViewModel(
      */
     private val _inpaintStrokes = MutableStateFlow<List<MaskStroke>>(emptyList())
     val inpaintStrokes: StateFlow<List<MaskStroke>> = _inpaintStrokes.asStateFlow()
+
+    private val _inpaintRedoStrokes = MutableStateFlow<List<MaskStroke>>(emptyList())
+    val inpaintRedoStrokes: StateFlow<List<MaskStroke>> = _inpaintRedoStrokes.asStateFlow()
 
     private val _inpaintDilation = MutableStateFlow(0f)
     val inpaintDilation: StateFlow<Float> = _inpaintDilation.asStateFlow()
@@ -1187,6 +1225,7 @@ class GenerateViewModel(
                         )
                     }
                     _inpaintStrokes.value = emptyList()
+                    _inpaintRedoStrokes.value = emptyList()
                 }
 
                 is Outcome.Failure -> _state.update {
@@ -1209,11 +1248,16 @@ class GenerateViewModel(
     fun onInpaintMaskCleared() {
         _state.update { it.copy(inpaintReferences = emptyList()) }
         _inpaintStrokes.value = emptyList()
+        _inpaintRedoStrokes.value = emptyList()
         _inpaintDilation.value = 0f
     }
 
     fun onInpaintStrokesChange(strokes: List<MaskStroke>) {
         _inpaintStrokes.value = strokes
+    }
+
+    fun onInpaintRedoStrokesChange(strokes: List<MaskStroke>) {
+        _inpaintRedoStrokes.value = strokes
     }
 
     fun onInpaintDilationChange(value: Float) {
@@ -1553,6 +1597,37 @@ class GenerateViewModel(
         return true
     }
 
+    private fun removePending(localId: String) {
+        if (pendingTickets.remove(localId) == null) return
+        val task = _state.value.queuedTasks.firstOrNull { it.localId == localId }
+        task?.generationId?.let { pendingLocalByGenId.remove(it) }
+        _state.update { state -> state.copy(queuedTasks = state.queuedTasks.filterNot { it.localId == localId }) }
+    }
+
+    fun cancelQueuedTask(idOrGenerationId: String) {
+        val localId = pendingLocalByGenId[idOrGenerationId] ?: idOrGenerationId
+        val ticket = pendingTickets[localId] ?: return
+        if (!generationCoordinator.cancelQueued(ticket)) return
+        removePending(localId)
+        _state.update { it.copy(queueNotice = "已取消 1 项排队任务") }
+    }
+
+    fun cancelAllQueuedTasks() {
+        // Work backwards so removing a cooling head cannot promote another home ticket.
+        var count = 0
+        for ((localId, ticket) in pendingTickets.toList().asReversed()) {
+            if (generationCoordinator.cancelQueued(ticket)) {
+                removePending(localId)
+                count++
+            }
+        }
+        if (count > 0) _state.update { it.copy(queueNotice = "已取消 ${count} 项排队任务") }
+    }
+
+    fun dismissQueueNotice() {
+        _state.update { it.copy(queueNotice = null) }
+    }
+
     private fun startGeneration() {
         val snapshot = _state.value
         if (!snapshot.canGenerate) return
@@ -1582,15 +1657,45 @@ class GenerateViewModel(
                 detail = net.pocketnai.domain.task.BackgroundTaskUnavailable.MESSAGE)) }
             return
         }
-        val prepared = viewModelScope.async { awaitStartup(); repository.enqueue(request, snapshot.promptTemplate, submittedAt, account) }
+        val localId = idGenerator()
+        val ticket = generationCoordinator.createTicket()
+        val title = PromptTitle.buildTitle(frozen.prompt, submittedAt)
+        val homeTask = QueuedHomeTask(localId, null, title, frozen.sampleCount, submittedAt)
+        pendingTickets[localId] = ticket
         _state.update { it.copy(inFlight = true, homeOutstanding = it.homeOutstanding + 1,
+            queuedTasks = it.queuedTasks + homeTask,
             submissionRevision = it.submissionRevision + 1, error = null, modelSwitchNotice = null) }
+        var persistedId: String? = null
+        val prepared = viewModelScope.async {
+            background.awaitReady()
+            awaitStartup()
+            ticket.failure?.let { throw it }
+            val task = repository.enqueue(request, snapshot.promptTemplate, submittedAt, account)
+            val failure = ticket.failure
+            if (failure is SerialGenerationGate.Canceled) {
+                // The gate can already have returned while Room was inserting the placeholder.
+                withContext(NonCancellable) { repository.cancelQueued(task.id) }
+                throw failure
+            }
+            persistedId = task.id
+            if (pendingTickets[localId] === ticket) {
+                pendingLocalByGenId[task.id] = localId
+                _state.update { state ->
+                    state.copy(queuedTasks = state.queuedTasks.map {
+                        if (it.localId == localId) it.copy(generationId = task.id) else it
+                    })
+                }
+            }
+            task
+        }
+        // Register in submission order even when later Room writes finish first.
+        ticket.preparation = prepared
         viewModelScope.launch {
             var queued: GenerationRepository.QueuedGeneration? = null
             try {
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    background.awaitReady()
-                    generationCoordinator.runNovelAi(epoch) {
+                withContext(NonCancellable) {
+                    generationCoordinator.runNovelAi(epoch, ticket) {
+                        removePending(localId)
                         val task = prepared.await().also { queued = it }
                         val billing = billingSession(task.request.params.sampleCount)
                         _state.update { it.copy(completedImages = 0) }
@@ -1621,26 +1726,31 @@ class GenerateViewModel(
                         }
                     }
                 }
+            } catch (_: SerialGenerationGate.Canceled) {
+                // If the write is still pending its owner above will perform the cleanup.
+                persistedId?.let { id -> withContext(NonCancellable) { repository.cancelQueued(id) } }
             } catch (failure: Exception) {
+                removePending(localId)
                 // A stopped queue is known unsent; never label it as a billable timeout or replay it.
                 val error = when (failure) {
                     is GenerationRepository.QueuePreparationFailure -> failure.error
                     is net.pocketnai.domain.task.BackgroundTaskUnavailable -> AppError.of(ErrorCode.UNKNOWN,
                         detail = net.pocketnai.domain.task.BackgroundTaskUnavailable.MESSAGE)
-                    is net.pocketnai.domain.model.SerialGenerationGate.Stopped -> AppError.of(ErrorCode.INVALID_PARAMS,
+                    is SerialGenerationGate.Stopped -> AppError.of(ErrorCode.INVALID_PARAMS,
                         detail = "前一任务未完成，此排队任务未发送；请核对后手动提交")
                     else -> if (queued != null) AppError.of(ErrorCode.TIMEOUT_UNCERTAIN,
                         detail = "任务异常结束，结果及计费待确认；请核对画廊，未自动重试")
                         else AppError.of(ErrorCode.INVALID_PARAMS, detail = "任务准备未完成，图片请求未发送")
                 }
-                if (failure !is net.pocketnai.domain.model.SerialGenerationGate.Stopped) generationCoordinator.stopPending()
-                withContext(kotlinx.coroutines.NonCancellable) {
+                if (failure !is SerialGenerationGate.Stopped) generationCoordinator.stopPending()
+                withContext(NonCancellable) {
                     val task = queued ?: runCatching { prepared.await() }.getOrNull()
                     task?.let { repository.failQueued(it.id, error) }
                 }
-                _state.update { if (failure is net.pocketnai.domain.model.SerialGenerationGate.Stopped && it.error != null) it
+                _state.update { if (failure is SerialGenerationGate.Stopped && it.error != null) it
                     else it.copy(error = error) }
             } finally {
+                removePending(localId)
                 background.close()
                 _state.update { val remaining = (it.homeOutstanding - 1).coerceAtLeast(0)
                     it.copy(homeOutstanding = remaining, inFlight = remaining > 0) }
@@ -1765,10 +1875,21 @@ class GenerateViewModel(
         externalProtection: net.pocketnai.domain.task.BackgroundTasks.Task? = null,
         references: List<ReferenceImage> = emptyList(),
     ): List<net.pocketnai.domain.chat.ChatImage> {
-        if (_state.value.inFlight || _state.value.externalGenerationActive || _state.value.referenceBusy || (_state.value.artistLabActive && !fromArtistLab))
-            throw net.pocketnai.domain.chat.ChatFailure("另一个图片任务正在执行，请等待完成")
+        if (_state.value.inFlight || _state.value.externalGenerationActive || _state.value.referenceBusy || (_state.value.artistLabActive && !fromArtistLab)) {
+            val message = "另一个图片任务正在执行，请等待完成"
+            if (fromArtistLab) throw ArtistLabRequestFailure(false, message)
+            throw ChatFailure(message, uncertain = false)
+        }
         val billing = billingSession(params.sampleCount)
         val images = mutableListOf<net.pocketnai.domain.chat.ChatImage>()
+        var itemFailure: ErrorCode? = null
+        fun fail(code: ErrorCode): Nothing {
+            val failure = code.novelAiChatFailure()
+            if (fromArtistLab) throw ArtistLabRequestFailure(failure.uncertain,
+                if (code == ErrorCode.TIMEOUT_UNCERTAIN) "请求超时或断流，可能已计费；核对图库与余额，本张不会重试"
+                else failure.userMessage)
+            throw failure
+        }
         val background = externalProtection ?: if (fromArtistLab) null else backgroundTasks.begin(
             net.pocketnai.domain.task.BackgroundTasks.Kind.NOVEL_AI_IMAGE) { }
         _state.update { it.copy(inFlight = true, completedImages = 0, error = null) }
@@ -1796,18 +1917,10 @@ class GenerateViewModel(
                             }
                             is GenerationEvent.FatalError -> {
                                 _state.update { it.copy(error = event.error) }
-                                if (fromArtistLab) {
-                                    val uncertain = event.error.code == ErrorCode.TIMEOUT_UNCERTAIN
-                                    if (uncertain || event.error.code == ErrorCode.INSUFFICIENT_ANLAS) refreshBalanceAfterGeneration(billing, false)
-                                    throw net.pocketnai.domain.artistlab.ArtistLabRequestFailure(uncertain,
-                                        if (uncertain) "请求超时或断流，可能已计费；核对图库与余额，本张不会重试"
-                                        else "本张失败（${event.error.code.name}），本张不会重试")
-                                }
-                                if (event.error.code == ErrorCode.TIMEOUT_UNCERTAIN) {
+                                val code = event.error.code
+                                if (code == ErrorCode.TIMEOUT_UNCERTAIN || (fromArtistLab && code == ErrorCode.INSUFFICIENT_ANLAS))
                                     refreshBalanceAfterGeneration(billing, false)
-                                    throw net.pocketnai.domain.chat.ChatFailure("图片请求超时，可能已计费；请先核对图库和余额，未自动重试")
-                                }
-                                throw net.pocketnai.domain.chat.ChatFailure("图片生成失败（${event.error.code.name}），未自动重试")
+                                fail(code)
                             }
                             is GenerationEvent.Completed -> {
                                 previewStore.clear(event.generationId)
@@ -1815,14 +1928,20 @@ class GenerateViewModel(
                                     event.generationId, "$description ${if (mode == GenerationMode.INPAINT) "局部重绘 " else ""}${params.model.displayName} ${params.size.label}") }
                             }
                             is GenerationEvent.Intermediate -> Unit
-                            is GenerationEvent.ItemError -> _state.update { it.copy(error = event.error) }
+                            is GenerationEvent.ItemError -> {
+                                itemFailure = event.error.code
+                                _state.update { it.copy(error = event.error) }
+                            }
                             is GenerationEvent.Started -> Unit
                         }
                     }
                 }
             }
         } finally { background?.close(); _state.update { it.copy(inFlight = it.homeOutstanding > 0) } }
-        if (images.isEmpty()) throw net.pocketnai.domain.chat.ChatFailure("没有收到最终图片，未自动重试")
+        if (images.isEmpty()) {
+            itemFailure?.let { fail(it) }
+            throw ChatFailure("没有收到最终图片，未自动重试")
+        }
         return images
     }
 

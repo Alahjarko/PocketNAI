@@ -19,7 +19,10 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -179,6 +182,18 @@ private fun MergeComic(target: ComicBook, store: ComicStore, close: () -> Unit) 
 
 private enum class Tool { Script, Cast, Render, Rename, Merge, Transfer, DeletePage, DeleteBook }
 
+private val comicUiJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private val NullableToolSaver = Saver<Tool?, String>(
+    save = { it?.name.orEmpty() },
+    restore = { name -> Tool.entries.firstOrNull { it.name == name } },
+)
+
+private val NullableLetterSaver = Saver<Letter?, String>(
+    save = { letter -> letter?.let { comicUiJson.encodeToString(it) }.orEmpty() },
+    restore = { raw -> raw.takeIf { it.isNotEmpty() }?.let { runCatching { comicUiJson.decodeFromString<Letter>(it) }.getOrNull() } },
+)
+
 @Composable
 private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Boolean, store: ComicStore, back: () -> Unit) {
     val index = book.pages.indexOfFirst { it.id == book.lastPage }.coerceAtLeast(0)
@@ -187,9 +202,9 @@ private fun Editor(book: ComicBook, generate: GenerateViewModel, connected: Bool
     val locked = rendering == page.id
     var reading by rememberSaveable { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
-    var tool by remember { mutableStateOf<Tool?>(null) }
-    var lettering by remember { mutableStateOf<Letter?>(null) }
-    var picking by remember { mutableStateOf<Int?>(null) }
+    var tool by rememberSaveable(book.id, stateSaver = NullableToolSaver) { mutableStateOf<Tool?>(null) }
+    var lettering by rememberSaveable(book.id, stateSaver = NullableLetterSaver) { mutableStateOf<Letter?>(null) }
+    var picking by rememberSaveable(book.id) { mutableStateOf<Int?>(null) }
     val close = { tool = null }
     fun change(value: ComicPage) = store.save(book.edit(value))
     fun select(value: ComicPage) = store.selectPage(book.id, value.id)

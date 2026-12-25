@@ -3,6 +3,7 @@ package net.pocketnai.data.openai
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import net.pocketnai.core.ErrorCode
 import net.pocketnai.domain.openai.*
 import net.pocketnai.data.local.GalleryImageRow
 import net.pocketnai.data.local.Mappers
@@ -15,6 +16,36 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.Test
 
 class OpenAiImageApiTest {
+    @Test fun explicitRejectionsHaveSpecificCodesAndNeverReplayTheRequest() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val api = OpenAiImageApi(OkHttpClient(), server.url("/v1").toString())
+            val key = "offline-fixture-only"
+            val params = OpenAiImageParams(prompt = "blue sky")
+            val cases = listOf(
+                Triple(429, "too many requests", ErrorCode.RATE_LIMITED),
+                Triple(401, "unauthorized", ErrorCode.TOKEN_INVALID),
+                Triple(403, "forbidden", ErrorCode.TOKEN_INVALID),
+                Triple(400, "invalid input", ErrorCode.INVALID_PARAMS),
+                Triple(422, "invalid input", ErrorCode.INVALID_PARAMS),
+                Triple(503, "server overloaded", ErrorCode.RATE_LIMITED),
+                Triple(503, "internal error", ErrorCode.TIMEOUT_UNCERTAIN),
+            )
+            cases.forEach { (status, message, _) ->
+                server.enqueue(MockResponse().setResponseCode(status).setHeader("Retry-After", "0")
+                    .setBody("""{"error":{"message":"$message","extra":"$key"}}"""))
+            }
+            server.enqueue(MockResponse().setResponseCode(500))
+            cases.forEachIndexed { index, (_, _, code) ->
+                val failure = runCatching { api.generate(key, params, emptyList()) }.exceptionOrNull() as OpenAiImageFailure
+                assertThat(failure.code).isEqualTo(code)
+                assertThat(failure.uncertain).isEqualTo(code == ErrorCode.TIMEOUT_UNCERTAIN)
+                assertThat(failure.message).doesNotContain(key)
+                assertThat(server.requestCount).isEqualTo(index + 1)
+            }
+        }
+    }
+
     @Test fun `编辑请求保留原文且拒绝参数及服务错误均不重发或回显秘密`() = runBlocking {
         verifyPricingAndUsage()
         val animated = OpenAiImageParams(prompt = "A bouncing blue ball", model = OpenAiImageParams.FLARE_26,

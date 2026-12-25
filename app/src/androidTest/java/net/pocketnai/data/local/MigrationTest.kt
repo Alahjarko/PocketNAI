@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MigrationTest {
 
-    @Test fun migrate9To15KeepsHistoryFavoritesLabReferencesAndDrafts() {
+    @Test fun migrate9To16KeepsHistoryFavoritesLabReferencesAndDrafts() {
         val name = "full-migration-test"
         helper.createDatabase(name, 9).use { db ->
             db.execSQL("""INSERT INTO generations (id,createdAt,updatedAt,status,title,promptTemplate,mode,prompt,negativePrompt,modelApiId,width,height,sampleCount,steps,guidance,cfgRescale,sampler,noiseSchedule,seedMode,baseSeed,qualityTags,qualityTagsEnabled,ucPresetIndex,modelConfigVersion,requestSnapshotVersion,charactersJson)
@@ -49,6 +49,14 @@ class MigrationTest {
         helper.runMigrationsAndValidate(name, 15, true, PocketNaiDatabase.MIGRATION_13_14, PocketNaiDatabase.MIGRATION_14_15).use { db ->
             db.query("SELECT searchPrompt FROM generations WHERE id='old'").use {
                 assertThat(it.moveToFirst()).isTrue(); assertThat(it.getString(0)).isEqualTo("sfw")
+            }
+        }
+        helper.runMigrationsAndValidate(name, 16, true, PocketNaiDatabase.MIGRATION_15_16).use { db ->
+            db.query("SELECT id,relativePath,deletedAt FROM generated_images").use {
+                assertThat(it.moveToFirst()).isTrue()
+                assertThat(it.getString(0)).isEqualTo("old-image")
+                assertThat(it.getString(1)).isEqualTo("generations/old/0001.png")
+                assertThat(it.isNull(2)).isTrue()
             }
             db.query(GalleryQueries.build(net.pocketnai.domain.model.GalleryFilter(query = "SFW", modelApiIds = setOf("gpt-image-2.6-flare")), 1)).use {
                 assertThat(it.count).isEqualTo(1)
@@ -85,6 +93,18 @@ class MigrationTest {
             db.query(GalleryQueries.build(all, 120)).use { assertThat(it.count).isEqualTo(120) }
             db.query(GalleryQueries.build(all, Int.MAX_VALUE, idsOnly = true)).use { assertThat(it.count).isEqualTo(481) }
             db.query(GalleryQueries.build(all.copy(favoritesOnly = true), 120)).use { assertThat(it.count).isEqualTo(1) }
+            db.execSQL("UPDATE generated_images SET deletedAt=5 WHERE id='old-image'")
+            db.query(GalleryQueries.build(all, Int.MAX_VALUE, idsOnly = true)).use {
+                assertThat(it.count).isEqualTo(480)
+                assertThat(it.moveToFirst()).isTrue()
+                assertThat(it.getString(0)).isEqualTo("page-0")
+            }
+            db.query(GalleryQueries.build(all.copy(favoritesOnly = true), 120)).use { assertThat(it.count).isEqualTo(0) }
+            db.query(GalleryQueries.build(all, 2, selected = listOf("old-image", "page-0"))).use {
+                assertThat(it.count).isEqualTo(1)
+                assertThat(it.moveToFirst()).isTrue()
+                assertThat(it.getString(0)).isEqualTo("page-0")
+            }
             db.execSQL("PRAGMA foreign_keys=ON")
             db.execSQL("DELETE FROM generated_images WHERE id = 'old-image'")
             db.query("SELECT imageId FROM artist_lab_draws").use { assertThat(it.moveToFirst()).isTrue(); assertThat(it.isNull(0)).isTrue() }

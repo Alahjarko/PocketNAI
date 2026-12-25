@@ -212,6 +212,7 @@ internal fun GalleryPane(
     galleryViewModel: GalleryViewModel? = null,
     tabletLayout: TabletGalleryLayout? = null,
     gridState: LazyStaggeredGridState = androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState(),
+    onCancelQueued: ((String) -> Unit)? = null,
 ) {
     val container = LocalAppContainer.current
     val viewModel: GalleryViewModel = galleryViewModel ?: viewModel(
@@ -229,8 +230,7 @@ internal fun GalleryPane(
     val generations by viewModel.generations.collectAsStateWithLifecycle()
     val previews by container.generationPreviewStore.previews.collectAsStateWithLifecycle()
     val filter by viewModel.filter.collectAsStateWithLifecycle()
-    val undoGenerationId by viewModel.undoGenerationId.collectAsStateWithLifecycle()
-    val undoGenerationIds by viewModel.undoGenerationIds.collectAsStateWithLifecycle()
+    val undoImageIds by viewModel.undoImageIds.collectAsStateWithLifecycle()
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedImageIds by viewModel.selectedImageIds.collectAsStateWithLifecycle()
 
@@ -293,18 +293,12 @@ internal fun GalleryPane(
         }
     }
 
-    val deletedMessage = stringResource(R.string.action_delete)
-    val undoLabel = stringResource(R.string.action_cancel)
-    LaunchedEffect(undoGenerationIds) {
-        if (undoGenerationIds.isEmpty()) return@LaunchedEffect
-        val message = if (undoGenerationIds.size > 1) {
-            "已删除 ${undoGenerationIds.size} 项"
-        } else {
-            deletedMessage
-        }
+    LaunchedEffect(undoImageIds) {
+        if (undoImageIds.isEmpty()) return@LaunchedEffect
+        val message = "已删除 ${undoImageIds.size} 张图片"
         val result = snackbarHostState.showSnackbar(
             message = message,
-            actionLabel = undoLabel,
+            actionLabel = "撤销",
             withDismissAction = true,
         )
         if (result == SnackbarResult.ActionPerformed) {
@@ -452,7 +446,8 @@ internal fun GalleryPane(
                             copyToClipboard(context, item.prompt)
                             scope.launch { snackbarHostState.showSnackbar("已复制提示词") }
                         },
-                        onDeleteItem = { item -> viewModel.deleteGeneration(item.generationId) },
+                        onDeleteItem = { item -> viewModel.deleteImage(item.imageId) },
+                        onCancelQueued = onCancelQueued,
                         tabletWidth = tabletWidth,
                         active = active,
                         panelMoving = tabletLayout?.moving == true,
@@ -602,7 +597,7 @@ internal fun GalleryPane(
                 { onInpaintImage(target) }
             } else null,
             onEnterBatchMode = { viewModel.enterSelectionMode(target.imageId) },
-            onDelete = { viewModel.deleteGeneration(target.generationId) },
+            onDelete = { viewModel.deleteImage(target.imageId) },
         )
     }
 
@@ -1509,6 +1504,7 @@ private fun GalleryDesktopGrid(
     onInpaintImage: (GalleryItem) -> Unit,
     onCopyPrompt: (GalleryItem) -> Unit,
     onDeleteItem: (GalleryItem) -> Unit,
+    onCancelQueued: ((String) -> Unit)? = null,
     tabletWidth: Dp? = null,
     active: Boolean = true,
     panelMoving: Boolean = false,
@@ -1622,6 +1618,9 @@ private fun GalleryDesktopGrid(
                         onRevealed = { onRevealed(slot.key) },
                         onDismissFailure = { slot.generation?.id?.let(onDismissFailure) },
                         dateLabel = section.label.takeIf { dayIndex > 0 && slot.key == section.slots.first().key },
+                        onCancelQueued = onCancelQueued?.let { cancel ->
+                            slot.generation?.id?.let { id -> { cancel(id) } }
+                        },
                     )
 
                     if (interactive) {

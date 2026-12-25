@@ -17,9 +17,9 @@ interface GenerationDao {
     @androidx.room.RawQuery
     suspend fun galleryIds(query: androidx.sqlite.db.SupportSQLiteQuery): List<String>
     @Query("""
-        SELECT g.*, (SELECT COUNT(*) FROM generated_images i WHERE i.generationId = g.id) AS imageCount,
+        SELECT g.*, (SELECT COUNT(*) FROM generated_images i WHERE i.generationId = g.id AND i.deletedAt IS NULL) AS imageCount,
             CASE WHEN g.status IN ('QUEUED','GENERATING') THEN
-                (SELECT GROUP_CONCAT(i.ordinal) FROM generated_images i WHERE i.generationId = g.id)
+                (SELECT GROUP_CONCAT(i.ordinal) FROM generated_images i WHERE i.generationId = g.id AND i.deletedAt IS NULL)
             END AS savedOrdinals
         FROM generations g
         WHERE g.deletedAt IS NULL AND (g.status IN ('QUEUED','GENERATING') OR g.id IN
@@ -37,17 +37,17 @@ interface GenerationDao {
         FROM generated_images i JOIN generations g ON g.id = i.generationId""")
     fun observeImageSafetyRows(): Flow<List<ImageSafetyRow>>
 
-    @Query("SELECT i.id FROM generated_images i JOIN generations g ON g.id = i.generationId WHERE i.relativePath = :path AND g.deletedAt IS NULL LIMIT 1")
+    @Query("SELECT i.id FROM generated_images i JOIN generations g ON g.id = i.generationId WHERE i.relativePath = :path AND g.deletedAt IS NULL AND i.deletedAt IS NULL LIMIT 1")
     suspend fun galleryOriginOf(path: String): String?
 
-    @Query("SELECT i.* FROM generated_images i JOIN generations g ON g.id = i.generationId WHERE i.id = :imageId AND g.deletedAt IS NULL")
+    @Query("SELECT i.* FROM generated_images i JOIN generations g ON g.id = i.generationId WHERE i.id = :imageId AND g.deletedAt IS NULL AND i.deletedAt IS NULL")
     fun observeGalleryOrigin(imageId: String): Flow<GeneratedImageEntity?>
 
     /** 未删除的生成记录，按时间倒序，带图片数量。 */
     @Query(
         """
         SELECT g.*, (
-            SELECT COUNT(*) FROM generated_images i WHERE i.generationId = g.id
+            SELECT COUNT(*) FROM generated_images i WHERE i.generationId = g.id AND i.deletedAt IS NULL
         ) AS imageCount, NULL AS savedOrdinals
         FROM generations g
         WHERE g.deletedAt IS NULL
@@ -80,7 +80,7 @@ interface GenerationDao {
             g.charactersJson AS charactersJson
         FROM generated_images i
         JOIN generations g ON g.id = i.generationId
-        WHERE g.deletedAt IS NULL
+        WHERE g.deletedAt IS NULL AND i.deletedAt IS NULL
         ORDER BY i.createdAt DESC, i.ordinal ASC
         """,
     )
@@ -119,8 +119,14 @@ interface GenerationDao {
     )
     suspend fun allReferencePaths(): List<String>
 
-    @Query("SELECT * FROM generated_images WHERE generationId = :generationId ORDER BY ordinal ASC")
+    @Query("SELECT * FROM generated_images WHERE generationId = :generationId AND deletedAt IS NULL ORDER BY ordinal ASC")
     suspend fun findImages(generationId: String): List<GeneratedImageEntity>
+
+    @Query("SELECT COUNT(*) FROM generated_images WHERE generationId = :generationId AND deletedAt IS NULL")
+    suspend fun countLiveImages(generationId: String): Int
+
+    @Query("SELECT COUNT(*) FROM generated_images WHERE generationId = :generationId")
+    suspend fun countAllImages(generationId: String): Int
 
     @Query("SELECT * FROM generated_images WHERE id = :imageId")
     suspend fun findImage(imageId: String): GeneratedImageEntity?
@@ -190,6 +196,20 @@ interface GenerationDao {
         ids.chunked(500).forEach { setDeletion(it, if (deleted) now else null, now) }
     }
 
+    @Query("UPDATE generated_images SET deletedAt = :deletedAt WHERE id IN (:ids)")
+    suspend fun setImagesDeletion(ids: List<String>, deletedAt: Long?)
+
+    @Transaction
+    suspend fun setImagesDeleted(ids: Set<String>, deleted: Boolean, now: Long) {
+        ids.chunked(500).forEach { setImagesDeletion(it, if (deleted) now else null) }
+    }
+
+    @Query("SELECT * FROM generated_images WHERE deletedAt IS NOT NULL")
+    suspend fun allDeletedImages(): List<GeneratedImageEntity>
+
+    @Query("DELETE FROM generations WHERE id = :generationId AND status = 'QUEUED'")
+    suspend fun deleteQueuedGeneration(generationId: String): Int
+
     @Query("UPDATE generations SET deletedAt = NULL, updatedAt = :updatedAt WHERE id = :generationId")
     suspend fun restore(generationId: String, updatedAt: Long)
 
@@ -206,10 +226,10 @@ interface GenerationDao {
     @Query("SELECT COUNT(*) FROM generations")
     suspend fun countGenerations(): Int
 
-    @Query("SELECT * FROM generated_images WHERE id NOT IN (SELECT imageId FROM favorite_images)")
+    @Query("SELECT * FROM generated_images WHERE deletedAt IS NULL AND id NOT IN (SELECT imageId FROM favorite_images)")
     suspend fun allUnfavoritedImages(): List<GeneratedImageEntity>
 
-    @Query("SELECT * FROM generated_images WHERE id IN (:ids) AND id NOT IN (SELECT imageId FROM favorite_images)")
+    @Query("SELECT * FROM generated_images WHERE deletedAt IS NULL AND id IN (:ids) AND id NOT IN (SELECT imageId FROM favorite_images)")
     suspend fun scopedUnfavoritedImages(ids: List<String>): List<GeneratedImageEntity>
 
     /** 收藏查询和删行在同一个写事务内，避免界面刚收藏的图片被清理掉。 */
@@ -229,7 +249,8 @@ interface GenerationDao {
     @Query(
         """
         SELECT g.id FROM generations g
-        WHERE (SELECT COUNT(*) FROM generated_images i WHERE i.generationId = g.id) = 0
+        WHERE g.status NOT IN ('QUEUED','GENERATING')
+            AND (SELECT COUNT(*) FROM generated_images i WHERE i.generationId = g.id) = 0
         """,
     )
     suspend fun findEmptyGenerationIds(): List<String>

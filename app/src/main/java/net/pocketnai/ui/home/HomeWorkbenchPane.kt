@@ -202,7 +202,7 @@ fun HomeWorkbenchPane(
     val syncFilter = container.settingsStore.tabletWorkbenchSyncFilter.collectAsStateWithLifecycle().value
     val generations by galleryViewModel.generations.collectAsStateWithLifecycle()
     val previews by container.generationPreviewStore.previews.collectAsStateWithLifecycle()
-    val undoGenerationIds by galleryViewModel.undoGenerationIds.collectAsStateWithLifecycle()
+    val undoImageIds by galleryViewModel.undoImageIds.collectAsStateWithLifecycle()
 
     var unfilteredLimit by rememberSaveable { mutableIntStateOf(120) }
     val source = remember(galleryViewModel, syncFilter) {
@@ -423,14 +423,12 @@ fun HomeWorkbenchPane(
     }
 
     // 撤销删除提示
-    val deletedMessage = stringResource(R.string.action_delete)
-    val undoLabel = stringResource(R.string.action_cancel)
-    LaunchedEffect(undoGenerationIds) {
-        if (undoGenerationIds.isEmpty()) return@LaunchedEffect
-        val message = if (undoGenerationIds.size > 1) "已删除 ${undoGenerationIds.size} 项" else deletedMessage
+    LaunchedEffect(undoImageIds) {
+        if (undoImageIds.isEmpty()) return@LaunchedEffect
+        val message = "已删除 ${undoImageIds.size} 张图片"
         val result = snackbarHostState.showSnackbar(
             message = message,
-            actionLabel = undoLabel,
+            actionLabel = "撤销",
             withDismissAction = true,
         )
         if (result == SnackbarResult.ActionPerformed) {
@@ -832,7 +830,7 @@ fun HomeWorkbenchPane(
                                             copyToClipboard(context, current.prompt)
                                             scope.launch { snackbarHostState.showSnackbar("已复制提示词") }
                                         },
-                                        onDelete = { galleryViewModel.deleteGeneration(current.generationId) },
+                                        onDelete = { galleryViewModel.deleteImage(current.imageId) },
                                     )
                                 }
                             }
@@ -1023,7 +1021,7 @@ fun HomeWorkbenchPane(
                                     copyToClipboard(context, item.prompt)
                                     scope.launch { snackbarHostState.showSnackbar("已复制提示词") }
                                 },
-                                onDelete = { galleryViewModel.deleteGeneration(item.generationId) },
+                                onDelete = { galleryViewModel.deleteImage(item.imageId) },
                             )
                         }
                     }
@@ -1236,7 +1234,7 @@ fun HomeWorkbenchPane(
                 { onInpaintImage(target) }
             } else null,
             onEnterBatchMode = null,
-            onDelete = { galleryViewModel.deleteGeneration(target.generationId) },
+            onDelete = { galleryViewModel.deleteImage(target.imageId) },
         )
     }
 

@@ -30,10 +30,17 @@ internal class GenerationCoordinator(
 
     val epoch get() = gate.epoch
     fun stopPending() = gate.stopPending()
+    fun createTicket(): SerialGenerationGate.Ticket = gate.createTicket()
+    fun cancelQueued(ticket: SerialGenerationGate.Ticket): Boolean = gate.cancel(ticket)
+    fun cancelAllPending(): Int = gate.cancelAllPending()
 
     // Prepare inside the gate: a stopped queued task must never reach its provider.
-    suspend fun runNovelAi(epoch: Long = gate.epoch, prepare: suspend () -> NovelTask) {
-        gate.run(epoch) {
+    suspend fun runNovelAi(
+        epoch: Long = gate.epoch,
+        ticket: SerialGenerationGate.Ticket? = null,
+        prepare: suspend () -> NovelTask,
+    ) {
+        gate.run(epoch, ticket) {
             val task = prepare()
             novelAi(task).collect(task.consume)
         }

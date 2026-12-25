@@ -18,7 +18,7 @@ internal object GalleryQueries {
             g.title, g.modelApiId AS model_api_id, g.prompt, g.negativePrompt,
             g.sampleCount AS sample_count, g.charactersJson"""
         val args = mutableListOf<Any>()
-        val sql = StringBuilder("SELECT $fields FROM generated_images i JOIN generations g ON g.id=i.generationId WHERE g.deletedAt IS NULL")
+        val sql = StringBuilder("SELECT $fields FROM generated_images i JOIN generations g ON g.id=i.generationId WHERE g.deletedAt IS NULL AND i.deletedAt IS NULL")
         if (after != null) {
             // The leading range lets SQLite seek to the timestamp. Ties run in ascending order.
             sql.append(" AND i.createdAt <= ? AND (i.createdAt < ? OR i.ordinal > ? OR (i.ordinal = ? AND i.id > ?))")

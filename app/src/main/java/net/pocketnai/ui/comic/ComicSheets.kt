@@ -8,11 +8,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import net.pocketnai.domain.comic.*
 import net.pocketnai.domain.model.*
 import net.pocketnai.domain.safety.SfwPolicy
@@ -31,15 +37,28 @@ internal fun ComicLayoutPicker(selected: Layout, enabled: Boolean = true, select
     }
 }
 
+private val comicSheetJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private val ComicPageSaver = Saver<ComicPage, String>(
+    save = { comicSheetJson.encodeToString(it) },
+    restore = { comicSheetJson.decodeFromString(it) },
+)
+
+private val LetterSaver = Saver<Letter, String>(
+    save = { comicSheetJson.encodeToString(it) },
+    restore = { comicSheetJson.decodeFromString(it) },
+)
+
 @Composable
 internal fun ScriptSheet(book: ComicBook, page: ComicPage, close: () -> Unit, save: (ComicBook) -> Unit) {
-    var style by remember { mutableStateOf(book.style) }
-    var script by remember { mutableStateOf(page) }
-    var freeText by remember { mutableStateOf<String?>(null) }
+    var style by rememberSaveable(book.id, page.id) { mutableStateOf(book.style) }
+    var script by rememberSaveable(book.id, page.id, stateSaver = ComicPageSaver) { mutableStateOf(page) }
+    var freeText by rememberSaveable(book.id, page.id) { mutableStateOf<String?>(null) }
+    val hasUnsavedChanges = style != book.style || script != page
     SettingsEditorSheet("分镜", Icons.Outlined.Dashboard, close, onSave = {
         save(book.copy(style = style).edit(script))
         true
-    }) {
+    }, hasUnsavedChanges = hasUnsavedChanges, discardMessage = "当前分镜编辑尚未保存，离开后将丢失本次输入。") {
         ComicLayoutPicker(script.layout) { layout ->
             script = script.switchLayout(layout)
             freeText = null
@@ -71,14 +90,20 @@ internal fun ScriptSheet(book: ComicBook, page: ComicPage, close: () -> Unit, sa
     }
 }
 
+private val StringListSaver = listSaver<List<String>, String>(
+    save = { it },
+    restore = { it },
+)
+
 @Composable
 internal fun CastSheet(page: ComicPage, close: () -> Unit, save: (ComicPage) -> Unit) {
     val library by LocalAppContainer.current.characterLibrary.entries.collectAsStateWithLifecycle()
-    var cast by remember { mutableStateOf(page.cast) }
+    var cast by rememberSaveable(page.id, stateSaver = StringListSaver) { mutableStateOf(page.cast) }
+    val hasUnsavedChanges = cast != page.cast
     SettingsEditorSheet("本页角色", Icons.Outlined.People, close, onSave = {
         save(page.copy(cast = cast))
         true
-    }) {
+    }, hasUnsavedChanges = hasUnsavedChanges, discardMessage = "当前角色勾选尚未保存，离开后将放弃本次修改。") {
         if (library.isEmpty()) Text("角色库为空")
         library.forEach { role ->
             val selected = role.id in cast
@@ -102,9 +127,22 @@ internal fun CastSheet(page: ComicPage, close: () -> Unit, save: (ComicPage) -> 
 
 @Composable
 internal fun LetterDialog(initial: Letter, existing: Boolean, close: () -> Unit, save: (Letter?) -> Unit) {
-    var letter by remember(initial) { mutableStateOf(initial) }
+    var letter by rememberSaveable(initial.id, stateSaver = LetterSaver) { mutableStateOf(initial) }
+    var discardConfirm by rememberSaveable(initial.id) { mutableStateOf(false) }
     val hasSpeaker = letter.kind == LetterKind.Speech || letter.kind == LetterKind.Thought
-    AlertDialog(onDismissRequest = close, title = { Text(if (existing) "编辑文字" else "添加文字") },
+    val hasUnsavedChanges = if (existing) {
+        letter != initial
+    } else {
+        letter.text.isNotBlank() || letter.speaker.isNotBlank() ||
+            letter.kind != initial.kind || letter.size != initial.size || letter.tail != initial.tail
+    }
+    fun requestClose() {
+        if (hasUnsavedChanges) discardConfirm = true else close()
+    }
+    AlertDialog(
+        onDismissRequest = ::requestClose,
+        properties = DialogProperties(dismissOnClickOutside = !hasUnsavedChanges),
+        title = { Text(if (existing) "编辑文字" else "添加文字") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -147,7 +185,23 @@ internal fun LetterDialog(initial: Letter, existing: Boolean, close: () -> Unit,
             }
         },
         confirmButton = { TextButton({ save(letter.copy(text = letter.text.trim())) }, enabled = letter.text.isNotBlank()) { Text("完成") } },
-        dismissButton = { TextButton(close) { Text("取消") } })
+        dismissButton = { TextButton(::requestClose) { Text("取消") } })
+    if (discardConfirm) {
+        AlertDialog(
+            onDismissRequest = { discardConfirm = false },
+            title = { Text("放弃未保存的文字修改？") },
+            text = { Text("当前文字编辑尚未保存，离开后将丢失本次输入。") },
+            confirmButton = {
+                TextButton({
+                    discardConfirm = false
+                    close()
+                }) { Text("放弃", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton({ discardConfirm = false }) { Text("继续编辑") }
+            },
+        )
+    }
 }
 
 @Composable

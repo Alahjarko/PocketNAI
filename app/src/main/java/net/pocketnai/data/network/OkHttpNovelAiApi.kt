@@ -24,10 +24,19 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+
+// Even with connection retries disabled, OkHttp can replay a 503 with Retry-After: 0.
+internal fun RequestBody.singleUseImageBody(): RequestBody = object : RequestBody() {
+    override fun contentType() = this@singleUseImageBody.contentType()
+    override fun contentLength() = this@singleUseImageBody.contentLength()
+    override fun isOneShot() = true
+    override fun writeTo(sink: okio.BufferedSink) = this@singleUseImageBody.writeTo(sink)
+}
 
 /**
  * [NovelAiApi] 的 OkHttp 实现。
@@ -120,7 +129,7 @@ class OkHttpNovelAiApi(
     ): Outcome<Unit> = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url("$baseUrl/ai/generate-image")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE).singleUseImageBody())
             .header(HEADER_AUTHORIZATION, bearer(token))
             .header(HEADER_CONTENT_TYPE, "application/json")
             .header(HEADER_ACCEPT, "application/zip, application/json, */*")
@@ -130,10 +139,7 @@ class OkHttpNovelAiApi(
             client.newCall(request).execute().use { response ->
                 val correlationId = correlationIdOf(response)
                 if (!response.isSuccessful) {
-                    val body = response.body?.string().orEmpty()
-                    return@withContext Outcome.Failure(
-                        NovelAiErrorMapper.fromHttpStatus(response.code, body, correlationId),
-                    )
+                    return@withContext Outcome.Failure(imageHttpError(response, correlationId))
                 }
 
                 val contentType = response.header(HEADER_CONTENT_TYPE).orEmpty()
@@ -187,7 +193,7 @@ class OkHttpNovelAiApi(
     ): Flow<GenerationStreamEvent> = flow {
         val request = Request.Builder()
             .url("$baseUrl/ai/generate-image-stream")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE).singleUseImageBody())
             .header(HEADER_AUTHORIZATION, bearer(token))
             .header(HEADER_CONTENT_TYPE, "application/json")
             .header(HEADER_ACCEPT, "text/event-stream")
@@ -203,12 +209,7 @@ class OkHttpNovelAiApi(
         response.use { resp ->
             val correlationId = correlationIdOf(resp)
             if (!resp.isSuccessful) {
-                val body = resp.body?.string().orEmpty()
-                emit(
-                    GenerationStreamEvent.Failed(
-                        NovelAiErrorMapper.fromHttpStatus(resp.code, body, correlationId),
-                    ),
-                )
+                emit(GenerationStreamEvent.Failed(imageHttpError(resp, correlationId)))
                 return@use
             }
 
@@ -337,7 +338,7 @@ class OkHttpNovelAiApi(
         }
         val request = Request.Builder()
             .url("$baseUrl/ai/encode-vibe")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE).singleUseImageBody())
             .header(HEADER_AUTHORIZATION, bearer(token))
             .build()
 
@@ -345,10 +346,7 @@ class OkHttpNovelAiApi(
             client.newCall(request).execute().use { response ->
                 val correlationId = correlationIdOf(response)
                 if (!response.isSuccessful) {
-                    val body = response.body?.string().orEmpty()
-                    return@withContext Outcome.Failure(
-                        NovelAiErrorMapper.fromHttpStatus(response.code, body, correlationId),
-                    )
+                    return@withContext Outcome.Failure(imageHttpError(response, correlationId))
                 }
                 val body = response.body
                     ?: return@withContext Outcome.Failure(AppError.of(ErrorCode.VIBE_ENCODE_FAILED))
@@ -366,6 +364,14 @@ class OkHttpNovelAiApi(
         }
     }
 
+    private fun imageHttpError(response: okhttp3.Response, correlationId: String?): AppError {
+        // Once we have a rejection status, a broken error body cannot turn it into a timeout.
+        val detail = if (response.code == 429) null else try {
+            response.peekBody(4096).string()
+        } catch (_: IOException) { null }
+        return NovelAiErrorMapper.fromHttpStatus(response.code, detail, correlationId)
+    }
+
     override suspend fun upscaleImage(
         token: String,
         imageBase64: String,
@@ -378,7 +384,7 @@ class OkHttpNovelAiApi(
         }
         val request = Request.Builder()
             .url("$baseUrl/ai/upscale")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE).singleUseImageBody())
             .header(HEADER_AUTHORIZATION, bearer(token))
             .header(HEADER_CONTENT_TYPE, "application/json")
             .header(HEADER_ACCEPT, "*/*")
@@ -388,10 +394,7 @@ class OkHttpNovelAiApi(
             client.newCall(request).execute().use { response ->
                 val correlationId = correlationIdOf(response)
                 if (!response.isSuccessful) {
-                    val body = response.body?.string().orEmpty()
-                    return@withContext Outcome.Failure(
-                        NovelAiErrorMapper.fromHttpStatus(response.code, body, correlationId),
-                    )
+                    return@withContext Outcome.Failure(imageHttpError(response, correlationId))
                 }
                 val body = response.body
                     ?: return@withContext Outcome.Failure(

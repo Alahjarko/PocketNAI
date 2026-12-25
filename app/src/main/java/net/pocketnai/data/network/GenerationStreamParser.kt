@@ -41,7 +41,7 @@ object GenerationStreamParser {
 
     fun parse(frame: SseFrameReader.Frame, json: Json): Event {
         val obj = frame.jsonObject(json)
-        val type = (frame.event ?: obj?.typeField()).orEmpty().lowercase()
+        val type = (frame.event ?: obj?.typeField() ?: if (obj?.containsKey("error") == true) "error" else "").lowercase()
 
         return when (type) {
             "intermediate" -> {
@@ -62,10 +62,13 @@ object GenerationStreamParser {
                 }
             }
 
-            "error" -> Event.StreamError(
-                message = obj?.stringField("message", "error", "detail")
-                    ?: "流式响应报告了错误",
-            )
+            "error" -> {
+                val error = obj?.get("error") as? JsonObject ?: obj
+                val busy = obj?.hasRateLimitError(stream = true) ?: isImageRateLimit(frame.data, stream = true)
+                Event.StreamError(if (busy) "RATE_LIMITED" else
+                    error?.stringField("message", "error", "detail", "code") ?: obj?.stringField("message", "detail")
+                    ?: "流式响应报告了错误")
+            }
 
             else -> Event.Unknown(label(frame, json))
         }

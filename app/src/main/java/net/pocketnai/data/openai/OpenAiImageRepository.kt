@@ -90,7 +90,7 @@ class OpenAiImageRepository(
         emit(GenerationEvent.Started(id))
         concurrentRequests.withPermit {
             val saved = mutableListOf<GeneratedImage>()
-            var sent = false
+            var inputsReady = false
             var requestStartedNanos: Long? = null
             var durationRecorded = false
             suspend fun recordDuration() {
@@ -111,8 +111,8 @@ class OpenAiImageRepository(
                     emit(GenerationEvent.FatalError(id, error))
                     return@flow
                 }
+                inputsReady = true
                 beforeSend()
-                sent = true
                 requestStartedNanos = System.nanoTime()
                 val response = api.generate(secret, params, inputs)
                 val snapshot = response.snapshot.copy(params = params, pricing = generation.openAi!!.pricing,
@@ -150,14 +150,20 @@ class OpenAiImageRepository(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: OpenAiImageFailure) {
-                val error = AppError.of(if (e.uncertain) ErrorCode.TIMEOUT_UNCERTAIN else ErrorCode.INVALID_PARAMS, detail = e.message)
+                val error = AppError.of(e.code, detail = e.message)
                 dao.updateStatus(id, if (saved.isEmpty()) GenerationStatus.FAILED.name else GenerationStatus.PARTIAL.name,
                     System.currentTimeMillis(), error.code.name, error.detail, null)
                 emit(GenerationEvent.FatalError(id, error))
             } catch (failure: Exception) {
                 val error = if (failure is net.pocketnai.domain.task.BackgroundTaskUnavailable)
                     AppError.of(ErrorCode.UNKNOWN, detail = net.pocketnai.domain.task.BackgroundTaskUnavailable.MESSAGE)
-                    else if (sent) AppError.of(ErrorCode.TIMEOUT_UNCERTAIN, detail = "图片处理未完成，请先核对画廊；本次请求不会重试")
+                    else if (requestStartedNanos != null) AppError.of(ErrorCode.TIMEOUT_UNCERTAIN, detail = "图片处理未完成，请先核对画廊；本次请求不会重试")
+                    else if (inputsReady) {
+                        // Preserve the caller's typed pre-send rejection (e.g. a revoked MCP approval).
+                        dao.updateStatus(id, GenerationStatus.FAILED.name, System.currentTimeMillis(),
+                            ErrorCode.INVALID_PARAMS.name, "发送前检查未通过，未发送图片请求", null)
+                        throw failure
+                    }
                     else AppError.of(ErrorCode.REFERENCE_MISSING, detail = "参考图无法读取，图片请求未发送")
                 dao.updateStatus(id, if (saved.isEmpty()) GenerationStatus.FAILED.name else GenerationStatus.PARTIAL.name,
                     System.currentTimeMillis(), error.code.name, error.detail, null)

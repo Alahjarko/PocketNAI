@@ -116,6 +116,7 @@ internal class ComicQueue(
             if (!valid()) return result("cancelled", "已暂停漫画")
             val start = state.done
             val batch = ChatImageBatch(images, pause)
+            var markedForSend = false
             val outcome = batch.execute(
                 chunk.map { it.params }, if (full) ChatToolPermission.FULL else ChatToolPermission.ASK,
                 confirm = { part ->
@@ -138,9 +139,18 @@ internal class ComicQueue(
                 beforeRequest = {
                     state = state.copy(uncertain = true)
                     save(state)
+                    markedForSend = true
+                },
+                onRejected = {
+                    // Only roll back this attempt's marker, never a previous interrupted send.
+                    if (markedForSend) {
+                        state = state.copy(uncertain = false)
+                        save(state)
+                    }
                 },
                 checkpoint = { received ->
                     if (start + received.size > state.done) {
+                        markedForSend = false
                         state = state.copy(paths = state.paths + received.last().relativePath, uncertain = false)
                         save(state)
                         publishPages()

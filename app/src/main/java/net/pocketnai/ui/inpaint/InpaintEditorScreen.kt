@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.PorterDuffXfermode
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -47,6 +49,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -60,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -136,15 +142,16 @@ fun InpaintEditorScreen(
 
     val strokes = remember { mutableStateListOf<MaskStroke>() }
     val redoStack = remember { mutableStateListOf<MaskStroke>() }
-    var isErase by remember { mutableStateOf(false) }
-    var brushRadius by remember { mutableFloatStateOf(24f) }
-    var dilation by remember { mutableFloatStateOf(viewModel.inpaintDilation.value) }
+    var isErase by rememberSaveable { mutableStateOf(false) }
+    var brushRadius by rememberSaveable { mutableFloatStateOf(24f) }
+    var dilation by rememberSaveable { mutableFloatStateOf(viewModel.inpaintDilation.value) }
     var currentStroke by remember { mutableStateOf<MaskStroke?>(null) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var viewZoom by remember { mutableFloatStateOf(1f) }
     var viewPan by remember { mutableStateOf(Offset.Zero) }
-    var clearConfirm by remember { mutableStateOf(false) }
+    var clearConfirm by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
     var hoverPosition by remember { mutableStateOf<Offset?>(null) }
     var hoverIsEraser by remember { mutableStateOf(false) }
     var keyPreviewPulse by remember { mutableIntStateOf(0) }
@@ -196,10 +203,16 @@ fun InpaintEditorScreen(
         }
     }
 
+    fun syncDraft() {
+        viewModel.onInpaintStrokesChange(strokes.toList())
+        viewModel.onInpaintRedoStrokesChange(redoStack.toList())
+    }
+
     fun undoLastStroke() {
         if (strokes.isNotEmpty()) {
             haptics.tick()
             redoStack.add(strokes.removeAt(strokes.lastIndex))
+            syncDraft()
         }
     }
 
@@ -207,12 +220,14 @@ fun InpaintEditorScreen(
         if (redoStack.isNotEmpty()) {
             haptics.tick()
             strokes.add(redoStack.removeAt(redoStack.lastIndex))
+            syncDraft()
         }
     }
 
-    // 同一进程内来回导航时恢复上次的笔画。
-    LaunchedEffect(Unit) {
+    // 同一进程内来回导航或旋转屏幕时恢复笔画与重做栈。
+    LaunchedEffect(base.id) {
         if (strokes.isEmpty()) strokes.addAll(viewModel.inpaintStrokes.value)
+        if (redoStack.isEmpty()) redoStack.addAll(viewModel.inpaintRedoStrokes.value)
     }
 
     val baseBitmap = remember(base.id) { decode(base.relativePath, container.fileStore::resolve) }
@@ -264,33 +279,59 @@ fun InpaintEditorScreen(
         if (saving) return@save
         saving = true
         scope.launch {
+            syncDraft()
+            viewModel.onInpaintDilationChange(dilation)
+            if (strokes.isEmpty()) {
+                viewModel.onInpaintMaskCleared()
+                saving = false
+                onDone()
+                return@launch
+            }
             val outcome = withContext(Dispatchers.Default) {
                 MaskImageProcessor(context, container.fileStore)
                     .render(strokes.toList(), maskSize, dilation)
             }
-            if (outcome is Outcome.Success) {
-                val prepared = outcome.value
-                viewModel.onInpaintStrokesChange(strokes.toList())
-                viewModel.onInpaintDilationChange(dilation)
-                viewModel.onInpaintMaskRendered(
-                    ReferenceImage(
-                        id = prepared.sha256,
-                        role = ReferenceRole.INPAINT_MASK,
-                        ordinal = 0,
-                        relativePath = prepared.relativePath,
-                        width = prepared.width,
-                        height = prepared.height,
-                        byteSize = prepared.byteSize,
-                        sha256 = prepared.sha256,
-                        createdAt = System.currentTimeMillis(),
-                    ),
-                )
+            when (outcome) {
+                is Outcome.Success -> {
+                    val prepared = outcome.value
+                    viewModel.onInpaintMaskRendered(
+                        ReferenceImage(
+                            id = prepared.sha256,
+                            role = ReferenceRole.INPAINT_MASK,
+                            ordinal = 0,
+                            relativePath = prepared.relativePath,
+                            width = prepared.width,
+                            height = prepared.height,
+                            byteSize = prepared.byteSize,
+                            sha256 = prepared.sha256,
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    saving = false
+                    onDone()
+                }
+
+                is Outcome.Failure -> {
+                    saving = false
+                    val reason = outcome.error.detail?.takeIf { it.isNotBlank() }
+                        ?: context.getString(outcome.error.code.messageRes())
+                    snackbarHostState.showSnackbar("蒙版保存失败：$reason")
+                }
             }
-            onDone()
+        }
+    }
+
+    PredictiveBackHandler(enabled = !clearConfirm) { events ->
+        try {
+            events.collect { }
+            if (!saving) save()
+        } catch (_: CancellationException) {
+            // Cancelled back gesture keeps editing with all strokes intact.
         }
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         modifier = Modifier
             .focusRequester(rootFocusRequester)
             .focusable()
@@ -321,7 +362,7 @@ fun InpaintEditorScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.inpaint_title)) },
                 navigationIcon = {
-                    IconButton(onClick = save) {
+                    IconButton(onClick = save, enabled = !saving) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.inpaint_back_hint),
@@ -331,7 +372,11 @@ fun InpaintEditorScreen(
                 actions = {
                     net.pocketnai.ui.common.InfoButton(stringResource(R.string.inpaint_hint))
                     TextButton(onClick = save, enabled = !saving) {
-                        Text(stringResource(R.string.inpaint_done))
+                        if (saving) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(stringResource(R.string.inpaint_done))
+                        }
                     }
                 },
             )
@@ -505,6 +550,7 @@ fun InpaintEditorScreen(
                                         currentStroke?.takeIf { it.isDrawable }?.let { stroke ->
                                             strokes.add(stroke)
                                             redoStack.clear()
+                                            syncDraft()
                                         }
                                     }
                                     currentStroke = null
@@ -673,7 +719,10 @@ fun InpaintEditorScreen(
                     value = dilation,
                     range = MaskImageProcessor.DILATION_RANGE,
                     interactionSource = dilationInteraction,
-                    onChange = { dilation = it },
+                    onChange = {
+                        dilation = it
+                        viewModel.onInpaintDilationChange(it)
+                    },
                 )
 
                 // 始终保留同一行高度，否则第一笔落下后底图会重新 Fit，整幅画面跳动。
@@ -700,6 +749,7 @@ fun InpaintEditorScreen(
                         haptics.tick()
                         strokes.clear()
                         redoStack.clear()
+                        syncDraft()
                         clearConfirm = false
                     },
                 ) {

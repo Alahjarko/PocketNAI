@@ -28,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ArtistMixFavoriteEntity::class,
         OpenAiSpendingEntity::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = true,
 )
 abstract class PocketNaiDatabase : RoomDatabase() {
@@ -46,6 +46,13 @@ abstract class PocketNaiDatabase : RoomDatabase() {
     abstract fun anlasTransactionDao(): AnlasTransactionDao
 
     companion object {
+        val MIGRATION_15_16: Migration = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE generated_images ADD COLUMN deletedAt INTEGER")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_generated_images_deletedAt` ON `generated_images` (`deletedAt`)")
+            }
+        }
+
         val MIGRATION_14_15: Migration = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE chat_conversations ADD COLUMN pinnedAt INTEGER")
@@ -304,6 +311,7 @@ abstract class PocketNaiDatabase : RoomDatabase() {
                     MIGRATION_12_13,
                     MIGRATION_13_14,
                     MIGRATION_14_15,
+                    MIGRATION_15_16,
                 )
                 .addCallback(OpenAiSpendingEntity.callback)
                 .build()

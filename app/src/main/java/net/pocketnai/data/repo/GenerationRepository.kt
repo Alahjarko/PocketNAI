@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.pocketnai.core.AppError
 import net.pocketnai.core.ErrorCode
 import net.pocketnai.core.Hashing
@@ -18,10 +20,12 @@ import net.pocketnai.core.Outcome
 import net.pocketnai.BuildConfig
 import net.pocketnai.data.files.GenerationFileStore
 import net.pocketnai.data.image.OutputImageProcessor
+import net.pocketnai.data.local.GeneratedImageEntity
 import net.pocketnai.data.local.GenerationDao
 import net.pocketnai.data.local.Mappers
 import net.pocketnai.data.network.GenerationStreamEvent
 import net.pocketnai.data.network.NovelAiApi
+import net.pocketnai.data.network.NovelAiErrorMapper
 import net.pocketnai.data.network.NovelAiRequestBuilder
 import net.pocketnai.data.network.PngValidator
 import net.pocketnai.data.network.ZipImageExtractor
@@ -57,6 +61,12 @@ import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import kotlin.random.Random
+
+/** Provider throttling says nothing about the health of the streaming protocol. */
+internal fun AppError.recordStreamingFailure(onFailure: () -> Boolean): AppError {
+    if (code == ErrorCode.RATE_LIMITED || !onFailure()) return this
+    return copy(detail = listOfNotNull(detail, "流式预览已连续失败并自动关闭；下次生成将使用普通方式。").joinToString(" "))
+}
 
 /**
  * 生成任务与历史的唯一入口。
@@ -207,6 +217,13 @@ class GenerationRepository(
     }
 
     suspend fun failQueued(id: String, error: AppError) = withContext(Dispatchers.IO) { failGeneration(id, error) }
+
+    suspend fun cancelQueued(generationId: String): Boolean = withContext(Dispatchers.IO) {
+        if (dao.deleteQueuedGeneration(generationId) == 0) return@withContext false
+        fileStore.deleteGeneration(generationId)
+        fileStore.clearPreviews(generationId)
+        true
+    }
 
     /**
      * 执行一次生成（纯文生图）。
@@ -402,7 +419,6 @@ class GenerationRepository(
         var archiveToDelete: File? = null
         val extracted: ZipImageExtractor.Result.Success = if (useStreaming) {
             var streamFailure: AppError? = null
-            var streamErrorMessage: String? = null
             var completed: GenerationStreamEvent.Completed? = null
             val finals = mutableListOf<ZipImageExtractor.ExtractedImage>()
 
@@ -432,14 +448,18 @@ class GenerationRepository(
                             finals += storeIncomingImage(generationId, finals.size + 1, bytes)
                         }
 
-                    is GenerationStreamEvent.StreamError -> streamErrorMessage = event.message
+                    is GenerationStreamEvent.StreamError -> {
+                        if (streamFailure?.code != ErrorCode.RATE_LIMITED)
+                            streamFailure = NovelAiErrorMapper.fromStreamError(event.message)
+                    }
                     is GenerationStreamEvent.Completed -> completed = event
-                    is GenerationStreamEvent.Failed -> streamFailure = event.error
+                    // A disconnect after an explicit rejection must not overwrite the rejection.
+                    is GenerationStreamEvent.Failed -> if (streamFailure?.code != ErrorCode.RATE_LIMITED)
+                        streamFailure = event.error
                 }
             }
 
             val streamError = streamFailure
-                ?: streamErrorMessage?.let { AppError.of(ErrorCode.SERVER_ERROR, detail = it) }
                 ?: if (finals.isEmpty()) {
                     AppError.of(ErrorCode.SERVER_ERROR, detail = describeStreamMismatch(completed))
                 } else {
@@ -449,18 +469,7 @@ class GenerationRepository(
             if (streamError != null) {
                 fileStore.clearPreviews(generationId)
                 fileStore.clearIncoming(generationId)
-                // 记录一次流式失败：连续失败达到阈值时，设置层会关闭流式预览。
-                val autoDisabled = onStreamingFailure()
-                val error = if (autoDisabled) {
-                    streamError.copy(
-                        detail = listOfNotNull(
-                            streamError.detail,
-                            "流式预览已连续失败并自动关闭；下次生成将使用普通方式。",
-                        ).joinToString(separator = " "),
-                    )
-                } else {
-                    streamError
-                }
+                val error = streamError.recordStreamingFailure(onStreamingFailure)
                 failGeneration(generationId, error)
                 emit(GenerationEvent.FatalError(generationId, error))
                 return@flow
@@ -591,6 +600,7 @@ class GenerationRepository(
     suspend fun loadDetail(imageId: String): ImageDetail? = withContext(Dispatchers.IO) {
         val imageEntity = dao.findImage(imageId) ?: return@withContext null
         val generationEntity = dao.findGeneration(imageEntity.generationId) ?: return@withContext null
+        if (imageEntity.deletedAt != null || generationEntity.deletedAt != null) return@withContext null
         val generation = Mappers.toDomain(generationEntity) ?: return@withContext null
         val legacy = if (generationEntity.charactersJson == null) {
             try {
@@ -609,6 +619,7 @@ class GenerationRepository(
         val references = dao.findReferences(generation.id).mapNotNull(Mappers::toDomain)
         ImageDetail(
             image = Mappers.toDomain(imageEntity),
+            liveSiblingCount = dao.countLiveImages(generation.id).coerceAtLeast(1),
             generation = generation.copy(
                 references = references,
                 params = generation.params.copy(characters = characters,
@@ -620,6 +631,7 @@ class GenerationRepository(
     data class ImageDetail(
         val image: GeneratedImage,
         val generation: Generation,
+        val liveSiblingCount: Int = 1,
     )
 
     /**
@@ -783,11 +795,47 @@ class GenerationRepository(
         dao.restore(generationId, clock())
     }
 
-    /** 删除第二步：清理文件与数据库记录，不可撤销。 */
-    suspend fun purgeDeleted() {
-        dao.allDeletedIds().forEach { generationId ->
-            fileStore.deleteGeneration(generationId)
-            dao.purgeGeneration(generationId)
+    private val imageDeletionLock = Mutex()
+
+    internal suspend fun singleLiveImageId(generationId: String): String? =
+        dao.findImages(generationId).singleOrNull()?.id
+
+    suspend fun markImageDeleted(imageId: String) = setImagesDeleted(setOf(imageId), true)
+
+    suspend fun setImagesDeleted(imageIds: Set<String>, deleted: Boolean) = imageDeletionLock.withLock {
+        dao.setImagesDeleted(imageIds, deleted, clock())
+    }
+
+    suspend fun deleteImageImmediately(imageId: String) = withContext(Dispatchers.IO) {
+        imageDeletionLock.withLock {
+            val image = dao.findImage(imageId) ?: return@withLock
+            purgeImages(listOf(image))
+        }
+    }
+
+    /** 启动恢复和全局清理先处理整批删除，级联后再取剩下的单图。 */
+    suspend fun purgeDeleted() = withContext(Dispatchers.IO) {
+        imageDeletionLock.withLock {
+            dao.allDeletedIds().forEach { deleteImmediately(it) }
+            purgeImages(dao.allDeletedImages())
+        }
+    }
+
+    /** 两个页面的撤销窗口可以重叠，计时器只能提交自己标记的图片。 */
+    internal suspend fun purgeDeleted(imageIds: Set<String>) = withContext(Dispatchers.IO) {
+        imageDeletionLock.withLock {
+            purgeImages(dao.allDeletedImages().filter { it.id in imageIds })
+        }
+    }
+
+    private suspend fun purgeImages(images: List<GeneratedImageEntity>) {
+        images.forEach { fileStore.deleteImageFile(it.relativePath) }
+        images.map { it.id }.chunked(500).forEach { dao.deleteImages(it) }
+        for (generationId in images.map { it.generationId }.toSet()) {
+            if (dao.countAllImages(generationId) != 0) continue
+            val parent = dao.findGeneration(generationId) ?: continue
+            if (parent.status == GenerationStatus.QUEUED.name || parent.status == GenerationStatus.GENERATING.name) continue
+            deleteImmediately(generationId)
         }
     }
 
@@ -822,7 +870,7 @@ class GenerationRepository(
     /** 实验室清理仅接受该批次的图片 ID，不触碰其它历史和收藏。 */
     suspend fun cleanupLabImages(imageIds: List<String>): Int = withContext(Dispatchers.IO) {
         val deleted = imageIds.distinct().chunked(400).flatMap { dao.deleteScopedUnfavorited(it) }
-        deleted.forEach { fileStore.resolve(it.relativePath).delete() }
+        deleted.forEach { fileStore.deleteImageFile(it.relativePath) }
         // 保留空父记录用于追溯请求；文件删除失败的孤儿交由既有启动清理回收。
         deleted.size
     }
@@ -848,12 +896,9 @@ class GenerationRepository(
         } else {
             val unFavorited = dao.allUnfavoritedImages()
             val allImages = dao.allImages()
-            val favoritesCount = (allImages.size - unFavorited.size).coerceAtLeast(0)
+            val favoritesCount = (allImages.count { it.deletedAt == null } - unFavorited.size).coerceAtLeast(0)
 
-            unFavorited.forEach { image ->
-                val file = fileStore.resolve(image.relativePath)
-                if (file.exists()) file.delete()
-            }
+            unFavorited.forEach { fileStore.deleteImageFile(it.relativePath) }
             unFavorited.map { it.id }.chunked(500).forEach { chunk ->
                 dao.deleteImages(chunk)
             }
@@ -864,7 +909,7 @@ class GenerationRepository(
             emptyGenIds.chunked(500).forEach { chunk ->
                 dao.purgeGenerations(chunk)
             }
-            cleanupOnStartup()
+            cleanupOrphans()
             val finalBytes = fileStore.usedBytes()
             ImageCleanupReport(
                 deletedImagesCount = unFavorited.size,
@@ -872,6 +917,12 @@ class GenerationRepository(
                 retainedFavoritesCount = favoritesCount,
             )
         }
+    }
+
+    private suspend fun cleanupOrphans(): GenerationFileStore.CleanupReport {
+        val knownIds = dao.allGenerationIds().toSet()
+        val referencedPaths = dao.allReferencePaths().toSet() + liveReferencePaths.provide()
+        return fileStore.cleanupOrphans(knownIds, referencedPaths)
     }
 
     /**
@@ -888,20 +939,12 @@ class GenerationRepository(
      * 两者缺一都会误删用户还在用的文件。
      */
     suspend fun cleanupOnStartup(): StartupReport = withContext(Dispatchers.IO) {
-        val knownIds = dao.allGenerationIds().toSet()
-        // 参考图的存活集合必须来自完整查询：漏一条就会误删别的历史还在用的文件。
-        val referencedPaths = dao.allReferencePaths().toSet() + liveReferencePaths.provide()
-        val cleanup = fileStore.cleanupOrphans(knownIds, referencedPaths)
+        // 上次进程可能在撤销窗口内退出。先完成删除，再计算仍被引用的文件。
+        purgeDeleted()
+        val cleanup = cleanupOrphans()
 
         // 流式预览图是纯缓存：上次进程被回收时可能留下几张，直接全部清掉。
         fileStore.clearAllPreviews()
-
-        // 标记删除但没能完成清理的记录（例如进程在撤销窗口内被杀）在启动时收尾。
-        // 撤销窗口是有意设计成短暂的，跨重启保留会让“已删除”的记录长期占着磁盘。
-        dao.allDeletedIds().forEach { generationId ->
-            fileStore.deleteGeneration(generationId)
-            dao.purgeGeneration(generationId)
-        }
 
         val pending = dao.findGenerationsByStatus(GenerationStatus.QUEUED.name)
         pending.forEach { entity ->

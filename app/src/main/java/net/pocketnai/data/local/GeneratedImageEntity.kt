@@ -21,7 +21,7 @@ import androidx.room.PrimaryKey
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("generationId"), Index(value = ["createdAt", "ordinal", "id"])],
+    indices = [Index("generationId"), Index(value = ["createdAt", "ordinal", "id"]), Index("deletedAt")],
 )
 data class GeneratedImageEntity(
     @PrimaryKey val id: String,
@@ -40,4 +40,5 @@ data class GeneratedImageEntity(
     val createdAt: Long,
     /** 已复制到系统相册后的 MediaStore URI。 */
     val exportedUri: String?,
+    val deletedAt: Long? = null,
 )

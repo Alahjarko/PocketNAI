@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -14,8 +16,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,12 +35,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import net.pocketnai.R
 import net.pocketnai.data.security.CredentialStore
@@ -48,7 +48,10 @@ import net.pocketnai.data.security.CredentialType
 import net.pocketnai.domain.account.SavedAccount
 import net.pocketnai.ui.common.messageRes
 import net.pocketnai.ui.connect.AccountDisconnectConfirmation
+import net.pocketnai.ui.connect.AccountEmailField
+import net.pocketnai.ui.connect.AccountPasswordField
 import net.pocketnai.ui.connect.NovelAiDisconnectTarget
+import net.pocketnai.ui.connect.PersistentTokenField
 
 /** 添加账号的两种来源，与连接页的 [net.pocketnai.ui.connect.AuthMode] 同义。 */
 private enum class AddAccountMode {
@@ -282,15 +285,18 @@ private fun AddAccountDialog(
     onSaveLogin: (name: String, email: String, password: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var mode by remember { mutableStateOf(AddAccountMode.TOKEN) }
-    var name by remember { mutableStateOf("") }
+    var mode by rememberSaveable { mutableStateOf(AddAccountMode.TOKEN) }
+    var name by rememberSaveable { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
+    var tokenVisible by remember { mutableStateOf(false) }
+    var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
     val canSubmitToken = !submitting && token.isNotBlank()
     val canSubmitLogin = !submitting && email.isNotBlank() && password.isNotEmpty()
+    val submitToken = { if (canSubmitToken) onSaveToken(name, token) }
+    val submitLogin = { if (canSubmitLogin) onSaveLogin(name, email, password) }
 
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
@@ -315,6 +321,7 @@ private fun AddAccountDialog(
                         selected = mode == AddAccountMode.LOGIN,
                         onClick = {
                             mode = AddAccountMode.LOGIN
+                            tokenVisible = false
                             password = ""
                             passwordVisible = false
                             onDismissError()
@@ -328,47 +335,36 @@ private fun AddAccountDialog(
                     onValueChange = { name = it },
                     label = { Text("账号别名 (例如: 主号 Opus / 小号)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
                 if (mode == AddAccountMode.TOKEN) {
-                    OutlinedTextField(
+                    PersistentTokenField(
                         value = token,
                         onValueChange = { token = it.trim() },
-                        label = { Text("Persistent API Token") },
-                        singleLine = true,
+                        label = "Persistent API Token",
+                        visible = tokenVisible,
+                        onToggleVisibility = { tokenVisible = !tokenVisible },
+                        canSubmit = canSubmitToken,
+                        onSubmit = submitToken,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    OutlinedTextField(
+                    AccountEmailField(
                         value = email,
                         onValueChange = { email = it.trim() },
-                        label = { Text("邮箱") },
-                        singleLine = true,
+                        label = "邮箱",
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    AccountPasswordField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("密码") },
-                        singleLine = true,
-                        visualTransformation = if (passwordVisible) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                Icon(
-                                    imageVector = if (passwordVisible) {
-                                        Icons.Filled.VisibilityOff
-                                    } else {
-                                        Icons.Filled.Visibility
-                                    },
-                                    contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
-                                )
-                            }
-                        },
+                        label = "密码",
+                        visible = passwordVisible,
+                        onToggleVisibility = { passwordVisible = !passwordVisible },
+                        canSubmit = canSubmitLogin,
+                        onSubmit = submitLogin,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -416,7 +412,7 @@ private fun RenameAccountDialog(
     onConfirm: (newName: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(initialName) }
+    var name by rememberSaveable { mutableStateOf(initialName) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -427,6 +423,8 @@ private fun RenameAccountDialog(
                 onValueChange = { name = it },
                 label = { Text("账号名称") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (name.isNotBlank()) onConfirm(name) }),
                 modifier = Modifier.fillMaxWidth(),
             )
         },

@@ -58,6 +58,7 @@ internal fun GalleryMotionGrid(
     modifier: Modifier = Modifier,
     state: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
     onDragSelect: ((anchorIndex: Int, currentIndex: Int, orderedIds: List<String>, baseSelection: Set<String>, selectTarget: Boolean) -> Unit)? = null,
+    onCancelQueued: ((String) -> Unit)? = null,
 ) {
     val motion = LocalImageMotion.current
     val returning = motion?.returning?.takeIf { it.source == Routes.HOME }
@@ -131,6 +132,9 @@ internal fun GalleryMotionGrid(
                     onRevealed = { onRevealed(slot.key) },
                     onDismissFailure = { slot.generation?.id?.let(onDismissFailure) },
                     dateLabel = section.label.takeIf { dayIndex > 0 && slot.key == section.slots.first().key },
+                    onCancelQueued = onCancelQueued?.let { cancel ->
+                        slot.generation?.id?.let { id -> { cancel(id) } }
+                    },
                     modifier = Modifier
                         .testTag(slot.key)
                         .animateItem(

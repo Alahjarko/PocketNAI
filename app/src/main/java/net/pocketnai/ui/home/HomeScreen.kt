@@ -310,6 +310,7 @@ fun HomeScreen(
                                         galleryViewModel = galleryViewModel,
                                         tabletLayout = tabletGallery,
                                         gridState = if (rightPaneCollapsed) fullGrid else splitGrid,
+                                        onCancelQueued = generateViewModel::cancelQueuedTask,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -409,6 +410,7 @@ fun HomeScreen(
                 onReuseItem = generateViewModel::reuseGalleryItem,
                 galleryViewModel = galleryViewModel,
                 gridState = if (rightPaneCollapsed) fullGrid else splitGrid,
+                onCancelQueued = generateViewModel::cancelQueuedTask,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(contentPadding),

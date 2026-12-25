@@ -83,18 +83,18 @@ class GalleryViewModel(
     val generations: StateFlow<List<GenerationSummary>> = limit.flatMapLatest { repository.observeRecentGenerations(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SUBSCRIPTION_TIMEOUT_MS), emptyList())
 
-    private val _undoGenerationIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _undoImageIds = MutableStateFlow<Set<String>>(emptySet())
+    val undoImageIds: StateFlow<Set<String>> = _undoImageIds.asStateFlow()
 
-    /** 非空时界面展示“已删除，可撤销”。保持单条引用兼容。 */
-    val undoGenerationId: StateFlow<String?> = _undoGenerationIds
+    /** 旧提示只读取数量或非空状态。这里的值均为图片 ID。 */
+    val undoGenerationIds: StateFlow<Set<String>> = undoImageIds
+    val undoGenerationId: StateFlow<String?> = undoImageIds
         .map { it.firstOrNull() }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(SUBSCRIPTION_TIMEOUT_MS),
             initialValue = null,
         )
-
-    val undoGenerationIds: StateFlow<Set<String>> = _undoGenerationIds.asStateFlow()
 
     // ---- 多选模式 ----
 
@@ -171,15 +171,7 @@ class GalleryViewModel(
         exitSelectionMode()
         viewModelScope.launch {
             val targets = repository.selectedTargets(filter, selectedIds)
-            val generationIds = targets.map { it.generationId }.toSet()
-            repository.setDeleted(generationIds, true)
-            _undoGenerationIds.value = generationIds
-            purgeJob?.cancel()
-            purgeJob = viewModelScope.launch {
-                delay(UNDO_WINDOW_MS)
-                repository.purgeDeleted()
-                _undoGenerationIds.value = emptySet()
-            }
+            deleteImages(targets.map { it.imageId }.toSet())
         }
     }
 
@@ -219,32 +211,46 @@ class GalleryViewModel(
 
     // ---- 删除 ----
 
+    fun deleteImage(imageId: String) {
+        viewModelScope.launch { deleteImages(setOf(imageId)) }
+    }
+
+    /** 旧调用只传批次 ID。多图批次无法推断点击的是哪张，不能代选。 */
     fun deleteGeneration(generationId: String) {
         viewModelScope.launch {
-            repository.markDeleted(generationId)
-            _undoGenerationIds.value = setOf(generationId)
-            purgeJob?.cancel()
-            purgeJob = viewModelScope.launch {
-                delay(UNDO_WINDOW_MS)
-                repository.purgeDeleted()
-                _undoGenerationIds.value = emptySet()
-            }
+            val imageId = repository.singleLiveImageId(generationId) ?: return@launch
+            deleteImages(setOf(imageId))
         }
+    }
+
+    private suspend fun deleteImages(imageIds: Set<String>) {
+        if (imageIds.isEmpty()) return
+        purgeJob?.cancel()
+        repository.setImagesDeleted(imageIds, true)
+        _undoImageIds.update { it + imageIds }
+        purgeJob?.cancel()
+        purgeJob = viewModelScope.launch {
+            delay(UNDO_WINDOW_MS)
+            clearUndo()
+        }
+    }
+
+    private fun takeUndo(): Set<String> {
+        purgeJob?.cancel()
+        purgeJob = null
+        val ids = _undoImageIds.value
+        _undoImageIds.value = emptySet()
+        return ids
     }
 
     fun undoDelete() {
-        val ids = _undoGenerationIds.value
-        if (ids.isEmpty()) return
-        purgeJob?.cancel()
-        viewModelScope.launch {
-            repository.setDeleted(ids, false)
-            _undoGenerationIds.value = emptySet()
-        }
+        val ids = takeUndo()
+        if (ids.isNotEmpty()) viewModelScope.launch { repository.setImagesDeleted(ids, false) }
     }
 
-    /** Snackbar 消失后调用，避免撤销提示一直挂着。 */
     fun clearUndo() {
-        _undoGenerationIds.value = emptySet()
+        val ids = takeUndo()
+        if (ids.isNotEmpty()) viewModelScope.launch { repository.purgeDeleted(ids) }
     }
 
     private companion object {

@@ -11,19 +11,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
@@ -32,6 +37,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +67,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -165,6 +172,11 @@ fun GenerateSheet(
     var createFavoriteOpen by remember { mutableStateOf(false) }
     var editingFavorite by remember { mutableStateOf<PromptFavorite?>(null) }
     var balanceDialogOpen by remember { mutableStateOf(false) }
+    var queueDialogOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(state.queuedTasks.isEmpty()) {
+        if (state.queuedTasks.isEmpty()) queueDialogOpen = false
+    }
 
     // 费用预估由 ViewModel 从"参数 + 余额"派生，这里是纯展示。
     val costEstimate by viewModel.costEstimate.collectAsStateWithLifecycle()
@@ -209,10 +221,16 @@ fun GenerateSheet(
                     onGenerate = viewModel::generate,
                     onRequestConnect = onRequestConnect,
                     onOpenBalance = { balanceDialogOpen = true },
+                    onOpenQueue = { queueDialogOpen = true },
+                    onCancelAllQueued = viewModel::cancelAllQueuedTasks,
                     modifier = headerDragModifier,
                 )
             },
         ) { page, open ->
+            state.queueNotice?.let { notice ->
+                NoticeCard(text = notice, onDismiss = viewModel::dismissQueueNotice)
+            }
+
             state.modelSwitchNotice?.let { notice ->
                 NoticeCard(text = notice, onDismiss = viewModel::dismissModelSwitchNotice)
             }
@@ -730,6 +748,19 @@ fun GenerateSheet(
             }, onDismiss = { editingFavorite = null; pickerOpen = true })
     }
 
+    if (queueDialogOpen && state.queuedTasks.isNotEmpty()) {
+        PendingQueueDialog(
+            tasks = state.queuedTasks,
+            activeCount = (state.homeOutstanding - state.queuedTasks.size).coerceAtLeast(0),
+            onCancelOne = viewModel::cancelQueuedTask,
+            onCancelAll = {
+                viewModel.cancelAllQueuedTasks()
+                queueDialogOpen = false
+            },
+            onDismiss = { queueDialogOpen = false },
+        )
+    }
+
     if (balanceDialogOpen) {
         BalanceDetailDialog(
             state = state.balanceState,
@@ -1033,6 +1064,8 @@ private fun SheetHeader(
     onGenerate: () -> Unit,
     onRequestConnect: () -> Unit,
     onOpenBalance: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onCancelAllQueued: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -1099,6 +1132,8 @@ private fun SheetHeader(
                 connected = connected,
                 credentialType = credentialType,
                 onOpenBalance = onOpenBalance,
+                onOpenQueue = onOpenQueue,
+                onCancelAllQueued = onCancelAllQueued,
             )
         }
 
@@ -1145,7 +1180,46 @@ private fun SheetStatusLine(
     connected: Boolean,
     credentialType: CredentialType?,
     onOpenBalance: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onCancelAllQueued: () -> Unit,
 ) {
+    val queuedCount = state.queuedTasks.size
+    if (connected && queuedCount > 0) {
+        val activeCount = (state.homeOutstanding - queuedCount).coerceAtLeast(0)
+        val statusText = if (activeCount > 0) {
+            "生成中 · $queuedCount 项排队"
+        } else {
+            "排队中 $queuedCount 项"
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .clickable(onClick = onOpenQueue),
+            )
+            TextButton(
+                onClick = if (queuedCount == 1) onCancelAllQueued else onOpenQueue,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.heightIn(min = 28.dp),
+            ) {
+                Text(
+                    text = if (queuedCount == 1) "取消排队" else "管理/取消",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        return
+    }
+
     val text: String
     val color: Color
     var onClick: (() -> Unit)? = null
@@ -1156,7 +1230,11 @@ private fun SheetStatusLine(
         }
 
         state.homeOutstanding > 0 -> {
-            text = "生成任务 ${state.homeOutstanding} 项 · 按顺序执行"
+            text = if (state.homeOutstanding > 1) {
+                "生成任务 ${state.homeOutstanding} 项 · 按顺序执行"
+            } else {
+                "生成中 · 请求已发送"
+            }
             color = MaterialTheme.colorScheme.primary
         }
 
@@ -1189,6 +1267,76 @@ private fun SheetStatusLine(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = onClick?.let { Modifier.clickable(onClick = it) } ?: Modifier,
+    )
+}
+
+@Composable
+private fun PendingQueueDialog(
+    tasks: List<GenerateViewModel.QueuedHomeTask>,
+    activeCount: Int,
+    onCancelOne: (String) -> Unit,
+    onCancelAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("待发送排队任务 (${tasks.size})") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (activeCount > 0) {
+                    Text(
+                        text = "当前有 $activeCount 项请求已发送至服务端，不可撤回；以下排队任务尚未发送，可随时取消且不会扣费。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                tasks.forEachIndexed { index, task ->
+                    if (index > 0) HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = task.title.ifBlank { "排队任务 ${index + 1}" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "第 ${index + 1} 顺位 · ${task.sampleCount} 张",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = { onCancelOne(task.generationId ?: task.localId) }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "取消此排队任务",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCancelAll) {
+                Text("取消全部排队", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
+            }
+        },
     )
 }
 

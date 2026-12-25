@@ -41,7 +41,27 @@ interface McpImageBackend {
         throw McpToolFailure("图片审阅暂不可用")
     suspend fun image(imageId: String): McpImageData
 }
-class McpToolFailure(message: String) : IllegalStateException(message)
+class McpToolFailure(message: String, val uncertain: Boolean = true) : IllegalStateException(message)
+
+internal fun McpImageJob.generationFailed(failure: Exception): McpImageJob {
+    val rejected = (failure is ChatFailure && !failure.uncertain) ||
+        (failure is McpToolFailure && !failure.uncertain)
+    return if (rejected) copy(state = McpImageJob.FAILED,
+        message = failure.message?.takeIf { it.isNotBlank() } ?: "生成失败，未自动重试")
+    else copy(state = McpImageJob.UNCERTAIN, message = "任务未完成，请核对画廊与费用；没有重试")
+}
+
+// Only report trusted validation messages to MCP clients. Never expose an arbitrary exception.
+private suspend fun checkImagePlan(check: suspend () -> Unit) {
+    try {
+        check()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val message = if (e is McpToolFailure || e is ChatFailure) e.message else null
+        throw McpToolFailure(message ?: "发送前检查未通过，未发送图片请求", uncertain = false)
+    }
+}
 interface LocalMcpOwner { val localMcpManager: LocalMcpManager }
 
 /** Process-owned tasks outlive HTTP calls. Stopping the listener never cancels a sent POST. */
@@ -584,7 +604,7 @@ class LocalMcpManager(
             try {
                 request.comic?.validate()
                 if (plan.any { !_state.value.references.keys.containsAll(it.galleryRefs) })
-                    throw McpToolFailure("参考图已撤回")
+                    throw McpToolFailure("参考图已撤回", uncertain = false)
                 val quotes = plan.map { backend.quote(it) }
                 val quote = quotes.numbered()
                 if (quote != job.quote && !automatic) { save(job.copy(quote = quote, message = "报价已变化，请核对后再次确认")); return }
@@ -597,7 +617,7 @@ class LocalMcpManager(
         var changedQuote: String? = null
         val protection = object : BackgroundTasks.Task {
             override suspend fun awaitReady() { ensureRunning() }
-            override fun ensureRunning() { if (stoppingBatch == id || !attached || !_state.value.running || serial != executionSerial) throw McpToolFailure("连接已结束，未再发送请求") }
+            override fun ensureRunning() { if (stoppingBatch == id || !attached || !_state.value.running || serial != executionSerial) throw McpToolFailure("连接已结束，未再发送请求", uncertain = false) }
             override fun waitingForUser(waiting: Boolean) = Unit
             override fun close() = Unit
         }
@@ -607,14 +627,17 @@ class LocalMcpManager(
                     if (index > 0) delay(1000)
                     protection.ensureRunning()
                     backend.generate(item, protection, beforeSend = {
-                        work.comic?.validate()
-                        val latestQuote = backend.quote(item)
-                        if (!_state.value.references.keys.containsAll(item.galleryRefs)) throw McpToolFailure("参考图已撤回")
-                        if (!automatic && latestQuote != work.quotes[index]) {
-                            changedQuote = latestQuote
-                            throw McpToolFailure("报价已变化，未发送")
+                        checkImagePlan {
+                            work.comic?.validate()
+                            if (!_state.value.references.keys.containsAll(item.galleryRefs))
+                                throw McpToolFailure("参考图已撤回", uncertain = false)
+                            val latestQuote = backend.quote(item)
+                            if (!automatic && latestQuote != work.quotes[index]) {
+                                changedQuote = latestQuote
+                                throw McpToolFailure("报价已变化，未发送", uncertain = false)
+                            }
+                            protection.ensureRunning()
                         }
-                        protection.ensureRunning()
                     }) { imageId -> mutex.withLock {
                         val latest = read(id)
                         check(latest.imageIds.size == index)
@@ -637,14 +660,14 @@ class LocalMcpManager(
                         "已保存到漫画，可读取校样" else "已保存到 PocketNAI 画廊，可取回图片"))
                 }
             }
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             mutex.withLock {
                 val latest = read(id)
                 save(if (changedQuote != null && work.items.size == 1 && latest.imageIds.isEmpty() && serial == executionSerial) latest.copy(state = McpImageJob.PENDING, quote = changedQuote!!,
                     message = "发送前报价已变化，图片请求未发送；请重新核对确认")
                 else if (stoppingBatch == id && latest.imageIds.isNotEmpty()) latest.copy(state = McpImageJob.CANCELLED, message = "已停止后续图片；已发送的请求请核对画廊与费用")
                 else if (changedQuote != null) latest.copy(state = McpImageJob.FAILED, message = "报价变化，已停止后续请求，已保存图片可取回")
-                else latest.copy(state = McpImageJob.UNCERTAIN, message = "任务未完成，请核对画廊与费用；没有重试"))
+                else latest.generationFailed(failure))
             }
         } finally {
             stoppingBatch = null

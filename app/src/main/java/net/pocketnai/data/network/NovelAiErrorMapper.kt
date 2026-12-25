@@ -1,5 +1,8 @@
 package net.pocketnai.data.network
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import net.pocketnai.core.AppError
 import net.pocketnai.core.ErrorCode
 import net.pocketnai.domain.proxy.ProxyQuotaExceededException
@@ -9,6 +12,34 @@ import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+
+// Only inspect provider errors. A generic 5xx without a rejection is still ambiguous.
+private val busyError = Regex(
+    """\b(?:concurrent(?:ly)?|concurrency|too many requests?|rate ?limit(?:ed|ing)?|busy|overload(?:ed)?|429)\b|过于繁忙|请求频繁|请求过于频繁|并发限制|限流""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun isImageRateLimit(message: String, stream: Boolean = false): Boolean {
+    val normalized = message.replace('_', ' ').replace('-', ' ')
+    return busyError.containsMatchIn(normalized) || (stream && normalized.contains("too many", ignoreCase = true))
+}
+
+// A provider may echo a prompt, seed or request id alongside the actual error.
+private val errorFields = listOf("error", "code", "type", "status", "statusCode", "message", "detail", "reason", "title")
+
+internal fun JsonObject.hasRateLimitError(stream: Boolean = false): Boolean {
+    fun matches(obj: JsonObject) = errorFields.any { key ->
+        val text = (obj[key] as? JsonPrimitive)?.content ?: return@any false
+        isImageRateLimit(text, stream)
+    }
+    return matches(this) || (get("error") as? JsonObject)?.let(::matches) == true
+}
+
+internal fun isRateLimitResponse(body: String): Boolean {
+    if (!body.trimStart().startsWith('{')) return isImageRateLimit(body)
+    val error = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+    return error?.hasRateLimitError() == true
+}
 
 /**
  * HTTP / 传输层错误到 [ErrorCode] 的映射（规划书 9.1）。
@@ -26,7 +57,8 @@ object NovelAiErrorMapper {
         val code = when {
             status == 401 || status == 403 -> ErrorCode.TOKEN_INVALID
             status == 402 -> ErrorCode.INSUFFICIENT_ANLAS
-            status == 429 -> ErrorCode.RATE_LIMITED
+            status == 429 || ((status == 400 || status == 422 || status == 503 || status == 529) &&
+                isRateLimitResponse(body.orEmpty())) -> ErrorCode.RATE_LIMITED
             status == 400 || status == 422 -> classifyBadRequest(hint)
             status in 500..599 -> ErrorCode.SERVER_ERROR
             else -> ErrorCode.UNKNOWN
@@ -36,6 +68,12 @@ object NovelAiErrorMapper {
             correlationId = correlationId,
             detail = "HTTP $status${body?.let { ": ${it.take(MAX_DETAIL_CHARS)}" }.orEmpty()}",
         )
+    }
+
+    fun fromStreamError(message: String): AppError {
+        val busy = isImageRateLimit(message, stream = true)
+        return AppError.of(if (busy) ErrorCode.RATE_LIMITED else ErrorCode.SERVER_ERROR,
+            detail = message.take(MAX_DETAIL_CHARS))
     }
 
     /**
@@ -72,7 +110,8 @@ object NovelAiErrorMapper {
             is ConnectException -> ErrorCode.NETWORK_UNAVAILABLE
             is NoRouteToHostException -> ErrorCode.NETWORK_UNAVAILABLE
             is InterruptedIOException -> ErrorCode.TIMEOUT_UNCERTAIN
-            is IOException -> ErrorCode.NETWORK_UNAVAILABLE
+            // A broken connection after sending does not prove that the server rejected the POST.
+            is IOException -> ErrorCode.TIMEOUT_UNCERTAIN
             else -> ErrorCode.UNKNOWN
         }
         return AppError(

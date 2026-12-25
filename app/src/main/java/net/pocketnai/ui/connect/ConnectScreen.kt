@@ -10,22 +10,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import net.pocketnai.ui.common.MotionButton as Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import net.pocketnai.ui.common.MotionIconButton as IconButton
 import androidx.compose.material3.MaterialTheme
 import net.pocketnai.ui.common.MotionOutlinedButton as OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import net.pocketnai.ui.common.MotionTextButton as TextButton
 import androidx.compose.runtime.Composable
@@ -39,10 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -212,21 +203,19 @@ private fun PersistentTokenForm(
     state: ConnectViewModel.UiState,
     viewModel: ConnectViewModel,
 ) {
+    var tokenVisible by remember { mutableStateOf(false) }
     Text(
         text = stringResource(R.string.connect_how_to),
         style = MaterialTheme.typography.bodyMedium,
     )
-    OutlinedTextField(
+    PersistentTokenField(
         value = state.tokenInput,
         onValueChange = viewModel::onTokenInputChange,
-        label = { Text(stringResource(R.string.connect_token_label)) },
-        singleLine = true,
-        // Token 属于密码级凭据：输入时遮挡，且不做任何自动补全。
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Password,
-            imeAction = ImeAction.Done,
-        ),
+        label = stringResource(R.string.connect_token_label),
+        visible = tokenVisible,
+        onToggleVisibility = { tokenVisible = !tokenVisible },
+        canSubmit = state.canSubmitToken,
+        onSubmit = viewModel::connectWithPersistentToken,
         modifier = Modifier.fillMaxWidth(),
     )
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -290,49 +279,20 @@ private fun AccountLoginForm(
         )
     }
 
-    OutlinedTextField(
+    AccountEmailField(
         value = state.emailInput,
         onValueChange = viewModel::onEmailInputChange,
-        label = { Text(stringResource(R.string.connect_account_email)) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Email,
-            imeAction = ImeAction.Next,
-        ),
+        label = stringResource(R.string.connect_account_email),
         modifier = Modifier.fillMaxWidth(),
     )
-    OutlinedTextField(
+    AccountPasswordField(
         value = state.passwordInput,
         onValueChange = viewModel::onPasswordInputChange,
-        label = { Text(stringResource(R.string.connect_account_password)) },
-        singleLine = true,
-        visualTransformation = if (state.passwordVisible) {
-            VisualTransformation.None
-        } else {
-            PasswordVisualTransformation()
-        },
-        keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Password,
-            imeAction = ImeAction.Done,
-        ),
-        trailingIcon = {
-            IconButton(onClick = viewModel::onTogglePasswordVisibility) {
-                Icon(
-                    imageVector = if (state.passwordVisible) {
-                        Icons.Default.VisibilityOff
-                    } else {
-                        Icons.Default.Visibility
-                    },
-                    contentDescription = stringResource(
-                        if (state.passwordVisible) {
-                            R.string.connect_hide_password
-                        } else {
-                            R.string.connect_show_password
-                        },
-                    ),
-                )
-            }
-        },
+        label = stringResource(R.string.connect_account_password),
+        visible = state.passwordVisible,
+        onToggleVisibility = viewModel::onTogglePasswordVisibility,
+        canSubmit = state.canSubmitLogin,
+        onSubmit = viewModel::loginWithAccount,
         modifier = Modifier.fillMaxWidth(),
     )
 

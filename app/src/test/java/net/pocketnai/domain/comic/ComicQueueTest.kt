@@ -20,6 +20,7 @@ class ComicQueueTest {
     private inner class Fake : ChatImageGenerator {
         var sent = 0
         var fail = -1
+        var failure = ChatFailure("timeout")
         var cost = 2L
         var account = "one"
         override fun currentParams() = base
@@ -29,7 +30,7 @@ class ComicQueueTest {
             onImage: (ChatImage) -> Unit): List<ChatImage> {
             beforeSend()
             sent++
-            if (sent == fail) throw ChatFailure("timeout")
+            if (sent == fail) throw failure
             return listOf(ChatImage("$sent", "$sent.png", 832, 1216)).onEach(onImage)
         }
     }
@@ -123,6 +124,33 @@ class ComicQueueTest {
         assertThat(fake.sent).isEqualTo(2)
         assertThat(saved!!.done).isEqualTo(1)
         assertThat(saved!!.uncertain).isTrue()
+    }
+
+    @Test fun rateLimitClearsAndPersistsSendMarkerWithoutLosingCompletedPages() = runBlocking {
+        val fake = Fake().apply {
+            fail = 2
+            failure = ChatFailure("请求过于繁忙，请稍后再试（RATE_LIMITED），未自动重试", uncertain = false)
+        }
+        val saves = mutableListOf<ComicCheckpoint>()
+        val result = ComicQueue(fake) {}.run(start(plan(List(3) { single })), { true }, { true },
+            { _, _, _ -> }, {}, { saves += it }, {})
+        assertThat(result.status).isEqualTo("failed")
+        assertThat(result.message).contains("RATE_LIMITED")
+        assertThat(fake.sent).isEqualTo(2)
+        assertThat(saves[saves.lastIndex - 1].uncertain).isTrue()
+        assertThat(saves.last().uncertain).isFalse()
+        assertThat(saves.last().paths).containsExactly("1.png")
+        assertThat(saves.last().attached).isEqualTo(1)
+    }
+
+    @Test fun finalAccountCheckBeforePostDoesNotLeaveAnUncertainSend() = runBlocking {
+        val fake = Fake()
+        val saves = mutableListOf<ComicCheckpoint>()
+        val result = ComicQueue(fake) {}.run(start(plan(listOf(single))), { true }, { true },
+            { _, _, _ -> fake.account = "changed" }, {}, { saves += it }, {})
+        assertThat(result.status).isEqualTo("failed")
+        assertThat(fake.sent).isEqualTo(0)
+        assertThat(saves.map { it.uncertain }).containsExactly(false, true, false).inOrder()
     }
 
     @Test fun changedPriceRequotesAllRemainingBatches() = runBlocking {

@@ -87,6 +87,7 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
         onImage: (ChatImage) -> Unit,
         checkpoint: suspend (List<ChatImage>) -> Unit,
         referencesPerItem: List<List<ReferenceImage>> = emptyList(),
+        onRejected: suspend () -> Unit = {},
         beforeRequest: suspend () -> Unit = {},
     ): ChatBatchResult {
         if (params.isEmpty() || params.size > remaining) throw ChatFailure("本条消息剩余可生成 $remaining 张，请调整计划或发送新消息")
@@ -132,9 +133,9 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
                 val current = images.generate(params[index], refs, account, beforeSend = {
                     beforeRequest()
                     // The shared generation gate can wait behind another task after this loop's check.
-                    if (!active()) throw ChatFailure("用户已停止后续图片，本张未发送")
-                    if (images.authorizationKey() != account) throw ChatFailure("账号已改变，本张未发送")
-                    if (!full && images.quote(params[index], refs) != approvedQuote) throw ChatFailure("等待发送期间费用变化，本张未发送；请重新确认计划")
+                    if (!active()) throw ChatFailure("用户已停止后续图片，本张未发送", uncertain = false)
+                    if (images.authorizationKey() != account) throw ChatFailure("账号已改变，本张未发送", uncertain = false)
+                    if (!full && images.quote(params[index], refs) != approvedQuote) throw ChatFailure("等待发送期间费用变化，本张未发送；请重新确认计划", uncertain = false)
                 }) { image ->
                     if (output.none { it.imageId == image.imageId }) { output += image; onImage(image) }
                 }
@@ -142,7 +143,11 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
                 current.forEach { image -> if (output.none { it.imageId == image.imageId }) { output += image; onImage(image) } }
                 checkpoint(output.toList())
             } catch (e: CancellationException) { blocked = true; throw e }
-            catch (e: ChatFailure) { checkpoint(output.toList()); return finish("failed", "${e.userMessage}；后续图片已停止，已完成 ${output.size}/${params.size} 张") }
+            catch (e: ChatFailure) {
+                checkpoint(output.toList())
+                if (!e.uncertain) onRejected()
+                return finish("failed", "${e.userMessage}；后续图片已停止，已完成 ${output.size}/${params.size} 张")
+            }
             catch (_: Exception) { checkpoint(output.toList()); return finish("failed", "图片任务失败，后续图片已停止；未自动重试") }
         }
         return finish("succeeded", "已生成 ${output.size} 张图片")
@@ -199,9 +204,9 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
                 onProgress(index + 1, params.size, plan[index].quote)
                 val approvedQuote = plan[index].quote
                 val current = images.generateOpenAi(params[index], refs, account, beforeSend = {
-                    if (!active()) throw ChatFailure("用户已停止后续图片，本张未发送")
-                    if (images.authorizationKey() != account) throw ChatFailure("账号或图片服务已改变，本张未发送")
-                    if (!full && images.quoteOpenAi(params[index], refs) != approvedQuote) throw ChatFailure("等待发送期间费用变化，本张未发送；请重新确认计划")
+                    if (!active()) throw ChatFailure("用户已停止后续图片，本张未发送", uncertain = false)
+                    if (images.authorizationKey() != account) throw ChatFailure("账号或图片服务已改变，本张未发送", uncertain = false)
+                    if (!full && images.quoteOpenAi(params[index], refs) != approvedQuote) throw ChatFailure("等待发送期间费用变化，本张未发送；请重新确认计划", uncertain = false)
                 }) { image ->
                     if (output.none { it.imageId == image.imageId }) { output += image; onImage(image) }
                 }

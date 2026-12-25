@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
+import net.pocketnai.core.AppError
+import net.pocketnai.core.ErrorCode
 import net.pocketnai.di.AppContainer
 import net.pocketnai.domain.chat.ChatFailure
 import net.pocketnai.domain.chat.Area
@@ -22,6 +24,11 @@ import net.pocketnai.domain.task.BackgroundTasks
 import net.pocketnai.domain.safety.SfwPolicy
 import net.pocketnai.data.repo.GenerationEvent
 import java.io.ByteArrayOutputStream
+
+internal fun AppError.openAiMcpFailure() = McpToolFailure(
+    detail?.takeIf { it.isNotBlank() } ?: "图片生成失败（${code.name}），未自动重试",
+    uncertain = code == ErrorCode.TIMEOUT_UNCERTAIN || code == ErrorCode.SERVER_ERROR || code == ErrorCode.UNKNOWN,
+)
 
 class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
     private val previews = Semaphore(1)
@@ -152,16 +159,18 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
             container.generateViewModel.generateForMcp(p.nai, p.account, protection, beforeSend, p.references) { onImage(it.imageId) }
         } else {
             container.generateViewModel.withExternalGeneration({
-                throw McpToolFailure("另一项图片任务正在执行，请等待完成")
+                throw McpToolFailure("另一项图片任务正在执行，请等待完成", uncertain = false)
             }) {
                 beforeSend()
                 container.generateViewModel.generationCoordinator.runOpenAi(container.openAiImageRepository, OpenAiImageDraft(p.openai!!, p.references), beforeSend = {
                     beforeSend()
                     protection.ensureRunning()
-                    if (McpJobStore.digest(container.openAiImageSettings.apiKey().orEmpty()) != p.account) throw McpToolFailure("生图密钥已改变")
+                    if (McpJobStore.digest(container.openAiImageSettings.apiKey().orEmpty()) != p.account)
+                        throw McpToolFailure("生图密钥已改变", uncertain = false)
                 }) { event -> when (event) {
                     is GenerationEvent.Final -> onImage(event.image.id)
-                    is GenerationEvent.FatalError, is GenerationEvent.ItemError -> throw McpToolFailure("生成未完成，请核对画廊；没有重试")
+                    is GenerationEvent.FatalError -> throw event.error.openAiMcpFailure()
+                    is GenerationEvent.ItemError -> throw event.error.openAiMcpFailure()
                     else -> Unit
                 } }
             }

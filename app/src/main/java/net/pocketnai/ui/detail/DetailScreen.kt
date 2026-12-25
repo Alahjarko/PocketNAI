@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ZoomOutMap
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.layout.heightIn
@@ -72,6 +73,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import net.pocketnai.ui.common.MotionOutlinedButton as OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import net.pocketnai.ui.common.MotionTextButton as TextButton
 import androidx.compose.material3.TopAppBar
@@ -192,15 +196,31 @@ fun DetailScreen(
 
     var pendingSave by remember { mutableStateOf(false) }
     var showUpscaleDialog by remember { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var referenceDialogPath by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var fullscreenInitialScale by remember { mutableFloatStateOf(1f) }
     var lastWheelPageTurnAt by remember { mutableLongStateOf(0L) }
     val sfw = net.pocketnai.ui.safety.LocalSfwDisplay.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
     val keyHaptics = net.pocketnai.ui.motion.rememberPocketHaptics()
     var revealedImageId by remember(state.currentId, sfw.enabled) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.undoDeletedImageId) {
+        if (state.undoDeletedImageId == null) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "已删除 1 张图片",
+            actionLabel = "撤销",
+            withDismissAction = true,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoDelete()
+        } else {
+            viewModel.commitPendingDelete()
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -226,8 +246,8 @@ fun DetailScreen(
             }
         }
     }
-    LaunchedEffect(fullscreen, showUpscaleDialog, referenceDialogPath) {
-        if (!fullscreen && !showUpscaleDialog && referenceDialogPath == null) {
+    LaunchedEffect(fullscreen, showUpscaleDialog, confirmDelete, referenceDialogPath) {
+        if (!fullscreen && !showUpscaleDialog && !confirmDelete && referenceDialogPath == null) {
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
@@ -238,7 +258,7 @@ fun DetailScreen(
             .focusRequester(rootFocusRequester)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (showUpscaleDialog || referenceDialogPath != null) return@onPreviewKeyEvent false
+                if (showUpscaleDialog || confirmDelete || referenceDialogPath != null) return@onPreviewKeyEvent false
                 if (event.key == Key.Escape) {
                     if (fullscreen) {
                         fullscreen = false
@@ -292,6 +312,7 @@ fun DetailScreen(
             .focusable(),
     ) {
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.detail_title)) },
@@ -454,7 +475,7 @@ fun DetailScreen(
                         } else onInpaint(current.image.privateFilePath)
                     } },
                     onOpenUpscaleDialog = { showUpscaleDialog = true },
-                    onDelete = viewModel::deleteGeneration,
+                    onDelete = { confirmDelete = true },
                     onDismissError = viewModel::dismissError,
                     onAskAssistant = if (onAskAssistant != null && detail != null && !detail.image.privateFilePath.endsWith(".svg", true))
                         ({ onAskAssistant(detail.image.privateFilePath, detail.image.id) }) else null,
@@ -493,6 +514,38 @@ fun DetailScreen(
                     }
                 },
                 onDismiss = { showUpscaleDialog = false },
+            )
+        }
+
+        if (confirmDelete && image != null) {
+            val siblings = state.detail?.liveSiblingCount ?: 1
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("删除这张本地图片？") },
+                text = {
+                    Text(
+                        if (siblings > 1) {
+                            "仅删除当前这一张，同批其余 ${siblings - 1} 张会保留。已保存到系统相册的图片不受影响。"
+                        } else {
+                            "删除只影响 PocketNAI 的本地副本与记录；已经保存到系统相册的图片不会被删除。"
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmDelete = false
+                            viewModel.deleteCurrentImage()
+                        },
+                    ) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
             )
         }
 

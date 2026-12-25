@@ -91,22 +91,46 @@ internal fun SettingsEditorSheet(
     onSave: (() -> Boolean)? = null,
     scrollContent: Boolean = true,
     onClosing: () -> Unit = {},
+    hasUnsavedChanges: Boolean = false,
+    discardMessage: String = "当前有未保存的修改，确定放弃吗？",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val closingAction by rememberUpdatedState(onClosing)
+    val dirty by rememberUpdatedState(hasUnsavedChanges)
+    var forceClosing by remember { mutableStateOf(false) }
+    var discardConfirm by remember { mutableStateOf(false) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true,
-        confirmValueChange = { value -> if (value == SheetValue.Hidden) closingAction(); true })
+        confirmValueChange = { value ->
+            if (value == SheetValue.Hidden) {
+                if (dirty && !forceClosing) {
+                    discardConfirm = true
+                    false
+                } else {
+                    closingAction()
+                    true
+                }
+            } else true
+        })
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
-    fun close() {
+    fun forceClose() {
         if (closing) return
         closing = true
+        forceClosing = true
         scope.launch {
-            try { sheet.hide() } finally { closing = false }
+            try { sheet.hide() } finally { closing = false; forceClosing = false }
             if (!sheet.isVisible) onDismiss()
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet,
+    fun requestClose() {
+        if (dirty && !forceClosing) discardConfirm = true else forceClose()
+    }
+    ModalBottomSheet(onDismissRequest = {
+        if (dirty && !forceClosing) {
+            discardConfirm = true
+            scope.launch { sheet.show() }
+        } else onDismiss()
+    }, sheetState = sheet,
         sheetMaxWidth = 640.dp, containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = { WindowInsets.safeDrawing },
         dragHandle = {
@@ -120,10 +144,10 @@ internal fun SettingsEditorSheet(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsIcon(icon, active = true)
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = { close() }, enabled = !closing) { Icon(Icons.Default.Close, "关闭$title") }
+                IconButton(onClick = { requestClose() }, enabled = !closing) { Icon(Icons.Default.Close, "关闭$title") }
             }
             val scrolling = if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier
-            CompositionLocalProvider(LocalSettingsSheetDismiss provides { close() }) {
+            CompositionLocalProvider(LocalSettingsSheetDismiss provides { forceClose() }) {
                 Column(Modifier.weight(1f).fillMaxWidth().then(scrolling).padding(horizontal = 20.dp)
                     .padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
             }
@@ -131,14 +155,30 @@ internal fun SettingsEditorSheet(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (onSave != null) {
-                        OutlinedButton(onClick = { close() }, enabled = !closing) { Text("取消") }
-                        Button(onClick = { if (!closing && onSave()) close() },
+                        OutlinedButton(onClick = { requestClose() }, enabled = !closing) { Text("取消") }
+                        Button(onClick = { if (!closing && onSave()) forceClose() },
                             enabled = saveEnabled && !closing, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Check, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(saveLabel)
                         }
-                    } else FilledTonalButton(onClick = { close() }, enabled = !closing, modifier = Modifier.fillMaxWidth()) { Text("关闭") }
+                    } else FilledTonalButton(onClick = { requestClose() }, enabled = !closing, modifier = Modifier.fillMaxWidth()) { Text("关闭") }
                 }
             }
         }
+    }
+    if (discardConfirm) {
+        AlertDialog(
+            onDismissRequest = { discardConfirm = false },
+            title = { Text("放弃未保存的修改？") },
+            text = { Text(discardMessage) },
+            confirmButton = {
+                TextButton(onClick = {
+                    discardConfirm = false
+                    forceClose()
+                }) { Text("放弃", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { discardConfirm = false }) { Text("继续编辑") }
+            },
+        )
     }
 }

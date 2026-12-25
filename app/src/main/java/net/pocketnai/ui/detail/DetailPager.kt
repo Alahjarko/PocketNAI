@@ -21,7 +21,7 @@ internal fun rememberDetailPager(
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage }.collect { page -> latestOrder.getOrNull(page)?.let(select) }
     }
-    LaunchedEffect(selectedId) {
+    LaunchedEffect(selectedId, order) {
         val target = order.indexOf(selectedId)
         if (target >= 0 && target != pager.currentPage && !pager.isScrollInProgress) pager.animateScrollToPage(target)
     }

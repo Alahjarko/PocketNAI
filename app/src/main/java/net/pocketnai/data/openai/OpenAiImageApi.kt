@@ -6,18 +6,24 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.*
+import net.pocketnai.core.ErrorCode
+import net.pocketnai.data.network.isRateLimitResponse
+import net.pocketnai.data.network.singleUseImageBody
 import net.pocketnai.domain.openai.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.io.FilterInputStream
 import java.util.concurrent.TimeUnit
 
 data class OpenAiImageResponse(val data: List<String>, val snapshot: OpenAiImageSnapshot)
-class OpenAiImageFailure(val uncertain: Boolean, override val message: String) : IOException(message)
+class OpenAiImageFailure(
+    val uncertain: Boolean,
+    override val message: String,
+    val code: ErrorCode = if (uncertain) ErrorCode.TIMEOUT_UNCERTAIN else ErrorCode.INVALID_PARAMS,
+) : IOException(message)
 fun interface OpenAiImagesTransport {
     suspend fun generate(key: String, params: OpenAiImageParams, images: List<String>): OpenAiImageResponse
 }
@@ -48,26 +54,12 @@ class OpenAiImageApi(
         require(images.size <= 16)
         val payload = payload(params, images)
         val encoded = payload.toString().toRequestBody("application/json".toMediaType())
-        // OkHttp may otherwise follow Retry-After: 0 on HTTP 503 even with connection retries off.
-        val singleUseBody = object : RequestBody() {
-            override fun contentType() = encoded.contentType()
-            override fun contentLength() = encoded.contentLength()
-            override fun isOneShot() = true
-            override fun writeTo(sink: okio.BufferedSink) = encoded.writeTo(sink)
-        }
         val request = Request.Builder().url(baseUrl.trimEnd('/') + if (images.isEmpty()) "/images/generations" else "/images/edits")
             .header("Authorization", "Bearer $key")
-            .post(singleUseBody).build()
+            .post(encoded.singleUseImageBody()).build()
         try {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw OpenAiImageFailure(response.code >= 500, when (response.code) {
-                    400 -> "OpenAI 拒绝了参数或图片内容，请检查描述、尺寸及参考图"
-                    401 -> "OpenAI API 密钥无效或已失效"
-                    403 -> "当前项目没有该模型的访问权限，或需要完成组织验证"
-                    429 -> "OpenAI 配额不足或请求频率受限，请在平台检查额度"
-                    in 500..599 -> "OpenAI 服务异常，结果及计费待确认，本次请求未重试"
-                    else -> "OpenAI 请求失败（HTTP ${response.code}），未重试"
-                })
+                if (!response.isSuccessful) throw httpFailure(response)
                 val body = response.body ?: throw OpenAiImageFailure(true, "OpenAI 未返回图片，可能已计费")
                 // Decode JSON from the stream: never duplicate the entire base64 response as a second String.
                 val bounded = object : FilterInputStream(body.byteStream()) {
@@ -91,6 +83,21 @@ class OpenAiImageApi(
         catch (e: OpenAiImageFailure) { throw e }
         catch (_: IOException) { throw OpenAiImageFailure(true, "OpenAI 请求超时或连接中断，可能已计费，未自动重试") }
         catch (_: Exception) { throw OpenAiImageFailure(true, "OpenAI 响应无法完整读取，可能已计费，未自动重试") }
+    }
+
+    private fun httpFailure(response: okhttp3.Response): OpenAiImageFailure {
+        val status = response.code
+        if (status == 429 || ((status == 503 || status == 529) && isRateLimitResponse(response.peekBody(4096).string()))) {
+            return OpenAiImageFailure(false, if (status == 429) "OpenAI 配额不足或请求频率受限，请在平台检查额度"
+                else "OpenAI 请求过于繁忙，请稍后再试，未自动重试", ErrorCode.RATE_LIMITED)
+        }
+        return when (status) {
+            400, 422 -> OpenAiImageFailure(false, "OpenAI 拒绝了参数或图片内容，请检查描述、尺寸及参考图")
+            401 -> OpenAiImageFailure(false, "OpenAI API 密钥无效或已失效", ErrorCode.TOKEN_INVALID)
+            403 -> OpenAiImageFailure(false, "当前项目没有该模型的访问权限，或需要完成组织验证", ErrorCode.TOKEN_INVALID)
+            in 500..599 -> OpenAiImageFailure(true, "OpenAI 服务异常，结果及计费待确认，本次请求未重试")
+            else -> OpenAiImageFailure(false, "OpenAI 请求失败（HTTP $status），未重试")
+        }
     }
 
     companion object {

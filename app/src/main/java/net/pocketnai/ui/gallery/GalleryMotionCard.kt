@@ -56,6 +56,7 @@ internal fun GalleryMotionCard(
     onDismissFailure: () -> Unit,
     modifier: Modifier = Modifier,
     dateLabel: String? = null,
+    onCancelQueued: (() -> Unit)? = null,
 ) {
     val item = slot.image
     val sensitive = item?.sensitivePrompt ?: slot.generation?.let(SfwPolicy::isSensitive) ?: false
@@ -128,6 +129,20 @@ internal fun GalleryMotionCard(
                 Text(if (decodeFailed) "图片暂时无法读取" else if (slot.generation?.errorCode == ErrorCode.TIMEOUT_UNCERTAIN)
                     "结果待确认" else "未完成", style = MaterialTheme.typography.labelMedium)
                 if (item == null) TextButton(onClick = onDismissFailure) { Text("收起") }
+            }
+            if (!failed && item == null &&
+                slot.generation?.status == net.pocketnai.domain.model.GenerationStatus.QUEUED &&
+                onCancelQueued != null
+            ) {
+                FilledTonalButton(
+                    onClick = onCancelQueued,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                ) {
+                    Text("取消排队", style = MaterialTheme.typography.labelMedium)
+                }
             }
             if (dateLabel != null) Text(dateLabel, color = Color.White, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.TopStart).padding(6.dp)

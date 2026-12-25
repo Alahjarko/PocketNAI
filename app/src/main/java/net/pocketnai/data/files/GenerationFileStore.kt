@@ -169,6 +169,15 @@ class GenerationFileStore(context: Context) {
         }
     }
 
+    /** 只允许删除 generations/<id>/<文件名>，拒绝越界路径和符号链接。 */
+    fun deleteImageFile(relativePath: String) {
+        val file = resolve(relativePath)
+        val dir = file.parentFile ?: return
+        if (dir.parentFile != generationsRoot || relativePath != "$DIR_GENERATIONS/${dir.name}/${file.name}") return
+        if (file.canonicalFile != File(File(generationsRoot.canonicalFile, dir.name), file.name)) return
+        if (file.isFile) file.delete()
+    }
+
     /** 删除某次生成的全部图片与目录。数据库记录由仓库层负责。 */
     fun deleteGeneration(generationId: String) {
         generationDir(generationId).deleteRecursively()
