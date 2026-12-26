@@ -322,7 +322,7 @@ fun ChatConversation.branchAt(
     ).recoverInterruptedTools()
 }
 
-class ChatFailure(val userMessage: String, val uncertain: Boolean = true) : Exception(userMessage)
+open class ChatFailure(val userMessage: String, val uncertain: Boolean = true) : Exception(userMessage)
 
 interface ChatClient {
     suspend fun models(config: LlmConfig, apiKey: String): List<String>

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -243,6 +244,13 @@ internal fun describeToolStep(
             val base = if (q.isNotEmpty()) "联网检索「$q」" else "联网检索设定资料"
             val suffix = entry.notice?.let { " · $it" }.orEmpty()
             ToolStepDescriptor(name, base + suffix, Icons.Default.TravelExplore, connectTop, connectBottom)
+        }
+        "read_webpage" -> {
+            val rawUrl = argObj?.string("url").orEmpty()
+            val host = runCatching { java.net.URI(rawUrl).host }.getOrNull().orEmpty().removePrefix("www.")
+            val base = if (host.isNotEmpty()) "读取网页「$host」" else "读取网页正文"
+            val suffix = entry.notice?.let { " · $it" }.orEmpty()
+            ToolStepDescriptor(name, base + suffix, Icons.Outlined.Description, connectTop, connectBottom)
         }
         "propose_prompt_edit" -> ToolStepDescriptor(
             name,

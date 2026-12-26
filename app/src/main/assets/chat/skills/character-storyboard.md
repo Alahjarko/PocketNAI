@@ -7,7 +7,7 @@
 1. **核查工具与额度**：调用 `get_capabilities` 检查 `search_available`、`remaining_images`、`available_images` 以及当前模型是否支持 `precise_ref` / `supports_outfit_ref`。
 2. **设定考据（绝不臆造）**：
    - 若角色较冷门、近期新出或具体服饰形态不确定：
-     - 当 `search_available=true` 时，使用 `web_search` 先检索「作品名 + 角色中/日/英文原名 + 设定/立绘/appearance」，交叉核实：准确英文 Danbooru 角色标签名、发色发型（刘海、呆毛、发饰位置）、瞳色瞳孔特征、代表性服装部件与配色。
+     - 当 `search_available=true` 时，先用 `web_search`（可同轮并发 2–3 条中/日/英文原名 + 作品名/Wiki/Danbooru 词条检索）定位权威资料页；命中萌娘百科、Fandom、Pixiv 百科、Danbooru 等页面后，立即用 `read_webpage`（传 `focus="外貌 服装 appearance"`）读取正文一次性核实：准确英文 Danbooru 角色标签名、发色发型（刘海、呆毛、发饰位置）、瞳色瞳孔特征、代表性服装部件与配色，不必反复盲搜摘要。
      - 当 `search_available=false` 时，坦诚告知未开启联网搜索，基于已知把握的部分构建，并提醒用户核对不确定细节，绝不把猜测当成官方设定。
 3. **冻结「角色外貌锚点块（Character Anchor）」与「画风锚点块（Style Anchor）」**：
    - 在规划多张图前，提炼出固定不变的**角色核心外貌串**（发色发型 + 瞳色 + 标志配饰 + 基础体型）与**统一画风/色调串**。

@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import net.pocketnai.BuildConfig
 import net.pocketnai.data.account.AccountAdder
+import net.pocketnai.data.chat.WebSearchClient
 import net.pocketnai.data.export.MediaStoreExporter
 import net.pocketnai.data.files.GenerationFileStore
 import net.pocketnai.data.image.AndroidImageMetadataInspector
@@ -49,14 +50,19 @@ import net.pocketnai.domain.model.ReferenceImage
 import net.pocketnai.domain.openai.OpenAiImageDraft
 import net.pocketnai.domain.openai.OpenAiImageParams
 import net.pocketnai.domain.prompt.TagSuggestionSource
+import net.pocketnai.domain.proxy.ProxyMode
+import net.pocketnai.domain.proxy.ProxyType
 import net.pocketnai.domain.safety.SfwPolicy
 import net.pocketnai.domain.task.BackgroundTasks
 import net.pocketnai.data.settings.SettingsStore
 import net.pocketnai.ui.state.GenerationDraftStore
 import net.pocketnai.ui.state.GenerationPreviewStore
 import net.pocketnai.ui.state.GalleryOrderSnapshot
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import java.net.Authenticator
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 /**
@@ -180,7 +186,7 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
                             saved
                         }
                     }
-                }, settingsStore.chatEnabled, chatAttachmentStore, backgroundTasks = backgroundTasks,
+                }, settingsStore.chatEnabled, chatAttachmentStore, search = chatSearchClient, backgroundTasks = backgroundTasks,
                 artistLab = artistLabViewModel,
                 comicAgent = ::newComicAgent)
     }
@@ -351,6 +357,21 @@ class AppContainer(application: Application, mcpBackendOverride: net.pocketnai.d
 
     val llmSettingsStore by lazy { net.pocketnai.data.chat.LlmSettingsStore(application) }
     val chatClient by lazy { net.pocketnai.data.chat.OpenAiCompatibleChatClient() }
+    private val chatSearchClient by lazy {
+        WebSearchClient(pageClientFactory = {
+            val settings = proxyStore.settings.value
+            if (settings.active && settings.mode == ProxyMode.CUSTOM) {
+                // Pin the custom endpoint for this read, even if proxy settings change mid-request.
+                // Page traffic must never use NovelAI's node rotation, quota or traffic listener.
+                val type = if (settings.type == ProxyType.HTTP) Proxy.Type.HTTP else Proxy.Type.SOCKS
+                val proxy = Proxy(type, InetSocketAddress.createUnresolved(settings.host, settings.port))
+                WebSearchClient.pageClient(proxiedHttpClient.newBuilder()
+                    .proxy(proxy)
+                    .apply { interceptors().clear() }
+                    .eventListener(EventListener.NONE))
+            } else WebSearchClient.defaultPageClient
+        })
+    }
     val chatStore by lazy { net.pocketnai.data.chat.ChatStore(database.chatConversationDao(), application.filesDir) }
     val chatAttachmentStore by lazy {
         net.pocketnai.data.chat.ChatAttachmentStore(application, imageMetadataInspector) { imageId, path ->

@@ -129,6 +129,8 @@ class ChatVisionHttpTest {
         assertThat(tavily.getHeader("Authorization")).isEqualTo("Bearer $secret")
         val body = Json.parseToJsonElement(tavily.body.readUtf8()).jsonObject
         assertThat(body.string("query")).isEqualTo(query)
+        assertThat(body["max_results"]!!.jsonPrimitive.int).isEqualTo(10)
+        assertThat(body.string("search_depth")).isEqualTo("basic")
         assertThat(body["auto_parameters"]!!.jsonPrimitive.boolean).isFalse()
         assertThat(body["include_images"]!!.jsonPrimitive.boolean).isFalse()
         assertThat(body.toString()).doesNotContain(secret)
@@ -140,7 +142,7 @@ class ChatVisionHttpTest {
         val ds = server.takeRequest()
         assertThat(ds.path).isEqualTo("/v1/tools/search")
         val dsBody = Json.parseToJsonElement(ds.body.readUtf8()).jsonObject
-        assertThat(dsBody["count"]!!.jsonPrimitive.int).isEqualTo(5)
+        assertThat(dsBody["count"]!!.jsonPrimitive.int).isEqualTo(10)
         assertThat(dsBody["need_content"]!!.jsonPrimitive.boolean).isFalse()
         assertThat(dsBody).doesNotContainKey("ori_question")
         assertThat(runCatching { ChatSearchTool.query(ToolCall("s", "web_search", """{"query":"x","url":"https://example.org"}""")) }.isFailure).isTrue()
