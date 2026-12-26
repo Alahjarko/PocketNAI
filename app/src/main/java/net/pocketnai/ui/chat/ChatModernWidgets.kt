@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -174,7 +176,14 @@ internal fun ChatReasoningBlock(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    BoundedChatTextDisplay(reasoning, "思考过程", streaming, onRead, small = true)
+                    BoundedChatTextDisplay(
+                        text = reasoning,
+                        title = "思考过程",
+                        streaming = streaming,
+                        onRead = onRead,
+                        entryKey = "$entryId:reasoning",
+                        small = true,
+                    )
                 }
             }
         }
@@ -806,25 +815,60 @@ internal fun BoundedChatTextDisplay(
     title: String,
     streaming: Boolean,
     onRead: (String, String) -> Unit,
+    entryKey: String = title,
     small: Boolean = false,
+    markdown: Boolean = true,
+    collapseChars: Int = ChatTextLayout.ASSISTANT_COLLAPSE_CHARS,
+    previewChars: Int = ChatTextLayout.ASSISTANT_PREVIEW_CHARS,
 ) {
-    val long = remember(text) { ChatTextLayout.isLong(text) }
-    val visible = remember(text) { if (long) ChatTextLayout.preview(text) else text }
-    Column(Modifier.padding(horizontal = if (!small) 0.dp else 18.dp, vertical = if (!small) 8.dp else 14.dp)) {
-        ChatMarkdownText(visible, streaming, small)
-        if (streaming && long) {
+    var expandedInline by rememberSaveable(entryKey) { mutableStateOf(false) }
+    val long = remember(text, collapseChars) { ChatTextLayout.isLong(text, collapseChars) }
+    val collapsed = long && !expandedInline
+    val visible = remember(text, collapsed, collapseChars, previewChars, markdown) {
+        if (collapsed) ChatTextLayout.preview(text, collapseChars, previewChars, closeCodeFence = markdown) else text
+    }
+    val isUserBubble = !markdown && !small
+    Column(Modifier.padding(horizontal = if (markdown && !small) 0.dp else 18.dp, vertical = if (markdown && !small) 8.dp else 14.dp)) {
+        if (markdown) ChatMarkdownText(visible, streaming, small)
+        else SelectionContainer { Text(visible, style = MaterialTheme.typography.bodyLarge) }
+        if (streaming && collapsed) {
             Text(
                 "正在回复 · ${text.length} 字",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
             )
         }
         if (long) {
-            TextButton(
-                onClick = { onRead(if (streaming) "已收到内容" else title, text) },
-                modifier = Modifier.testTag("chat-read-full"),
+            val actionColor = if (isUserBubble) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+            val secondaryColor = if (isUserBubble) {
+                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(if (streaming) "查看已收到内容（${text.length} 字）" else "查看全文（${text.length} 字）")
+                if (!streaming) {
+                    TextButton(
+                        onClick = { expandedInline = !expandedInline },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
+                        modifier = Modifier.testTag("chat-expand-inline"),
+                    ) {
+                        Text(if (expandedInline) "收起部分内容" else "展开全部（${text.length} 字）")
+                    }
+                }
+                TextButton(
+                    onClick = { onRead(if (streaming) "已收到内容" else title, text) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = secondaryColor),
+                    modifier = Modifier.testTag("chat-read-full"),
+                ) {
+                    Text(if (streaming) "查看已收到内容（${text.length} 字）" else "全屏阅读")
+                }
             }
         }
     }

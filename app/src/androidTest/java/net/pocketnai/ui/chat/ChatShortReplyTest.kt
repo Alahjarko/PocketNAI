@@ -206,7 +206,7 @@ class ChatShortReplyTest {
                 compose.onAllNodesWithText("这是加粗").fetchSemanticsNodes().isNotEmpty()
             }
             compose.onAllNodesWithText("**", substring = true).assertCountEquals(0)
-            compose.runOnUiThread { replyText += "文本**。\n\n```kotlin\nval n = 2\n```" }
+            compose.runOnUiThread { replyText += "文本**。\n\n---\n\n```kotlin\nval n = 2\n```" }
             compose.waitUntil(5000) {
                 compose.mainClock.advanceTimeBy(32)
                 compose.onAllNodesWithText("val n = 2", substring = true).fetchSemanticsNodes().isNotEmpty()
@@ -214,6 +214,7 @@ class ChatShortReplyTest {
             compose.runOnUiThread { streaming = false }
             compose.mainClock.advanceTimeBy(100)
             compose.onNodeWithText("这是加粗文本。").assertExists()
+            compose.onAllNodesWithText("---").assertCountEquals(0)
             val boldLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             compose.onNodeWithText("这是加粗文本。").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(boldLayouts) }
             assertThat(boldLayouts.single().layoutInput.text.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold }).isTrue()
@@ -235,7 +236,28 @@ class ChatShortReplyTest {
             compose.mainClock.advanceTimeBy(100)
             val frames = synchronized(durations) { durations.sorted() }
             assertThat(frames.size).isGreaterThan(10)
+            // ~4.5k chars assistant reply must render completely inline without premature truncation.
+            compose.onAllNodesWithTag("chat-read-full").assertCountEquals(0)
+            compose.onAllNodesWithTag("chat-expand-inline").assertCountEquals(0)
+            compose.onAllNodesWithText("段落 39", substring = true).assertCountEquals(3)
+            // Extreme >16k replies offer both in-place expansion and full-screen reading.
+            val extremeReply = (1..340).joinToString("\n\n") {
+                "第 $it 段：这是用于验证极端超长回复原地展开与全屏阅读的完整内容，确保长篇设定和文档都能稳定排版且不丢字。"
+            }
+            assertThat(extremeReply.length).isGreaterThan(net.pocketnai.domain.chat.ChatTextLayout.ASSISTANT_COLLAPSE_CHARS)
+            compose.runOnUiThread { replyText = extremeReply }
+            compose.mainClock.autoAdvance = true
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("chat-expand-inline").fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithTag("chat-read-full").assertExists()
+            compose.onAllNodesWithText("第 340 段", substring = true).assertCountEquals(0)
+            compose.onNodeWithTag("chat-expand-inline").performScrollTo().performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("第 340 段", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("收起部分内容").assertExists()
+            compose.mainClock.autoAdvance = false
             // Return to the image case in this same local conversation, without changing user data.
             compose.runOnUiThread { replyText = text }
             compose.runOnIdle { kotlinx.coroutines.runBlocking { list.scrollToItem(1) } }

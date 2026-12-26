@@ -18,7 +18,9 @@ internal enum class ReadingDirection { LTR, RTL }
 internal enum class PageMode { WHOLE_PAGE, MULTI_PANEL }
 
 @Serializable
-internal enum class BubbleShape { OVAL, CLOUD, RECT, BURST, NONE }
+internal enum class BubbleShape(val label: String) {
+    OVAL("椭圆"), CLOUD("云朵"), RECT("方框"), BURST("爆发"), NONE("无框"),
+}
 
 @Serializable
 internal data class PanelSlot(
@@ -126,7 +128,15 @@ internal enum class Layout(val title: String, val description: String, val panel
 internal enum class LetterKind(val title: String, val description: String) {
     Speech("对白", "white speech bubble"), Thought("心声", "thought bubble"),
     Caption("旁白", "rectangular narration box without a tail"), Sound("拟声", "bold sound effect outside any bubble"),
-    Shout("爆发", "jagged shouting speech bubble"),
+    Shout("爆发", "jagged shouting speech bubble");
+
+    val defaultShape: BubbleShape get() = when (this) {
+        Speech -> BubbleShape.OVAL
+        Thought -> BubbleShape.CLOUD
+        Caption -> BubbleShape.RECT
+        Shout -> BubbleShape.BURST
+        Sound -> BubbleShape.NONE
+    }
 }
 
 @Serializable
@@ -152,13 +162,7 @@ internal data class Letter(
     val fillColor: Long? = null,
     val strokeColor: Long? = null,
 ) {
-    val effectiveShape: BubbleShape get() = boxStyle ?: when (kind) {
-        LetterKind.Speech -> BubbleShape.OVAL
-        LetterKind.Thought -> BubbleShape.CLOUD
-        LetterKind.Caption -> BubbleShape.RECT
-        LetterKind.Shout -> BubbleShape.BURST
-        LetterKind.Sound -> BubbleShape.NONE
-    }
+    val effectiveShape: BubbleShape get() = boxStyle ?: kind.defaultShape
     val supportsTail: Boolean get() = when (effectiveShape) {
         BubbleShape.OVAL, BubbleShape.CLOUD, BubbleShape.BURST -> true
         BubbleShape.RECT, BubbleShape.NONE -> false

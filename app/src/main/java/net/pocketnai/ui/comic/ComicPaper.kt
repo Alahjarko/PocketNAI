@@ -48,6 +48,59 @@ private val ROTATE_IN_VERTICAL = setOf(
 )
 private val CORNER_PUNCTUATION = setOf('。', '、', '，', '．', '.', ',')
 
+private data class ContourPoint(val x: Float, val y: Float, val nx: Float, val ny: Float)
+
+/** Samples [count] points evenly by arc length around a superellipse (|x/rx|^p + |y/ry|^p = 1), with outward normals. */
+private fun sampleSuperellipseByArcLength(
+    cx: Float,
+    cy: Float,
+    rx: Float,
+    ry: Float,
+    power: Float,
+    count: Int,
+): Pair<List<ContourPoint>, Float> {
+    val dense = 240
+    val invP = 2.0 / power
+    val xs = FloatArray(dense + 1)
+    val ys = FloatArray(dense + 1)
+    val arc = FloatArray(dense + 1)
+    for (i in 0..dense) {
+        val t = 2.0 * PI * i / dense
+        val ct = cos(t)
+        val st = sin(t)
+        xs[i] = cx + rx * (sign(ct) * abs(ct).pow(invP)).toFloat()
+        ys[i] = cy + ry * (sign(st) * abs(st).pow(invP)).toFloat()
+        if (i > 0) {
+            arc[i] = arc[i - 1] + hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1])
+        }
+    }
+    val total = arc[dense].coerceAtLeast(1f)
+    val out = ArrayList<ContourPoint>(count)
+    var cursor = 0
+    for (k in 0 until count) {
+        val target = total * k / count
+        while (cursor < dense - 1 && arc[cursor + 1] < target) cursor++
+        val segLen = (arc[cursor + 1] - arc[cursor]).coerceAtLeast(1e-4f)
+        val frac = ((target - arc[cursor]) / segLen).coerceIn(0f, 1f)
+        val px = xs[cursor] + (xs[cursor + 1] - xs[cursor]) * frac
+        val py = ys[cursor] + (ys[cursor + 1] - ys[cursor]) * frac
+        val prev = (cursor - 1 + dense) % dense
+        val next = (cursor + 1) % dense
+        val tx = xs[next] - xs[prev]
+        val ty = ys[next] - ys[prev]
+        val tLen = hypot(tx, ty).coerceAtLeast(1e-4f)
+        // Screen coords (+X right, +Y down) sweep clockwise as t increases; outward normal is (+ty, -tx) / tLen.
+        out += ContourPoint(px, py, ty / tLen, -tx / tLen)
+    }
+    return out to total
+}
+
+private fun approxEllipsePerimeter(rx: Float, ry: Float): Float {
+    val a = max(rx, ry)
+    val b = min(rx, ry)
+    return (PI * (3.0 * (a + b) - sqrt(((3.0 * a + b) * (a + 3.0 * b)).toDouble()))).toFloat()
+}
+
 // The editor, thumbnails, reader, PNG, ZIP and PDF all use the same page coordinates.
 internal class LetterShape(private val letter: Letter) {
     private val font = WIDTH * letter.size
@@ -61,12 +114,18 @@ internal class LetterShape(private val letter: Letter) {
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = textColorInt
         textSize = font
-        isFakeBoldText = letter.kind == LetterKind.Sound || letter.kind == LetterKind.Shout
+        isFakeBoldText = letter.kind == LetterKind.Sound || letter.kind == LetterKind.Shout || shape == BubbleShape.BURST
     }
     private val horizontalLayout: StaticLayout?
     private val verticalColumns: List<List<String>>
     private val verticalStep: Float
     private val verticalColWidth: Float
+    private val contentW: Float
+    private val contentH: Float
+    private val burstInnerRx: Float
+    private val burstInnerRy: Float
+    private val burstBaseSpike: Float
+    private val burstMaxSpike: Float
     val width: Float
     val height: Float
 
@@ -79,8 +138,10 @@ internal class LetterShape(private val letter: Letter) {
             }
             var step = paint.textSize * 1.08f
             var colW = paint.textSize * 1.18f
+            val maxW = if (shape == BubbleShape.BURST) WIDTH * .68f else WIDTH * .84f
+            val maxH = if (shape == BubbleShape.BURST) HEIGHT * .84f else HEIGHT.toFloat()
             fun maxRows() = rawCols.maxOf { it.size }.coerceAtLeast(1)
-            while ((maxRows() * step + pad * 3 > HEIGHT || rawCols.size * colW + pad * 3 > WIDTH * .84f) && paint.textSize > 10f) {
+            while ((maxRows() * step + pad * 3 > maxH || rawCols.size * colW + pad * 3 > maxW) && paint.textSize > 10f) {
                 paint.textSize *= .9f
                 step = paint.textSize * 1.08f
                 colW = paint.textSize * 1.18f
@@ -88,25 +149,60 @@ internal class LetterShape(private val letter: Letter) {
             verticalColumns = rawCols
             verticalStep = step
             verticalColWidth = colW
-            val contentW = max(rawCols.size * colW, paint.textSize * 1.4f)
-            val contentH = max(maxRows() * step, paint.textSize * 1.6f)
-            width = contentW + pad * 2
-            height = contentH + pad * 2
+            contentW = max(rawCols.size * colW, paint.textSize * 1.4f)
+            contentH = max(maxRows() * step, paint.textSize * 1.6f)
         } else {
             verticalColumns = emptyList()
             verticalStep = 0f
             verticalColWidth = 0f
-            val desired = text.lines().maxOf { paint.measureText(it) }.coerceIn(font * 1.6f, WIDTH * .78f)
-            fun typeset() = StaticLayout.Builder.obtain(text, 0, text.length, paint, ceil(desired).toInt())
+            val maxTextW = if (shape == BubbleShape.BURST) WIDTH * .66f else WIDTH * .78f
+            val maxTextH = if (shape == BubbleShape.BURST) HEIGHT * .82f else HEIGHT.toFloat()
+            var desired = text.lines().maxOf { paint.measureText(it) }.coerceIn(paint.textSize * 1.6f, maxTextW)
+            fun typeset(w: Float) = StaticLayout.Builder.obtain(text, 0, text.length, paint, ceil(w).toInt())
                 .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).setIncludePad(false).build()
-            var block = typeset()
-            while (block.height + pad * 3 > HEIGHT && paint.textSize > 10f) {
+            var block = typeset(desired)
+            while (block.height + pad * 3 > maxTextH && paint.textSize > 10f) {
                 paint.textSize *= .9f
-                block = typeset()
+                desired = text.lines().maxOf { paint.measureText(it) }.coerceIn(paint.textSize * 1.6f, maxTextW)
+                block = typeset(desired)
             }
             horizontalLayout = block
-            width = desired + pad * 2
-            height = block.height + pad * 2
+            contentW = desired
+            contentH = block.height.toFloat()
+        }
+        val effectiveFont = paint.textSize
+        when (shape) {
+            BubbleShape.BURST -> {
+                val hw = contentW / 2f
+                val hh = contentH / 2f
+                // Organic superellipse (p=2.35) clears all 4 text corners while avoiding boxy flat sides.
+                burstInnerRx = hw * 1.15f + effectiveFont * 0.64f
+                burstInnerRy = max(hh * 1.24f + effectiveFont * 0.60f, burstInnerRx * 0.15f)
+                burstBaseSpike = (effectiveFont * 0.72f)
+                    .coerceAtLeast(min(burstInnerRx, burstInnerRy) * 0.28f)
+                    .coerceAtMost(effectiveFont * 0.94f)
+                burstMaxSpike = burstBaseSpike * 1.34f
+                width = (burstInnerRx + burstMaxSpike + 8f) * 2f
+                height = (burstInnerRy + burstMaxSpike + 8f) * 2f
+            }
+            BubbleShape.CLOUD -> {
+                burstInnerRx = 0f
+                burstInnerRy = 0f
+                burstBaseSpike = 0f
+                burstMaxSpike = 0f
+                val cloudPadX = effectiveFont * 0.86f
+                val cloudPadY = effectiveFont * 0.68f
+                width = contentW + cloudPadX * 2f
+                height = contentH + cloudPadY * 2f
+            }
+            else -> {
+                burstInnerRx = 0f
+                burstInnerRy = 0f
+                burstBaseSpike = 0f
+                burstMaxSpike = 0f
+                width = contentW + pad * 2f
+                height = contentH + pad * 2f
+            }
         }
     }
 
@@ -122,8 +218,15 @@ internal class LetterShape(private val letter: Letter) {
         return out
     }
 
-    private val stem = if (letter.supportsTail) pad + 2f else 0f
+    private val stem = when {
+        !letter.supportsTail -> 0f
+        shape == BubbleShape.BURST -> paint.textSize * 0.85f + 6f
+        shape == BubbleShape.CLOUD -> paint.textSize * 0.88f + 4f
+        else -> pad + 2f
+    }
     private val above = if (letter.supportsTail && letter.tail.up) stem else 0f
+    internal val tailStem: Float get() = stem
+    internal val tailAbove: Float get() = above
 
     fun left(x: Float) = (x * WIDTH - width / 2).coerceIn(0f, max(0f, WIDTH - width))
     fun top(y: Float) = (y * HEIGHT - height / 2).coerceIn(above, max(above, HEIGHT - height - stem + above))
@@ -178,8 +281,9 @@ internal class LetterShape(private val letter: Letter) {
     private fun drawBubbleBackground(canvas: Canvas) {
         if (shape == BubbleShape.NONE) return
         val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeWidth = 4.5f
-            strokeJoin = Paint.Join.ROUND
+            strokeWidth = if (shape == BubbleShape.BURST) 5.0f else 4.5f
+            strokeJoin = if (shape == BubbleShape.BURST) Paint.Join.MITER else Paint.Join.ROUND
+            strokeMiter = 8f
         }
         val path = when (shape) {
             BubbleShape.RECT -> Path().apply {
@@ -190,42 +294,8 @@ internal class LetterShape(private val letter: Letter) {
                 addRoundRect(2f, 2f, width - 2f, height - 2f, r, r, Path.Direction.CW)
                 addSpeechTail(this)
             }
-            BubbleShape.CLOUD -> Path().apply {
-                val cx = width / 2f
-                val cy = height / 2f
-                val rx = (width - 8f) / 2f
-                val ry = (height - 8f) / 2f
-                val puffs = 14
-                val puffR = min(rx, ry) * .36f
-                addOval(RectF(6f, 6f, width - 6f, height - 6f), Path.Direction.CW)
-                for (i in 0 until puffs) {
-                    val angle = 2.0 * PI * i / puffs
-                    val px = cx + (rx - puffR * .45f) * cos(angle).toFloat()
-                    val py = cy + (ry - puffR * .45f) * sin(angle).toFloat()
-                    op(Path().apply { addCircle(px, py, puffR, Path.Direction.CW) }, Path.Op.UNION)
-                }
-                addCircle(width * .62f, height + pad * .42f, pad * .24f, Path.Direction.CW)
-                addCircle(width * .72f, height + pad * .86f, pad * .12f, Path.Direction.CW)
-            }
-            BubbleShape.BURST -> Path().apply {
-                val cx = width / 2f
-                val cy = height / 2f
-                val outerX = width * .54f
-                val outerY = height * .56f
-                val innerX = width * .43f
-                val innerY = height * .43f
-                val spikes = 16
-                for (i in 0 until spikes * 2) {
-                    val angle = 2.0 * PI * i / (spikes * 2)
-                    val rx = if (i % 2 == 0) outerX else innerX
-                    val ry = if (i % 2 == 0) outerY else innerY
-                    val px = cx + rx * cos(angle).toFloat()
-                    val py = cy + ry * sin(angle).toFloat()
-                    if (i == 0) moveTo(px, py) else lineTo(px, py)
-                }
-                close()
-                addSpeechTail(this)
-            }
+            BubbleShape.CLOUD -> buildCloudPath()
+            BubbleShape.BURST -> buildBurstPath()
             BubbleShape.NONE -> Path()
         }
         canvas.save()
@@ -239,6 +309,102 @@ internal class LetterShape(private val letter: Letter) {
         ink.color = strokeColorInt
         canvas.drawPath(path, ink)
         canvas.restore()
+    }
+
+    private fun buildCloudPath(): Path {
+        val cx = width / 2f
+        val cy = height / 2f
+        val effectiveFont = paint.textSize
+        val puffR = (effectiveFont * 0.40f).coerceIn(14f, min(width, height) * 0.25f)
+        val ringRx = (width / 2f - puffR * 0.92f - 4f).coerceAtLeast(10f)
+        val ringRy = (height / 2f - puffR * 0.92f - 4f).coerceAtLeast(10f)
+        val perimeter = approxEllipsePerimeter(ringRx, ringRy)
+        val puffCount = (perimeter / (puffR * 1.28f)).roundToInt().coerceIn(12, 34)
+        val (points, _) = sampleSuperellipseByArcLength(cx, cy, ringRx, ringRy, power = 2.6f, count = puffCount)
+        return Path().apply {
+            val innerR = min(ringRx, ringRy) * 0.65f
+            addRoundRect(
+                cx - ringRx,
+                cy - ringRy,
+                cx + ringRx,
+                cy + ringRy,
+                innerR,
+                innerR,
+                Path.Direction.CW,
+            )
+            val scales = floatArrayOf(1.06f, 0.92f, 1.12f, 0.96f)
+            points.forEachIndexed { idx, pt ->
+                val r = puffR * scales[idx % scales.size]
+                op(Path().apply { addCircle(pt.x, pt.y, r, Path.Direction.CW) }, Path.Op.UNION)
+            }
+            addCircle(width * .62f, height + effectiveFont * .30f, (effectiveFont * .15f).coerceAtLeast(6f), Path.Direction.CW)
+            addCircle(width * .70f, height + effectiveFont * .68f, (effectiveFont * .085f).coerceAtLeast(3.5f), Path.Direction.CW)
+        }
+    }
+
+    private fun buildBurstPath(): Path {
+        val cx = width / 2f
+        val cy = height / 2f
+        val effectiveFont = paint.textSize
+        val perimeter = approxEllipsePerimeter(burstInnerRx, burstInnerRy)
+        val spikeCount = (perimeter / (effectiveFont * 1.55f)).roundToInt().coerceIn(16, 28)
+        val (samples, _) = sampleSuperellipseByArcLength(
+            cx = cx,
+            cy = cy,
+            rx = burstInnerRx,
+            ry = burstInnerRy,
+            power = 2.35f,
+            count = spikeCount * 2,
+        )
+        // Pick the bottom-right spike closest to the natural speech tail anchor so the tail flows out seamlessly.
+        val tailAnchorX = cx + burstInnerRx * 0.34f
+        val tailAnchorY = cy + burstInnerRy * 0.96f
+        val tailIndex = (0 until spikeCount).minBy { i ->
+            val p = samples[i * 2]
+            val dx = p.x - tailAnchorX
+            val dy = p.y - tailAnchorY
+            dx * dx + dy * dy
+        }
+        val rhythm = floatArrayOf(1.26f, 0.72f, 1.10f, 0.78f, 1.32f, 0.68f, 1.14f, 0.76f)
+        val tipX = FloatArray(spikeCount)
+        val tipY = FloatArray(spikeCount)
+        for (i in 0 until spikeCount) {
+            val anchor = samples[i * 2]
+            if (i == tailIndex) {
+                tipX[i] = (anchor.x + effectiveFont * 0.62f).coerceAtMost(width - 4f)
+                tipY[i] = height + stem * 0.84f
+            } else {
+                // Blend outward contour normal with radial direction for energetic comic corner fanning.
+                val radX = anchor.x - cx
+                val radY = anchor.y - cy
+                val radLen = hypot(radX, radY).coerceAtLeast(1e-4f)
+                var dirX = anchor.nx * 0.72f + (radX / radLen) * 0.28f
+                var dirY = anchor.ny * 0.72f + (radY / radLen) * 0.28f
+                val dLen = hypot(dirX, dirY).coerceAtLeast(1e-4f)
+                dirX /= dLen
+                dirY /= dLen
+                // Slightly tame extreme end-cap tips on ultra-wide bubbles so top/bottom & side spikes feel balanced.
+                val aspectBias = if (burstInnerRx > burstInnerRy * 2.4f) {
+                    1f - 0.18f * abs(anchor.nx)
+                } else 1f
+                val len = (burstBaseSpike * rhythm[i % rhythm.size] * aspectBias).coerceAtMost(burstMaxSpike)
+                tipX[i] = anchor.x + dirX * len
+                tipY[i] = anchor.y + dirY * len
+            }
+        }
+        return Path().apply {
+            moveTo(tipX[0], tipY[0])
+            for (i in 0 until spikeCount) {
+                val next = (i + 1) % spikeCount
+                val valley = samples[i * 2 + 1]
+                // Pull quadratic control point deeper for punchy concave manga starburst curves while keeping curve midpoint outside safe core.
+                val pull = if (i == tailIndex || next == tailIndex) burstBaseSpike * 0.46f else burstBaseSpike * 0.42f
+                val ctrlX = valley.x - valley.nx * pull
+                val ctrlY = valley.y - valley.ny * pull
+                quadTo(ctrlX, ctrlY, tipX[next], tipY[next])
+            }
+            close()
+        }
     }
 
     private fun addSpeechTail(target: Path) {
@@ -257,7 +423,7 @@ internal class LetterShape(private val letter: Letter) {
         } else {
             val block = horizontalLayout ?: return
             canvas.save()
-            canvas.translate(pad, pad)
+            canvas.translate((width - block.width) / 2f, (height - block.height) / 2f)
             if (shape == BubbleShape.NONE) {
                 paint.style = Paint.Style.STROKE
                 paint.color = strokeColorInt
@@ -327,14 +493,18 @@ internal fun LetterPreview(shape: LetterShape) {
     BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
         .background(MaterialTheme.colorScheme.surfaceContainerHighest).testTag("comic-letter-preview")) {
         val scale = constraints.maxWidth.toFloat() / WIDTH
+        val totalH = shape.height + shape.tailStem
         val height = with(LocalDensity.current) {
-            ((shape.height + 2 * shape.fontPixels) * scale).toDp().coerceIn(56.dp, 112.dp)
+            ((totalH + 1.4f * shape.fontPixels) * scale).toDp().coerceIn(64.dp, 124.dp)
         }
         Box(Modifier.fillMaxWidth().height(height).drawBehind {
             val canvas = drawContext.canvas.nativeCanvas
             canvas.save()
-            val fit = min(scale, min(size.width * .82f / max(shape.width, 1f), size.height * .76f / max(shape.height, 1f)))
-            canvas.translate((size.width - shape.width * fit) / 2f, (size.height - shape.height * fit) / 2f)
+            val fit = min(scale, min(size.width * .88f / max(shape.width, 1f), size.height * .82f / max(totalH, 1f)))
+            canvas.translate(
+                (size.width - shape.width * fit) / 2f,
+                (size.height - totalH * fit) / 2f + shape.tailAbove * fit,
+            )
             canvas.scale(fit, fit)
             shape.draw(canvas)
             canvas.restore()

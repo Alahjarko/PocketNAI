@@ -220,9 +220,12 @@ internal data class Layer(
         require(x in 0f..1f && y in 0f..1f && (size == null || size in .024f.. .075f))
         require(rotation_deg == null || rotation_deg in -180f..180f)
         val base = previous ?: Letter(text, size = .036f)
-        return base.copy(text = text, kind = LetterKind.entries.single { it.name.equals(kind, true) },
+        val nextKind = LetterKind.entries.single { it.name.equals(kind, true) }
+        val resolvedBoxStyle = (box_style ?: if (nextKind != base.kind) null else base.boxStyle)
+            ?.takeIf { it != nextKind.defaultShape }
+        return base.copy(text = text, kind = nextKind,
             x = x, y = y, size = size ?: base.size, speaker = speaker ?: base.speaker, tail = tail ?: base.tail,
-            vertical = vertical ?: base.vertical, boxStyle = box_style ?: base.boxStyle,
+            vertical = vertical ?: base.vertical, boxStyle = resolvedBoxStyle,
             rotationDeg = rotation_deg ?: base.rotationDeg, textColor = text_color ?: base.textColor,
             fillColor = fill_color ?: base.fillColor, strokeColor = stroke_color ?: base.strokeColor)
     }

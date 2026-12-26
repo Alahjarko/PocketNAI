@@ -1,20 +1,56 @@
 package net.pocketnai.domain.chat
 
-/** 界面投影只限制排版量；协议和持久化始终保留完整消息。 */
+/** 界面投影只限制极端超长文本的初始排版量；协议和持久化始终保留完整消息。 */
 object ChatTextLayout {
-    const val COLLAPSE_CHARS = 2000
-    const val PREVIEW_CHARS = 1800
+    const val ASSISTANT_COLLAPSE_CHARS = 16_000
+    const val ASSISTANT_PREVIEW_CHARS = 14_000
+    const val USER_COLLAPSE_CHARS = 4_000
+    const val USER_PREVIEW_CHARS = 3_000
+    const val FULL_READER_MENU_MIN_CHARS = 1_500
+
+    const val COLLAPSE_CHARS = ASSISTANT_COLLAPSE_CHARS
+    const val PREVIEW_CHARS = ASSISTANT_PREVIEW_CHARS
     const val LIVE_CHARS = 2400
     const val PAGE_CHARS = 600
 
-    fun isLong(text: String) = text.length > COLLAPSE_CHARS
+    private val fencePattern = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 
-    fun preview(text: String): String {
-        if (!isLong(text)) return text
-        var end = minOf(text.length, PREVIEW_CHARS)
+    fun isLong(text: String, collapseChars: Int = COLLAPSE_CHARS) = text.length > collapseChars
+
+    fun preview(
+        text: String,
+        collapseChars: Int = COLLAPSE_CHARS,
+        previewChars: Int = PREVIEW_CHARS,
+        closeCodeFence: Boolean = true,
+    ): String {
+        if (!isLong(text, collapseChars)) return text
+        var end = minOf(text.length, previewChars)
+        val floor = (previewChars * 2) / 3
         val paragraph = text.lastIndexOf("\n\n", end)
-        if (paragraph >= 1200) end = paragraph
-        return text.substring(0, safeEnd(text, end))
+        if (paragraph >= floor) {
+            end = paragraph
+        } else {
+            val newline = text.lastIndexOf('\n', end)
+            if (newline >= floor) end = newline
+        }
+        val slice = text.substring(0, safeEnd(text, end)).trimEnd()
+        val unclosedFence = if (closeCodeFence) trailingOpenFence(slice) else null
+        return if (unclosedFence != null) "$slice\n$unclosedFence" else slice
+    }
+
+    private fun trailingOpenFence(text: String): String? {
+        var openFence: String? = null
+        text.lineSequence().forEach { line ->
+            val match = fencePattern.find(line) ?: return@forEach
+            val run = match.groupValues[1]
+            val current = openFence
+            if (current == null) {
+                openFence = run
+            } else if (run.first() == current.first() && run.length >= current.length && match.groupValues[2].isBlank()) {
+                openFence = null
+            }
+        }
+        return openFence
     }
 
     fun liveTail(text: String): String {

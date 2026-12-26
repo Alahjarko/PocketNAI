@@ -444,6 +444,14 @@ internal fun LetteringDockedPanel(
         }
     }
 
+    LaunchedEffect(editing?.id, editing?.x, editing?.y) {
+        if (editing != null && draft.id == editing.id && (draft.x != editing.x || draft.y != editing.y)) {
+            val moved = draft.copy(x = editing.x, y = editing.y)
+            draft = moved
+            onDraftChange(moved)
+        }
+    }
+
     fun updateDraft(next: Letter) {
         draft = next
         onDraftChange(next)
@@ -560,24 +568,24 @@ internal fun LetteringDockedPanel(
                     }
                 }
             } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LetterKind.entries.forEach { kind ->
+                        FilterChip(
+                            selected = draft.kind == kind,
+                            onClick = { updateDraft(draft.copy(kind = kind, boxStyle = null)) },
+                            label = { Text(kind.title) },
+                            modifier = Modifier.testTag("comic-kind-${kind.name}"),
+                        )
+                    }
+                }
                 Column(
                     Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LetterKind.entries.forEach { kind ->
-                            FilterChip(
-                                selected = draft.kind == kind,
-                                onClick = { updateDraft(draft.copy(kind = kind)) },
-                                label = { Text(kind.title) },
-                            )
-                        }
-                    }
-
                     OutlinedTextField(
                         value = draft.text,
                         onValueChange = { text ->
@@ -613,8 +621,15 @@ internal fun LetteringDockedPanel(
                             } else null,
                             modifier = Modifier.testTag("comic-vertical"),
                         )
+                        val customShape = draft.boxStyle?.takeIf { it != draft.kind.defaultShape }
                         TextButton(onClick = { styleExpanded = !styleExpanded }) {
-                            Text(if (styleExpanded) "收起样式" else "更多样式")
+                            Text(
+                                when {
+                                    styleExpanded -> "收起样式"
+                                    customShape != null -> "更多样式·${customShape.label}"
+                                    else -> "更多样式"
+                                },
+                            )
                             Icon(
                                 if (styleExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                                 null,
@@ -666,22 +681,23 @@ internal fun LetteringDockedPanel(
                         ) {
                             Text("气泡形状", style = MaterialTheme.typography.labelMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val activeCustomShape = draft.boxStyle?.takeIf { it != draft.kind.defaultShape }
                                 FilterChip(
-                                    selected = draft.boxStyle == null,
+                                    selected = activeCustomShape == null,
                                     onClick = { updateDraft(draft.copy(boxStyle = null)) },
-                                    label = { Text("默认") },
+                                    label = { Text("默认（${draft.kind.defaultShape.label}）") },
+                                    modifier = Modifier.testTag("comic-shape-default"),
                                 )
-                                listOf(
-                                    BubbleShape.OVAL to "椭圆",
-                                    BubbleShape.CLOUD to "云朵",
-                                    BubbleShape.RECT to "方框",
-                                    BubbleShape.BURST to "爆发",
-                                    BubbleShape.NONE to "无框",
-                                ).forEach { (box, title) ->
+                                BubbleShape.entries.forEach { box ->
                                     FilterChip(
-                                        selected = draft.boxStyle == box,
-                                        onClick = { updateDraft(draft.copy(boxStyle = box)) },
-                                        label = { Text(title) },
+                                        selected = activeCustomShape == box,
+                                        onClick = {
+                                            updateDraft(
+                                                draft.copy(boxStyle = box.takeUnless { it == draft.kind.defaultShape }),
+                                            )
+                                        },
+                                        label = { Text(box.label) },
+                                        modifier = Modifier.testTag("comic-shape-${box.name}"),
                                     )
                                 }
                             }

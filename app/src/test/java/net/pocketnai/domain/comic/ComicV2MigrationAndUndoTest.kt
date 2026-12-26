@@ -162,6 +162,14 @@ class ComicV2MigrationAndUndoTest {
         assertThat(styled.supportsTail).isFalse()
         assertThat(Json.decodeFromString<Letter>(Json.encodeToString(styled))).isEqualTo(styled)
         assertThat(Layer("好", "shout", .2f, .3f).applyTo(styled)).isEqualTo(styled.copy(text = "好"))
+        // Switching kind without explicit box_style clears stale shape override; matching default normalizes to null.
+        val switchedToSpeech = Layer("普通话", "speech", .2f, .3f).applyTo(styled)
+        assertThat(switchedToSpeech.kind).isEqualTo(LetterKind.Speech)
+        assertThat(switchedToSpeech.boxStyle).isNull()
+        assertThat(switchedToSpeech.effectiveShape).isEqualTo(BubbleShape.OVAL)
+        val redundantBurst = Json.decodeFromString<Layer>("""{"kind":"shout","text":"吼","x":0.5,"y":0.5,"box_style":"BURST"}""").applyTo(null)
+        assertThat(redundantBurst.boxStyle).isNull()
+        assertThat(redundantBurst.effectiveShape).isEqualTo(BubbleShape.BURST)
         for (angle in listOf(-181f, 181f, Float.NaN)) {
             assertThat(runCatching { patch.copy(rotation_deg = angle).applyTo(styled) }.isFailure).isTrue()
         }

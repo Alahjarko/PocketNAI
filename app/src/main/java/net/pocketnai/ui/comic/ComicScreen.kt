@@ -399,7 +399,13 @@ private fun Editor(
                             showLetterLayers = false
                             letterPanelOpen = true
                         },
-                        move = { store.moveLetter(book.id, current.id, it) },
+                        move = { moved ->
+                            if (letterPanelOpen && !showLetterLayers && liveDraftLetter?.id == moved.id) {
+                                lettering = moved
+                                liveDraftLetter = moved
+                            }
+                            store.moveLetter(book.id, current.id, moved)
+                        },
                     )
                 }
             }

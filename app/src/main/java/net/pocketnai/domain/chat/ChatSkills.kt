@@ -13,6 +13,12 @@ data class ChatSkill(
     val customized: Boolean = false,
 )
 
+data class ImportedSkillMarkdown(
+    val name: String,
+    val description: String,
+    val body: String,
+)
+
 @Serializable
 data class SkillProposal(
     val proposalId: String = "",
@@ -184,6 +190,149 @@ object ChatSkillTool {
             updatingExisting = existing != null,
             updatingBuiltIn = isBuiltIn,
         )
+    }
+
+    /**
+     * 解析外部导入的技能 `.md` 文件：
+     * - 支持标准 YAML frontmatter（`name` / `description`，兼容单行引号与 `|` / `>` 多行块）；
+     * - 无 frontmatter 时自动回退到首个 `#` 标题、文件名与首段正文摘要，导入后即可直接保存。
+     */
+    fun parseImportedMarkdown(raw: String, fileName: String? = null): ImportedSkillMarkdown {
+        val normalized = raw.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+        var frontName = ""
+        var frontDesc = ""
+        var bodyText = normalized
+
+        val lines = normalized.lines()
+        val firstNonBlank = lines.indexOfFirst { it.isNotBlank() }
+        if (firstNonBlank >= 0 && lines[firstNonBlank].trim() == "---") {
+            val closeIdx = ((firstNonBlank + 1) until lines.size).firstOrNull { idx ->
+                val t = lines[idx].trim()
+                t == "---" || t == "..."
+            }
+            if (closeIdx != null) {
+                val fm = parseSimpleFrontmatter(lines.subList(firstNonBlank + 1, closeIdx))
+                frontName = fm["name"].orEmpty()
+                frontDesc = fm["description"].orEmpty()
+                val remainder = lines.drop(closeIdx + 1).joinToString("\n").trim()
+                bodyText = remainder.ifBlank { normalized.trim() }
+            }
+        }
+
+        val cleanBody = bodyText.trim()
+        val headingName = cleanBody.lineSequence()
+            .firstOrNull { it.trimStart().startsWith("#") }
+            ?.trimStart('#', ' ', '\t')
+            ?.replace("**", "")
+            ?.replace("`", "")
+            ?.trim()
+            .orEmpty()
+        val baseFileName = fileName
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.replace(Regex("(?i)\\.(?:markdown|md|txt)$"), "")
+            ?.trim()
+            .orEmpty()
+        val usableFileName = baseFileName.takeUnless { it.equals("skill", ignoreCase = true) && headingName.isNotBlank() }.orEmpty()
+
+        val resolvedName = listOf(frontName, headingName, usableFileName, baseFileName)
+            .firstOrNull { it.isNotBlank() }
+            ?.replace('\n', ' ')
+            ?.trim()
+            ?.take(48)
+            .orEmpty()
+
+        val firstSummaryLine = extractFirstSummaryLine(cleanBody)
+        val resolvedDesc = listOf(frontDesc, firstSummaryLine, resolvedName)
+            .firstOrNull { it.isNotBlank() }
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            ?.take(200)
+            .orEmpty()
+
+        return ImportedSkillMarkdown(
+            name = resolvedName,
+            description = resolvedDesc,
+            body = cleanBody,
+        )
+    }
+
+    private fun parseSimpleFrontmatter(lines: List<String>): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                i++
+                continue
+            }
+            val colon = line.indexOf(':')
+            if (colon <= 0 || line.first().isWhitespace()) {
+                i++
+                continue
+            }
+            val key = line.substring(0, colon).trim().lowercase()
+            val rawVal = line.substring(colon + 1).trim()
+            if (rawVal.isEmpty() || rawVal in setOf("|", ">", "|-", ">-", "|+", ">+")) {
+                val block = mutableListOf<String>()
+                i++
+                while (i < lines.size) {
+                    val next = lines[i]
+                    if (next.isNotBlank() && !next.first().isWhitespace()) break
+                    if (next.isNotBlank()) block += next.trim()
+                    i++
+                }
+                val joined = block.joinToString(" ").trim()
+                if (joined.isNotEmpty()) result[key] = joined
+            } else {
+                result[key] = unquoteYamlScalar(rawVal)
+                i++
+            }
+        }
+        return result
+    }
+
+    private fun unquoteYamlScalar(value: String): String {
+        val trimmed = value.trim()
+        if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            return trimmed.substring(1, trimmed.length - 1)
+                .replace("\\\"", "\"")
+                .replace("\\n", " ")
+                .trim()
+        }
+        if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+            return trimmed.substring(1, trimmed.length - 1)
+                .replace("''", "'")
+                .trim()
+        }
+        return trimmed
+    }
+
+    private fun extractFirstSummaryLine(body: String): String {
+        var inFence = false
+        for (rawLine in body.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                inFence = !inFence
+                continue
+            }
+            if (inFence || trimmed.isEmpty()) continue
+            if (trimmed.startsWith("#")) continue
+            if (trimmed.matches(Regex("^(?:[-*_]\\s*){3,}$"))) continue
+            if (trimmed.startsWith("|") && trimmed.contains("---")) continue
+            val cleaned = trimmed
+                .removePrefix("> ")
+                .removePrefix("- ")
+                .removePrefix("* ")
+                .replace(Regex("^\\d+[.)]\\s+"), "")
+                .replace("**", "")
+                .replace("__", "")
+                .replace("`", "")
+                .trim()
+            if (cleaned.isNotEmpty()) return cleaned
+        }
+        return ""
     }
 
     /**

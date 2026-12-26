@@ -2,6 +2,7 @@ package net.pocketnai.ui.chat
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -25,31 +26,61 @@ import net.pocketnai.domain.chat.ChatTextLayout
 
 private val fencePattern = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 private val listPattern = Regex("(?m)^\\s*(?:[-+] |\\d+[.)] )")
+private val rulePattern = Regex("(?m)^ {0,3}(?:(?:-[ \\t]*){3,}|(?:\\*[ \\t]*){3,}|(?:_[ \\t]*){3,})$")
+private val setextPattern = Regex("(?m)^ {0,3}={2,}[ \\t]*$")
+private val tableDividerPattern = Regex("^\\s*\\|?(?:\\s*:?-{3,}:?\\s*\\|)+\\s*:?-{3,}:?\\s*\\|?\\s*$")
 
-/** Lazy reader pages retain fenced-code context without measuring a giant code block. */
+internal fun isStandaloneHorizontalRule(text: String): Boolean {
+    val trimmed = text.trim()
+    return trimmed.isNotEmpty() && !trimmed.contains('\n') && rulePattern.matches(trimmed)
+}
+
+internal fun needsMarkdownFormatting(text: String): Boolean =
+    text.any { it in "*`_#[]>|~" } ||
+        listPattern.containsMatchIn(text) ||
+        rulePattern.containsMatchIn(text) ||
+        setextPattern.containsMatchIn(text)
+
+private suspend fun parseChatMarkdown(text: String): MarkdownRenderState {
+    val flavour = GFMFlavourDescriptor()
+    return MarkdownState(Input(text, true, flavour, MarkdownParser(flavour), ReferenceLinkHandlerImpl())).parse()
+}
+
+/** Lazy reader pages retain fenced-code and GFM table context without measuring a giant block. */
 internal fun markdownReaderPages(text: String): List<String> = markdownSections(text).flatMap { section ->
     if (section.length <= 1400) listOf(section)
     else {
-        val first = section.lineSequence().first()
+        val lines = section.lineSequence().toList()
+        val first = lines.first()
         val fence = fencePattern.find(first)?.groupValues?.get(1)
-        if (fence == null) ChatTextLayout.pages(section)
-        else {
-            val lines = section.lineSequence().drop(1).toList()
-            val closing = lines.lastOrNull()?.trim().orEmpty()
+        if (fence != null) {
+            val rest = lines.drop(1)
+            val closing = rest.lastOrNull()?.trim().orEmpty()
             val closed = closing.length >= fence.length && closing.all { it == fence.first() }
-            val body = (if (closed) lines.dropLast(1) else lines).joinToString("\n")
+            val body = (if (closed) rest.dropLast(1) else rest).joinToString("\n")
             ChatTextLayout.pages(body).map { "$first\n$it\n$fence" }
+        } else if (lines.size >= 3 && lines[0].contains('|') && tableDividerPattern.matches(lines[1])) {
+            val header = "${lines[0]}\n${lines[1]}"
+            val body = lines.drop(2).joinToString("\n")
+            ChatTextLayout.pages(body).map { "$header\n${it.trimEnd()}" }
+        } else {
+            ChatTextLayout.pages(section)
         }
     }
 }
 
 /** Small display-only cache also bridges the streamed/final message handoff. Never persisted. */
 private object ParsedChatMarkdown {
-    private val values = object : LinkedHashMap<String, MarkdownRenderState.Success>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MarkdownRenderState.Success>) = size > 24
+    private val values = object : LinkedHashMap<String, MarkdownRenderState.Success>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MarkdownRenderState.Success>) = size > 256
     }
     private var tail: Pair<String, MarkdownRenderState.Success>? = null
-    @Synchronized fun get(text: String) = values[text] ?: tail?.takeIf { it.first == text }?.second
+    @Synchronized fun get(text: String, promote: Boolean = false): MarkdownRenderState.Success? {
+        values[text]?.let { return it }
+        val hit = tail?.takeIf { it.first == text }?.second ?: return null
+        if (promote) values[text] = hit
+        return hit
+    }
     @Synchronized fun put(text: String, state: MarkdownRenderState.Success, committed: Boolean) {
         if (committed) values[text] = state else tail = text to state
     }
@@ -57,11 +88,12 @@ private object ParsedChatMarkdown {
 
 /** 小范围后台预热；不测量不可见消息，也不解析整份历史。 */
 internal suspend fun warmChatMarkdown(text: String) = withContext(Dispatchers.Default) {
-    markdownSections(ChatTextLayout.preview(text)).forEach { section ->
-        if (ParsedChatMarkdown.get(section) == null &&
-            (section.any { it in "*`_#[]>|~" } || listPattern.containsMatchIn(section))) {
-            val flavour = GFMFlavourDescriptor()
-            val parsed = MarkdownState(Input(section, true, flavour, MarkdownParser(flavour), ReferenceLinkHandlerImpl())).parse()
+    markdownSections(ChatTextLayout.preview(text)).take(80).forEach { section ->
+        if (!isStandaloneHorizontalRule(section) &&
+            ParsedChatMarkdown.get(section) == null &&
+            needsMarkdownFormatting(section)
+        ) {
+            val parsed = parseChatMarkdown(section)
             if (parsed is MarkdownRenderState.Success) ParsedChatMarkdown.put(section, parsed, true)
         }
     }
@@ -137,8 +169,9 @@ internal fun ChatMarkdownText(text: String, streaming: Boolean = false, small: B
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         sections.forEachIndexed { index, section ->
             key(index) {
-                val projected = remember(section, streaming) { if (streaming) pendingMarkdown(section) else section }
-                MarkdownSection(projected, style, Modifier.testTag("chat-markdown-block:$index"), committed = !streaming || index < sections.lastIndex)
+                val committed = !streaming || index < sections.lastIndex
+                val projected = remember(section, committed) { if (committed) section else pendingMarkdown(section) }
+                MarkdownSection(projected, style, Modifier.testTag("chat-markdown-block:$index"), committed = committed)
             }
         }
     }
@@ -146,22 +179,42 @@ internal fun ChatMarkdownText(text: String, streaming: Boolean = false, small: B
 
 @Composable
 private fun MarkdownSection(text: String, style: TextStyle, modifier: Modifier, committed: Boolean) {
+    if (remember(text) { isStandaloneHorizontalRule(text) }) {
+        HorizontalDivider(
+            modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
+            thickness = 0.8.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        )
+        return
+    }
     // Plain prose does not need to construct an AST at all.
-    val formatted = remember(text) { text.any { it in "*`_#[]>|~" } || listPattern.containsMatchIn(text) }
+    val formatted = remember(text) { needsMarkdownFormatting(text) }
     if (!formatted) { SelectionContainer { Text(text, modifier, style = style) }; return }
-    val latestText by rememberUpdatedState(text)
-    val latestCommitted by rememberUpdatedState(committed)
-    val parsed by produceState<MarkdownRenderState?>(ParsedChatMarkdown.get(text)) {
-        // Sequential conflation keeps a useful parse instead of repeatedly cancelling the tail.
-        snapshotFlow { latestText to latestCommitted }.conflate().collect { (next, cache) ->
-            val ready = ParsedChatMarkdown.get(next) ?: withContext(Dispatchers.Default) {
-                val flavour = GFMFlavourDescriptor()
-                MarkdownState(Input(next, true, flavour, MarkdownParser(flavour), ReferenceLinkHandlerImpl())).parse()
+    val cached = remember(text, committed) { ParsedChatMarkdown.get(text, promote = committed) }
+    val parsed: MarkdownRenderState? = if (committed && cached != null) {
+        cached
+    } else if (committed) {
+        produceState<MarkdownRenderState?>(initialValue = null, key1 = text) {
+            val ready = ParsedChatMarkdown.get(text, promote = true) ?: withContext(Dispatchers.Default) {
+                parseChatMarkdown(text)
             }
-            if (ready is MarkdownRenderState.Success) ParsedChatMarkdown.put(next, ready, cache)
+            if (ready is MarkdownRenderState.Success) ParsedChatMarkdown.put(text, ready, true)
             value = ready
-            if (!cache) delay(32)
-        }
+        }.value
+    } else {
+        val latestText by rememberUpdatedState(text)
+        val latestCommitted by rememberUpdatedState(committed)
+        produceState<MarkdownRenderState?>(initialValue = cached) {
+            // Sequential conflation keeps a useful parse instead of repeatedly cancelling the tail.
+            snapshotFlow { latestText to latestCommitted }.conflate().collect { (next, cache) ->
+                val ready = ParsedChatMarkdown.get(next, promote = cache) ?: withContext(Dispatchers.Default) {
+                    parseChatMarkdown(next)
+                }
+                if (ready is MarkdownRenderState.Success) ParsedChatMarkdown.put(next, ready, cache)
+                value = ready
+                if (!cache) delay(32)
+            }
+        }.value
     }
     val uriHandler = LocalUriHandler.current
     val safeLinks = remember(uriHandler) { object : androidx.compose.ui.platform.UriHandler {

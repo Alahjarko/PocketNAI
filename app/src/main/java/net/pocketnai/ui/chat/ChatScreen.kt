@@ -48,7 +48,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
@@ -119,7 +118,7 @@ fun ChatScreen(viewModel: ChatViewModel, resolveImage: (String) -> File, onOpenI
     var sessionsOpen by remember { mutableStateOf(false) }
     var imagesOpen by remember { mutableStateOf(false) }
     var contextSheetOpen by remember { mutableStateOf(false) }
-    var skillsOpen by remember { mutableStateOf(false) }
+    var skillsOpen by rememberSaveable { mutableStateOf(false) }
     var input by rememberSaveable(state.current?.id, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(state.draftText, androidx.compose.ui.text.TextRange(state.draftSelectionStart, state.draftSelectionEnd)))
     }
@@ -1287,9 +1286,24 @@ fun ChatMessageBubble(
                                     } else null,
                                 ),
                         ) {
-                            BoundedChatText(entry.content, "我的消息", streaming, onRead, markdown = false)
+                            BoundedChatTextDisplay(
+                                text = entry.content,
+                                title = "我的消息",
+                                streaming = streaming,
+                                onRead = onRead,
+                                entryKey = "${entry.id}:content",
+                                markdown = false,
+                                collapseChars = ChatTextLayout.USER_COLLAPSE_CHARS,
+                                previewChars = ChatTextLayout.USER_PREVIEW_CHARS,
+                            )
                         } else {
-                            BoundedChatText(entry.content, "回复全文", streaming, onRead)
+                            BoundedChatTextDisplay(
+                                text = entry.content,
+                                title = "回复全文",
+                                streaming = streaming,
+                                onRead = onRead,
+                                entryKey = "${entry.id}:content",
+                            )
                         }
                     }
                     val hasFooterContent = !streaming && !isEditing && (
@@ -1447,6 +1461,17 @@ fun ChatMessageBubble(
                             },
                         )
                     }
+                    if (entry.content.length >= ChatTextLayout.FULL_READER_MENU_MIN_CHARS) {
+                        DropdownMenuItem(
+                            text = { Text("全屏阅读") },
+                            leadingIcon = { Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                contextMenuOpen = false
+                                bubbleHaptics.tick()
+                                onRead(if (user) "我的消息" else "回复全文", entry.content)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1462,22 +1487,6 @@ private fun AttachmentParametersButton(modifier: Modifier = Modifier, onClick: (
     IconButton(onClick = onClick, modifier = modifier.size(32.dp)
         .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)) {
         Icon(Icons.Default.Tune, "查看图片参数", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-    }
-}
-
-@Composable
-private fun BoundedChatText(text: String, title: String, streaming: Boolean,
-    onRead: (String, String) -> Unit, small: Boolean = false, markdown: Boolean = true) {
-    val long = remember(text) { ChatTextLayout.isLong(text) }
-    val visible = remember(text) { if (long) ChatTextLayout.preview(text) else text }
-    Column(Modifier.padding(horizontal = if (markdown && !small) 0.dp else 18.dp, vertical = if (markdown && !small) 8.dp else 14.dp)) {
-        if (markdown) ChatMarkdownText(visible, streaming, small)
-        else SelectionContainer { Text(visible, style = MaterialTheme.typography.bodyLarge) }
-        if (streaming && long) Text("正在回复 · ${text.length} 字", style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (long) TextButton(onClick = { onRead(if (streaming) "已收到内容" else title, text) }, modifier = Modifier.testTag("chat-read-full")) {
-            Text(if (streaming) "查看已收到内容（${text.length} 字）" else "查看全文（${text.length} 字）")
-        }
     }
 }
 

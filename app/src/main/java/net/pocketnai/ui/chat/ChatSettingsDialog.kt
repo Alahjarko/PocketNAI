@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,10 +40,10 @@ fun ChatSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<LlmProvider?>(null) }
     var deleting by remember { mutableStateOf<LlmProvider?>(null) }
-    var persona by remember { mutableStateOf(false) }
-    var skills by remember { mutableStateOf(false) }
-    var search by remember { mutableStateOf(false) }
-    var picker by remember { mutableStateOf(false) }
+    var persona by rememberSaveable { mutableStateOf(false) }
+    var skills by rememberSaveable { mutableStateOf(false) }
+    var search by rememberSaveable { mutableStateOf(false) }
+    var picker by rememberSaveable { mutableStateOf(false) }
     val providerKeys = remember(catalog.providers, keyRevision) {
         catalog.providers.filter { viewModel.hasProviderKey(it.id) }.map { it.id }.toSet()
     }
@@ -74,7 +75,7 @@ fun ChatPreferencesDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
     val stored by viewModel.config.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     var config by remember { mutableStateOf(stored) }
-    var editFile by remember { mutableStateOf<String?>(null) }
+    var editFile by rememberSaveable { mutableStateOf<String?>(null) }
     SettingsEditorSheet("人格与统一权限", Icons.Default.Face, onDismiss,
         saveEnabled = !state.busy, onSave = { viewModel.savePreferences(config) }) {
         SettingsSection("对话伙伴")
@@ -176,24 +177,19 @@ fun ChatPreferencesDialog(viewModel: ChatViewModel, onDismiss: () -> Unit) {
 fun AgentFileEditor(viewModel: ChatViewModel, name: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by remember(name) { mutableStateOf(viewModel.agentText(name)) }
+    var text by rememberSaveable(name) { mutableStateOf(viewModel.agentText(name)) }
     var error by remember { mutableStateOf<String?>(null) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            runCatching { withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use {
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(4096)
-                    while (out.size() <= 128 * 1024) {
-                        val count = it.read(buffer, 0, minOf(buffer.size, 128 * 1024 + 1 - out.size()))
-                        if (count < 0) break
-                        out.write(buffer, 0, count)
-                    }
-                    val bytes = out.toByteArray()
-                    require(bytes.size <= 128 * 1024)
-                    bytes.toString(Charsets.UTF_8)
-                } ?: throw java.io.IOException("无法读取")
-            } }.onSuccess { text = it; error = null }.onFailure { error = "文件无法读取或超过 128 KiB" }
+            when (val outcome = withContext(Dispatchers.IO) { readMarkdownDocument(context, uri, 128 * 1024) }) {
+                is MarkdownReadOutcome.Success -> {
+                    text = outcome.doc.content
+                    error = null
+                }
+                is MarkdownReadOutcome.Failure -> {
+                    error = outcome.message
+                }
+            }
         }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
@@ -211,9 +207,15 @@ fun AgentFileEditor(viewModel: ChatViewModel, name: String, onDismiss: () -> Uni
         }) {
         OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth().weight(1f), label = { Text(name) })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { import.launch(arrayOf("text/*", "application/octet-stream")) }) { Text("导入 .md") }
-            TextButton(onClick = { export.launch(name) }) { Text("导出 .md") }
-            TextButton(onClick = { text = viewModel.defaultAgentText(name) }) { Text("恢复默认") }
+            TextButton(onClick = {
+                runCatching { import.launch(arrayOf("*/*")) }
+                    .onFailure { error = "系统未找到可用的文件选择器" }
+            }) { Text("导入 .md") }
+            TextButton(onClick = {
+                runCatching { export.launch(name) }
+                    .onFailure { error = "无法打开系统文件保存器" }
+            }) { Text("导出 .md") }
+            TextButton(onClick = { text = viewModel.defaultAgentText(name); error = null }) { Text("恢复默认") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }

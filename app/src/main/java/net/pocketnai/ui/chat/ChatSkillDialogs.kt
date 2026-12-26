@@ -1,5 +1,8 @@
 package net.pocketnai.ui.chat
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -13,6 +16,9 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -25,10 +31,139 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.pocketnai.domain.chat.ChatSkill
+import net.pocketnai.domain.chat.ChatSkillTool
 import net.pocketnai.domain.chat.ComicMode
 import net.pocketnai.ui.comic.ComicLayoutPicker
-import net.pocketnai.domain.chat.ChatSkillTool
 import net.pocketnai.ui.settings.*
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.util.UUID
+
+internal data class LoadedMarkdownDocument(
+    val displayName: String?,
+    val content: String,
+)
+
+internal sealed interface MarkdownReadOutcome {
+    data class Success(val doc: LoadedMarkdownDocument) : MarkdownReadOutcome
+    data class Failure(val message: String) : MarkdownReadOutcome
+}
+
+/**
+ * 兼容 Android 8+（minSdk 26）的安全 Markdown 文本读取：
+ * - 不使用 API 33+ 的 InputStream.readNBytes；
+ * - 拒绝二进制文件（如误选图片/压缩包/PDF），并兼容 UTF-8、UTF-16 BOM 与常见中文 GB18030 文本。
+ */
+internal fun readMarkdownDocument(
+    context: Context,
+    uri: Uri,
+    maxBytes: Int,
+): MarkdownReadOutcome {
+    val displayName = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+
+    val bytes = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            while (out.size() <= maxBytes) {
+                val count = stream.read(buffer, 0, minOf(buffer.size, maxBytes + 1 - out.size()))
+                if (count < 0) break
+                out.write(buffer, 0, count)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull() ?: return MarkdownReadOutcome.Failure("无法读取所选文件，请确认文件仍在本地且已下载完成")
+
+    if (bytes.isEmpty()) return MarkdownReadOutcome.Failure("所选文件为空")
+    if (bytes.size > maxBytes) {
+        return MarkdownReadOutcome.Failure("文件超过 ${maxBytes / 1024} KiB 上限，请精简后再导入")
+    }
+
+    val decoded = decodeMarkdownBytes(bytes)
+        ?: return MarkdownReadOutcome.Failure("所选文件不是可读的 Markdown / 纯文本文件")
+    val normalized = decoded.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+    if (normalized.isBlank()) return MarkdownReadOutcome.Failure("所选文件内容为空")
+    return MarkdownReadOutcome.Success(LoadedMarkdownDocument(displayName, normalized))
+}
+
+internal fun decodeMarkdownBytes(bytes: ByteArray): String? {
+    if (bytes.size >= 2) {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        if (b0 == 0xFF && b1 == 0xFE) {
+            return decodeStrict(bytes.copyOfRange(2, bytes.size), Charsets.UTF_16LE)
+        }
+        if (b0 == 0xFE && b1 == 0xFF) {
+            return decodeStrict(bytes.copyOfRange(2, bytes.size), Charsets.UTF_16BE)
+        }
+    }
+    if (bytes.any { it == 0.toByte() }) return null
+    decodeStrict(bytes, Charsets.UTF_8)?.let { text ->
+        if (!looksBinaryText(text)) return text
+    }
+    val gbCharset = runCatching { Charset.forName("GB18030") }.getOrNull()
+    if (gbCharset != null) {
+        decodeStrict(bytes, gbCharset)?.let { text ->
+            if (!looksBinaryText(text)) return text
+        }
+    }
+    return null
+}
+
+private fun decodeStrict(bytes: ByteArray, charset: Charset): String? = runCatching {
+    charset.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+        .toString()
+}.getOrNull()
+
+private fun looksBinaryText(text: String): Boolean {
+    if (text.isEmpty()) return false
+    val sample = text.take(4096)
+    val suspicious = sample.count { ch ->
+        val code = ch.code
+        code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t' && ch != '\u000C'
+    }
+    return suspicious * 20 > sample.length || suspicious >= 8
+}
+
+private val NullableSkillDraftSaver: Saver<SkillDraft?, Any> = listSaver(
+    save = { draft ->
+        if (draft == null) emptyList()
+        else listOf(
+            draft.draftKey,
+            draft.id.orEmpty(),
+            draft.name,
+            draft.description,
+            draft.body,
+            draft.builtIn,
+            draft.customized,
+            draft.enabled,
+            draft.importNotice.orEmpty(),
+        )
+    },
+    restore = { list ->
+        if (list.isEmpty()) null
+        else SkillDraft(
+            draftKey = list[0] as String,
+            id = (list[1] as String).takeIf { it.isNotEmpty() },
+            name = list[2] as String,
+            description = list[3] as String,
+            body = list[4] as String,
+            builtIn = list[5] as Boolean,
+            customized = list[6] as Boolean,
+            enabled = list[7] as Boolean,
+            importNotice = (list[8] as String).takeIf { it.isNotEmpty() },
+        )
+    },
+)
 
 /**
  * 聊天界面底部的「创作技能（Skills）」面板：
@@ -50,8 +185,30 @@ internal fun ChatSkillsSheet(
         pickingBooks = false
         onDismiss()
     }
-    var editingSkill by remember { mutableStateOf<SkillDraft?>(null) }
+    var editingSkill by rememberSaveable(stateSaver = NullableSkillDraftSaver) { mutableStateOf<SkillDraft?>(null) }
     var viewingSkill by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var listImportError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val quickImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            when (val outcome = withContext(Dispatchers.IO) { readMarkdownDocument(context, uri, ChatSkillTool.MAX_SKILL_BYTES) }) {
+                is MarkdownReadOutcome.Success -> {
+                    val parsed = ChatSkillTool.parseImportedMarkdown(outcome.doc.content, outcome.doc.displayName)
+                    listImportError = null
+                    editingSkill = SkillDraft(
+                        name = parsed.name,
+                        description = parsed.description,
+                        body = parsed.body,
+                        importNotice = "已导入 ${outcome.doc.displayName ?: "Markdown 文件"}，确认无误后点击「保存技能」",
+                    )
+                }
+                is MarkdownReadOutcome.Failure -> {
+                    listImportError = outcome.message
+                }
+            }
+        }
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -69,7 +226,7 @@ internal fun ChatSkillsSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("创作技能 (Skills)", style = MaterialTheme.typography.titleLarge)
@@ -79,8 +236,20 @@ internal fun ChatSkillsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                OutlinedButton(
+                    onClick = {
+                        listImportError = null
+                        runCatching { quickImporter.launch(arrayOf("*/*")) }
+                            .onFailure { listImportError = "系统未找到可用的文件选择器" }
+                    },
+                    enabled = !state.busy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("chat-skills-quick-import"),
+                ) {
+                    Text("导入")
+                }
                 FilledTonalButton(
-                    onClick = { editingSkill = SkillDraft() },
+                    onClick = { listImportError = null; editingSkill = SkillDraft() },
                     enabled = !state.busy,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
@@ -88,6 +257,9 @@ internal fun ChatSkillsSheet(
                     Spacer(Modifier.width(4.dp))
                     Text("新建")
                 }
+            }
+            listImportError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
 
             LazyColumn(
@@ -259,7 +431,29 @@ internal fun ChatSkillsSettingsDialog(
 ) {
     LaunchedEffect(Unit) { viewModel.refreshSkills() }
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var editingSkill by remember { mutableStateOf<SkillDraft?>(null) }
+    var editingSkill by rememberSaveable(stateSaver = NullableSkillDraftSaver) { mutableStateOf<SkillDraft?>(null) }
+    var listImportError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val quickImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            when (val outcome = withContext(Dispatchers.IO) { readMarkdownDocument(context, uri, ChatSkillTool.MAX_SKILL_BYTES) }) {
+                is MarkdownReadOutcome.Success -> {
+                    val parsed = ChatSkillTool.parseImportedMarkdown(outcome.doc.content, outcome.doc.displayName)
+                    listImportError = null
+                    editingSkill = SkillDraft(
+                        name = parsed.name,
+                        description = parsed.description,
+                        body = parsed.body,
+                        importNotice = "已导入 ${outcome.doc.displayName ?: "Markdown 文件"}，确认无误后点击「保存技能」",
+                    )
+                }
+                is MarkdownReadOutcome.Failure -> {
+                    listImportError = outcome.message
+                }
+            }
+        }
+    }
 
     SettingsEditorSheet(
         title = "创作技能 (Skills)",
@@ -277,11 +471,26 @@ internal fun ChatSkillsSettingsDialog(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
-            TextButton(onClick = { editingSkill = SkillDraft() }, enabled = !state.busy) {
-                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("新建自定义技能")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        listImportError = null
+                        runCatching { quickImporter.launch(arrayOf("*/*")) }
+                            .onFailure { listImportError = "系统未找到可用的文件选择器" }
+                    },
+                    enabled = !state.busy,
+                ) {
+                    Text("导入 .md")
+                }
+                TextButton(onClick = { listImportError = null; editingSkill = SkillDraft() }, enabled = !state.busy) {
+                    Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新建")
+                }
             }
+        }
+        listImportError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
         Text(
             "启用的技能只把一行简介放进系统目录，模型遇到匹配任务会主动调用 load_skill 工具拉取完整指南，既省上下文又能精准联动生图、改词与搜索工具。",
@@ -338,6 +547,8 @@ internal data class SkillDraft(
     val builtIn: Boolean = false,
     val customized: Boolean = false,
     val enabled: Boolean = true,
+    val importNotice: String? = null,
+    val draftKey: String = UUID.randomUUID().toString(),
 ) {
     companion object {
         fun from(skill: ChatSkill, body: String) = SkillDraft(
@@ -358,40 +569,50 @@ internal fun ChatSkillEditorSheet(
     initial: SkillDraft,
     onDismiss: () -> Unit,
 ) {
-    var name by remember(initial.id) { mutableStateOf(initial.name) }
-    var description by remember(initial.id) { mutableStateOf(initial.description) }
-    var body by remember(initial.id) { mutableStateOf(initial.body) }
+    var name by rememberSaveable(initial.draftKey) { mutableStateOf(initial.name) }
+    var description by rememberSaveable(initial.draftKey) { mutableStateOf(initial.description) }
+    var body by rememberSaveable(initial.draftKey) { mutableStateOf(initial.body) }
+    var importNotice by rememberSaveable(initial.draftKey) { mutableStateOf(initial.importNotice) }
     var localError by remember { mutableStateOf<String?>(null) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val bytes = stream.readNBytes(ChatSkillTool.MAX_SKILL_BYTES + 1)
-                        if (bytes.size <= ChatSkillTool.MAX_SKILL_BYTES) bytes.toString(Charsets.UTF_8) else null
+            when (val outcome = withContext(Dispatchers.IO) { readMarkdownDocument(context, uri, ChatSkillTool.MAX_SKILL_BYTES) }) {
+                is MarkdownReadOutcome.Success -> {
+                    val parsed = ChatSkillTool.parseImportedMarkdown(outcome.doc.content, outcome.doc.displayName)
+                    body = parsed.body
+                    if ((initial.id == null || name.isBlank()) && parsed.name.isNotBlank()) {
+                        name = parsed.name
                     }
-                }.getOrNull()
-            }
-            if (loaded != null) {
-                body = loaded
-                if (name.isBlank()) {
-                    val firstHeading = loaded.lineSequence().firstOrNull { it.trimStart().startsWith("#") }
-                        ?.trimStart('#', ' ')?.trim().orEmpty()
-                    if (firstHeading.isNotBlank()) name = firstHeading.take(48)
+                    if ((initial.id == null || description.isBlank()) && parsed.description.isNotBlank()) {
+                        description = parsed.description
+                    }
+                    localError = null
+                    importNotice = "已导入 ${outcome.doc.displayName ?: "Markdown 文件"}"
                 }
-            } else {
-                localError = "导入失败或文件超过 64 KiB"
+                is MarkdownReadOutcome.Failure -> {
+                    importNotice = null
+                    localError = outcome.message
+                }
             }
         }
     }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
-        if (uri != null) scope.launch(Dispatchers.IO) {
+        if (uri != null) scope.launch {
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                        ?: throw java.io.IOException("无法写入")
+                }
+            }.onSuccess {
+                localError = null
+                importNotice = "已导出 Markdown 文件"
+            }.onFailure {
+                importNotice = null
+                localError = "无法导出文件"
             }
         }
     }
@@ -421,7 +642,7 @@ internal fun ChatSkillEditorSheet(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(48); localError = null },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("chat-skill-name"),
                     label = { Text("技能名称") },
                     placeholder = { Text("例如：赛博夜景光影精修") },
                     singleLine = true,
@@ -429,7 +650,7 @@ internal fun ChatSkillEditorSheet(
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it.take(200); localError = null },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("chat-skill-desc"),
                     label = { Text("一句话触发说明（供模型判断何时自动调用）") },
                     placeholder = { Text("例如：当用户要求营造霓虹雨夜、冷暖对比光或电影感暗部层次时调用") },
                     minLines = 2,
@@ -438,7 +659,7 @@ internal fun ChatSkillEditorSheet(
                 OutlinedTextField(
                     value = body,
                     onValueChange = { body = it; localError = null },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp).testTag("chat-skill-body"),
                     label = { Text("技能指南正文（Markdown）") },
                     placeholder = { Text("# 技能规范\n写出分步操作要求、标签组织顺序以及如何配合 get_capabilities / propose_prompt_edit / generate_image 等工具…") },
                 )
@@ -447,11 +668,23 @@ internal fun ChatSkillEditorSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(onClick = { importer.launch("text/*") }) {
+                    OutlinedButton(
+                        onClick = {
+                            localError = null
+                            runCatching { importer.launch(arrayOf("*/*")) }
+                                .onFailure { localError = "系统未找到可用的文件选择器" }
+                        },
+                        modifier = Modifier.testTag("chat-skill-import"),
+                    ) {
                         Text("导入 .md")
                     }
                     OutlinedButton(
-                        onClick = { exporter.launch("${(initial.id ?: name.ifBlank { "skill" })}.md") },
+                        onClick = {
+                            localError = null
+                            val fileName = "${(initial.id ?: name.ifBlank { "skill" }).replace(Regex("[\\\\/:*?\"<>|]"), "_")}.md"
+                            runCatching { exporter.launch(fileName) }
+                                .onFailure { localError = "无法打开系统文件保存器" }
+                        },
                         enabled = body.isNotBlank(),
                     ) {
                         Text("导出 .md")
@@ -466,6 +699,8 @@ internal fun ChatSkillEditorSheet(
                                 name = spec.name
                                 description = spec.description
                                 body = viewModel.defaultSkillBody(id)
+                                importNotice = null
+                                localError = null
                             },
                         ) {
                             Text("恢复默认")
@@ -482,9 +717,24 @@ internal fun ChatSkillEditorSheet(
                         }
                     }
                 }
+                importNotice?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("chat-skill-import-status"),
+                    )
+                }
+                localError?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("chat-skill-import-error"),
+                    )
+                }
             }
         }
-        localError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
 }
 

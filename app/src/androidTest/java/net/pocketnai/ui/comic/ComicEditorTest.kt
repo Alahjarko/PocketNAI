@@ -488,4 +488,86 @@ class ComicEditorTest {
         exportComicZip(book.title, store.books.value!!.single().pages, { File(folder, it) }, zipBytes)
         assertThat(zipBytes.toByteArray().take(2).toByteArray().decodeToString()).isEqualTo("PK")
     }
+
+    @Test fun switchingLetterKindClearsCustomBoxStyleAndRendersCleanBurstBubbles() {
+        compose.waitUntil(5000) { store.books.value != null }
+        val art = File(folder, "panel.png").also { f ->
+            Bitmap.createBitmap(128, 192, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) }
+                .also { bmp -> f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }; bmp.recycle() }
+        }
+        val stuckLetter = Letter(
+            text = "咿呀！耳朵不行啦……下面一起被欺负会坏掉的！",
+            kind = LetterKind.Speech,
+            x = .5f,
+            y = .4f,
+            size = .027f,
+            tail = Tail.down_right,
+            boxStyle = BubbleShape.BURST,
+        )
+        val book = ComicBook("气泡测试", pages = listOf(ComicPage(fullArt = art.name, letters = listOf(stuckLetter))))
+        store.save(book)
+
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides app) {
+                MaterialTheme { ComicScreen(app.generateViewModel, false, store, initialBook = book.id) {} }
+            }
+        }
+
+        // Open existing bubble that has kind=Speech + stuck boxStyle=BURST
+        compose.onNodeWithTag("comic-letter-${stuckLetter.id}").performClick()
+        compose.onNodeWithText("更多样式·爆发").assertIsDisplayed()
+
+        // Tapping 对白 clears the sticky BURST override immediately
+        compose.onNodeWithTag("comic-kind-Speech").performClick()
+        compose.onNodeWithText("更多样式").assertIsDisplayed()
+        compose.onNodeWithText("完成").performClick()
+        compose.runOnIdle {
+            val saved = store.books.value!!.single().pages.first().letters.single()
+            assertThat(saved.kind).isEqualTo(LetterKind.Speech)
+            assertThat(saved.boxStyle).isNull()
+            assertThat(saved.effectiveShape).isEqualTo(BubbleShape.OVAL)
+        }
+
+        // Re-open, set custom shape via 更多样式, then switch to 旁白 -> must clear custom override to RECT
+        compose.onNodeWithTag("comic-letter-${stuckLetter.id}").performClick()
+        compose.onNodeWithText("更多样式").performClick()
+        compose.onNodeWithTag("comic-shape-BURST").performScrollTo().performClick()
+        compose.onNodeWithTag("comic-kind-Caption").performScrollTo().performClick()
+        compose.onNodeWithTag("comic-kind-Caption").assertIsSelected()
+        compose.onNodeWithText("完成").performClick()
+        compose.runOnIdle {
+            val saved = store.books.value!!.single().pages.first().letters.single()
+            assertThat(saved.kind).isEqualTo(LetterKind.Caption)
+            assertThat(saved.boxStyle).isNull()
+            assertThat(saved.effectiveShape).isEqualTo(BubbleShape.RECT)
+        }
+
+        // Verify burst & cloud rendering across extreme aspect ratios (wide 1-line, 2-line, compact, vertical)
+        val showcase = listOf(
+            Letter("咿呀！耳朵不行啦……下面一起被欺负会坏掉的！", LetterKind.Shout, size = .027f, tail = Tail.down_right),
+            Letter("住手！\n别再过来了！", LetterKind.Shout, size = .044f, tail = Tail.down_left),
+            Letter("啊！！", LetterKind.Shout, size = .058f, tail = Tail.up_right),
+            Letter("咿呀！\n不行啦！", LetterKind.Shout, size = .044f, vertical = true, tail = Tail.down_left),
+            Letter("这种时候到底该怎么回答才好呢……", LetterKind.Thought, size = .034f, tail = Tail.down_right),
+        )
+        val shapes = showcase.map { LetterShape(it) }
+        val wideBurst = shapes.first()
+        // Burst width must fit within page width and provide comfortable vertical room around 1-line text
+        assertThat(wideBurst.width).isAtMost(COMIC_PAGE_WIDTH.toFloat())
+        assertThat(wideBurst.height).isGreaterThan(wideBurst.fontPixels * 3.0f)
+
+        // Render wide burst offscreen and verify text core margin above/below text stays clean white (no spikes piercing text)
+        val w = kotlin.math.ceil(wideBurst.width).toInt()
+        val h = kotlin.math.ceil(wideBurst.height + wideBurst.tailStem).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        canvas.drawColor(Color.MAGENTA)
+        wideBurst.draw(canvas)
+        val topMarginY = (wideBurst.height / 2f - wideBurst.fontPixels * 0.85f).toInt().coerceIn(0, h - 1)
+        val leftCheckX = (wideBurst.width * 0.22f).toInt().coerceIn(0, w - 1)
+        val rightCheckX = (wideBurst.width * 0.78f).toInt().coerceIn(0, w - 1)
+        assertThat(bmp.getPixel(leftCheckX, topMarginY)).isEqualTo(Color.WHITE)
+        assertThat(bmp.getPixel(rightCheckX, topMarginY)).isEqualTo(Color.WHITE)
+        bmp.recycle()
+    }
 }
