@@ -89,6 +89,7 @@ object ImageChatTools {
         imageFields.forEach { (key, value) -> put(key, value) }
         put("images", buildJsonObject {
             put("type", "array"); put("minItems", 2); put("maxItems", MAX_IMAGES)
+            put("description", "单轮批量生成 2–$MAX_IMAGES 张独立图片或分镜；每项独立包含 prompt 及可选参数，顶层可写共用参数由各项继承。")
             put("items", buildJsonObject {
                 put("type", "object")
                 put("properties", JsonObject(imageFields.mapValues { compactSchema(it.value.jsonObject) }))
@@ -109,7 +110,7 @@ object ImageChatTools {
 
     private fun tools(provider: String) = buildJsonArray {
         add(function(AgentTools.GET_CAPABILITIES, "查看模型、画板、参考图、漫画与授权。", buildJsonObject {}, emptyList()))
-        add(function(AgentTools.GENERATE_IMAGE, "$provider 生图，可能收费。单张传 prompt，多张只传 images（2–12 项）。",
+        add(function(AgentTools.GENERATE_IMAGE, "$provider 生图，可能收费。单张传 prompt，多张传 images（2–$MAX_IMAGES 项，一次提交全部图片）。",
             generateFields, emptyList()))
         add(promptEditTool)
     }

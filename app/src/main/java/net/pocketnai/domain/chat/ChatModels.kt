@@ -190,11 +190,33 @@ internal fun ChatConversation.declinePendingTools(): ChatConversation {
 
 /** 重新打开对话时只补齐未完成的工具结果，绝不自动重发图片请求。 */
 fun ChatConversation.recoverInterruptedTools(): ChatConversation {
-    val replied = entries.filter { it.role == "tool" }.mapNotNull { it.wire.string("tool_call_id") }.toSet()
-    val missing = entries.flatMap { it.calls }.filter { it.id !in replied }
-    return copy(entries = entries + missing.map {
-        ChatEntry("interrupted-${it.id}", wireMessage("tool", "{\"status\":\"interrupted\",\"message\":\"上次任务已中断，未自动重试。\"}", it.id), notice = "上次工具任务已中断")
-    })
+    val result = mutableListOf<ChatEntry>()
+    var i = 0
+    while (i < entries.size) {
+        val entry = entries[i]
+        result += entry
+        val calls = entry.calls
+        if (entry.role == "assistant" && calls.isNotEmpty()) {
+            val replied = mutableSetOf<String>()
+            var j = i + 1
+            while (j < entries.size && entries[j].role == "tool") {
+                entries[j].wire.string("tool_call_id")?.let(replied::add)
+                result += entries[j]
+                j++
+            }
+            calls.filter { it.id !in replied }.forEach { call ->
+                result += ChatEntry(
+                    "interrupted-${entry.id}-${call.id}",
+                    wireMessage("tool", "{\"status\":\"interrupted\",\"message\":\"上次任务已中断，未自动重试。\"}", call.id),
+                    notice = "上次工具任务已中断",
+                )
+            }
+            i = j
+        } else {
+            i++
+        }
+    }
+    return copy(entries = result)
 }
 
 /** 修改某条用户或助手消息的正文，保留原有附件、思考与工具字段。 */

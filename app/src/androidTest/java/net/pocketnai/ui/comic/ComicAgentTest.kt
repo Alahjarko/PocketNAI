@@ -1198,4 +1198,91 @@ class ComicAgentTest {
             assertThat(saved.recoverInterruptedTools()).isEqualTo(saved)
         } finally { fixture.close() }
     }
+
+    @Test fun multiPageComicAcrossSequentialAndParallelCallsWithReusedIds() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            compose.runOnUiThread {
+                check(vm.savePreferences(vm.config.value.copy(toolPermission = ChatToolPermission.FULL)))
+            }
+            var round = 0
+            fixture.onReply = { messages, _ ->
+                fun calls(vararg items: Pair<String, String>) = buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray {
+                        items.forEachIndexed { idx, (name, args) ->
+                            add(buildJsonObject {
+                                // Intentionally reuse gemini_call_0 across every round to verify no cross-round collision.
+                                put("id", "gemini_call_$idx"); put("type", "function")
+                                put("function", buildJsonObject { put("name", name); put("arguments", args) })
+                            })
+                        }
+                    })
+                }
+                when (round++) {
+                    0 -> calls(AgentTools.GET_CAPABILITIES to "{}")
+                    1 -> calls(
+                        ComicTools.GENERATE to """{"title":"连载测试","style":"ink","pages":[{"layout":"single","scenes":["page 1"],"negative_prompt":"blur"}]}""",
+                        ComicTools.GENERATE to """{"title":"连载测试","style":"ink","pages":[{"layout":"single","scenes":["page 2"],"negative_prompt":"blur"}]}""",
+                    )
+                    2 -> {
+                        val lastTool = messages.last { it.string("role") == "tool" }.string("content").orEmpty()
+                        check("\"status\":\"succeeded\"" in lastTool) { "page 2 failed: $lastTool" }
+                        calls(
+                            ComicTools.GENERATE to """{"title":"连载测试","style":"ink","pages":[{"layout":"single","scenes":["page 3"],"negative_prompt":"blur"}]}""",
+                        )
+                    }
+                    3 -> {
+                        val lastTool = messages.last { it.string("role") == "tool" }.string("content").orEmpty()
+                        check("\"status\":\"succeeded\"" in lastTool && "\"pages\":3" in lastTool) { "page 3 failed: $lastTool" }
+                        calls(
+                            AgentTools.GENERATE_IMAGE to """{"width":832,"height":1216,"negative_prompt":"blur","images":[{"prompt":"bonus 1"},{"prompt":"bonus 2"}]}""",
+                        )
+                    }
+                    4 -> {
+                        val lastTool = messages.last { it.string("role") == "tool" }.string("content").orEmpty()
+                        check("\"status\":\"succeeded\"" in lastTool && "\"completed\":2" in lastTool) { "batch failed: $lastTool" }
+                        wireMessage("assistant", "三页漫画和两张附图已完成。")
+                    }
+                    5 -> calls(
+                        ComicTools.GENERATE to """{"title":"连载测试","style":"ink","pages":[{"layout":"single","scenes":["page 4"],"negative_prompt":"blur"}]}""",
+                    )
+                    6 -> {
+                        // After a user cancellation in the same turn, trying to retry must be blocked.
+                        calls(
+                            ComicTools.GENERATE to """{"title":"连载测试","style":"ink","pages":[{"layout":"single","scenes":["retry page 4"],"negative_prompt":"blur"}]}""",
+                        )
+                    }
+                    else -> {
+                        val lastTool = messages.last { it.string("role") == "tool" }.string("content").orEmpty()
+                        check("\"status\":\"failed\"" in lastTool) { "retry after cancel should fail: $lastTool" }
+                        wireMessage("assistant", "已停止。")
+                    }
+                }
+            }
+            compose.runOnUiThread { vm.send("连续画三页漫画再出两张附图") }
+            compose.waitUntil(25000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            assertThat(round).isEqualTo(5)
+            assertThat(fixture.generated).isEqualTo(5)
+            val book = store.books.value!!.single()
+            assertThat(book.title).isEqualTo("连载测试")
+            assertThat(book.pages).hasSize(3)
+
+            // Verify cancellation still blocks any retry within the same turn.
+            compose.runOnUiThread {
+                check(vm.savePreferences(vm.config.value.copy(toolPermission = ChatToolPermission.ASK)))
+                vm.send("再画第四页")
+            }
+            compose.waitUntil(10000) { vm.state.value.pending != null || !vm.state.value.busy }
+            val pending = checkNotNull(vm.state.value.pending)
+            compose.runOnUiThread { vm.confirmImage(pending.callId, false) }
+            compose.waitUntil(12000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            assertThat(fixture.generated).isEqualTo(5)
+            assertThat(store.books.value!!.single().pages).hasSize(3)
+        } finally { fixture.close() }
+    }
 }

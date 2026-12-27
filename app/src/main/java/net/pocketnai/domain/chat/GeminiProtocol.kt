@@ -66,13 +66,14 @@ object GeminiProtocol {
     fun request(config: LlmConfig, messages: List<JsonObject>, tools: JsonArray): JsonObject {
         if (config.model.isBlank()) throw ChatFailure("请先选择或填写模型")
         val systemParts = mutableListOf<String>()
-        val toolNamesById = mutableMapOf<String, String>()
+        val activeToolNames = mutableMapOf<String, String>()
+        val fallbackToolNames = mutableMapOf<String, String>()
         messages.forEach { msg ->
             (msg["tool_calls"] as? JsonArray)?.forEach { item ->
                 val obj = item as? JsonObject ?: return@forEach
                 val id = obj.string("id").orEmpty()
                 val name = (obj["function"] as? JsonObject)?.string("name").orEmpty()
-                if (id.isNotEmpty() && name.isNotEmpty()) toolNamesById[id] = name
+                if (id.isNotEmpty() && name.isNotEmpty()) fallbackToolNames.putIfAbsent(id, name)
             }
         }
 
@@ -90,10 +91,22 @@ object GeminiProtocol {
             when (msg.string("role")) {
                 "system" -> msg.string("content")?.takeIf(String::isNotBlank)?.let(systemParts::add)
                 "user" -> appendParts("user", userParts(msg["content"]))
-                "assistant" -> appendParts("model", assistantParts(msg, requireFunctionCallSignature = requireCallSignature))
+                "assistant" -> {
+                    activeToolNames.clear()
+                    (msg["tool_calls"] as? JsonArray)?.forEach { item ->
+                        val obj = item as? JsonObject ?: return@forEach
+                        val id = obj.string("id").orEmpty()
+                        val name = (obj["function"] as? JsonObject)?.string("name").orEmpty()
+                        if (id.isNotEmpty() && name.isNotEmpty()) activeToolNames[id] = name
+                    }
+                    appendParts("model", assistantParts(msg, requireFunctionCallSignature = requireCallSignature))
+                }
                 "tool" -> {
                     val callId = msg.string("tool_call_id").orEmpty()
-                    val name = msg.string("name")?.takeIf(String::isNotBlank) ?: toolNamesById[callId] ?: "tool"
+                    val name = msg.string("name")?.takeIf(String::isNotBlank)
+                        ?: activeToolNames[callId]
+                        ?: fallbackToolNames[callId]
+                        ?: "tool"
                     val raw = msg.string("content").orEmpty()
                     val responseObj = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
                         ?: buildJsonObject { put("result", raw) }
@@ -279,6 +292,7 @@ class GeminiStreamAccumulator {
     private var reasoningSeen = false
     private var messageSignature: String? = null
     private var usageWire: JsonObject? = null
+    private val syntheticPrefix = "gemini_call_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}_"
     private data class NativeCall(val id: String, val name: String, val argsJson: String, val signature: String?)
     private val calls = mutableListOf<NativeCall>()
     var finishReason: String? = null
@@ -306,7 +320,7 @@ class GeminiStreamAccumulator {
                 if (name.isEmpty()) throw ChatFailure("工具响应不完整")
                 val argsJson = (fnCall["args"] as? JsonObject)?.toString() ?: "{}"
                 if (argsJson.length > 256 * 1024) throw ChatFailure("图片参数过长")
-                val id = fnCall.string("id")?.takeIf(String::isNotBlank) ?: "gemini_call_${calls.size}"
+                val id = fnCall.string("id")?.takeIf(String::isNotBlank) ?: "$syntheticPrefix${calls.size}"
                 calls += NativeCall(id, name, argsJson, sig)
                 return@forEach
             }

@@ -104,6 +104,34 @@ class AgentUnifiedCoreTest {
         rejected { rows("""{"prompt":"sky","images":[]}""") }
         rejected { rows("""{"images":[{"prompt":"sky"}]}""") }
         rejected { rows("""{"images":${List(13) { """{"prompt":"sky"}""" }}}""") }
+        val inherited = rows("""{"prompt":"","negative_prompt":"lowres","width":832,"height":1216,"seed":null,"images":[{"prompt":"sky"},{"prompt":"sun","width":1024}]}""")
+        assertThat(inherited).hasSize(2)
+        assertThat(inherited[0].string("negative_prompt")).isEqualTo("lowres")
+        assertThat(inherited[0]["width"]!!.jsonPrimitive.int).isEqualTo(832)
+        assertThat(inherited[0].containsKey("seed")).isFalse()
+        assertThat(inherited[1]["width"]!!.jsonPrimitive.int).isEqualTo(1024)
+        assertThat(inherited[1]["height"]!!.jsonPrimitive.int).isEqualTo(1216)
+        assertThat(rows("""{"prompt":null,"images":[{"prompt":"a"},{"prompt":"b"}]}""")).hasSize(2)
+        rejected { rows("""{"unknown_key":1,"images":[{"prompt":"a"},{"prompt":"b"}]}""") }
+        rejected { rows("""{"prompt":"conflict","images":[{"prompt":"a"},{"prompt":"b"}]}""") }
+        val geminiReq = GeminiProtocol.request(
+            LlmConfig(model = "gemini-4-helium", dialect = LlmDialect.GEMINI),
+            listOf(wireMessage("user", "画两页漫画")),
+            buildJsonArray {
+                ImageChatTools.schema.forEach(::add)
+                add(ComicTools.generate(ComicMode.Page))
+            },
+        )
+        val decls = geminiReq.getValue("tools").jsonArray.single().jsonObject
+            .getValue("functionDeclarations").jsonArray.associateBy { it.jsonObject.string("name") }
+        val imagesDesc = decls.getValue("generate_image").jsonObject
+            .getValue("parameters").jsonObject.getValue("properties").jsonObject
+            .getValue("images").jsonObject.string("description")
+        val pagesDesc = decls.getValue("generate_comic_pages").jsonObject
+            .getValue("parameters").jsonObject.getValue("properties").jsonObject
+            .getValue("pages").jsonObject.string("description")
+        assertThat(imagesDesc).isNotEmpty()
+        assertThat(pagesDesc).isNotEmpty()
         assertThat(ComicRead.parse(obj("{}")).page).isNull()
         assertThat(ComicRead.parse(obj("""{"scope":"outline","first_page":3}""")).firstPage).isEqualTo(3)
         val crop = """{"left":0.1,"top":0.2,"right":0.8,"bottom":0.9}"""

@@ -27,20 +27,28 @@ object AgentTools {
 
     /** Only the transport may strip request_id and provider before validating the image envelope. */
     internal fun imageRows(args: JsonObject): List<JsonObject> {
-        if (("prompt" in args) == ("images" in args)) throw ChatFailure("请只提供 prompt 或 images 其中一项")
         fun hasPrompt(row: JsonObject) = (row["prompt"] as? JsonPrimitive)?.let { it.isString && it.content.isNotBlank() } == true
         if ("images" !in args) {
             if (!hasPrompt(args)) throw ChatFailure("请提供有效的 prompt")
             return listOf(args)
         }
-        if (args.keys != setOf("images")) throw ChatFailure("请将每张图的参数放在 images 内")
+        if ("prompt" in args) {
+            val promptValue = args["prompt"]
+            val emptyPrompt = promptValue is JsonNull || (promptValue is JsonPrimitive && promptValue.isString && promptValue.content.isBlank())
+            if (!emptyPrompt) throw ChatFailure("请只提供 prompt 或 images 其中一项")
+        }
+        val sharedDefaults = args.filterKeys { it != "images" && it != "prompt" }
+        if (sharedDefaults.keys.any { it !in ImageChatTools.imageFields }) {
+            throw ChatFailure("请将每张图的参数放在 images 内")
+        }
+        val effectiveDefaults = sharedDefaults.filterValues { it !is JsonNull }
         val rows = args["images"] as? JsonArray ?: throw ChatFailure("images 必须为数组")
         if (rows.size !in 2..ImageChatTools.MAX_IMAGES) throw ChatFailure("每批 2–12 张，单张请直接传 prompt")
         return rows.map {
             val row = it as? JsonObject ?: throw ChatFailure("批次每一项必须为对象")
             if (!hasPrompt(row) || row.keys.any { key -> key !in ImageChatTools.imageFields })
                 throw ChatFailure("批次每项需包含 prompt 和有效的图片参数")
-            row
+            if (effectiveDefaults.isEmpty()) row else JsonObject(effectiveDefaults + row)
         }
     }
 }

@@ -302,6 +302,91 @@ class ChatProtocolTest {
         safetyAcc.append(Json.parseToJsonElement("""{"candidates":[{"finishReason":"SAFETY"}]}""") as JsonObject)
         assertThat(runCatching { safetyAcc.complete() }.exceptionOrNull()).hasMessageThat().contains("安全")
 
+        // Gemini 与 OpenAI 兼容流在服务端省略 call id 时，跨轮生成的兜底 ID 必须互不冲突，且历史复用 ID 仍按就近轮次映射工具名。
+        val gRound1 = GeminiStreamAccumulator().apply {
+            append(Json.parseToJsonElement("""{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_capabilities","args":{}}}]},"finishReason":"STOP"}]}""") as JsonObject)
+        }.complete()
+        val gRound2 = GeminiStreamAccumulator().apply {
+            append(Json.parseToJsonElement("""{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"generate_comic_pages","args":{"pages":[]}}}]},"finishReason":"STOP"}]}""") as JsonObject)
+        }.complete()
+        val gId1 = gRound1["tool_calls"]!!.jsonArray.single().jsonObject.string("id")!!
+        val gId2 = gRound2["tool_calls"]!!.jsonArray.single().jsonObject.string("id")!!
+        assertThat(gId1).isNotEqualTo(gId2)
+
+        val oaRound1 = ChatStreamAccumulator().apply {
+            append(Json.parseToJsonElement("""{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"get_capabilities","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}""") as JsonObject)
+        }.complete()
+        val oaRound2 = ChatStreamAccumulator().apply {
+            append(Json.parseToJsonElement("""{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"generate_image","arguments":"{\"prompt\":\"sky\"}"}}]},"finish_reason":"tool_calls"}]}""") as JsonObject)
+        }.complete()
+        val oaId1 = oaRound1["tool_calls"]!!.jsonArray.single().jsonObject.string("id")!!
+        val oaId2 = oaRound2["tool_calls"]!!.jsonArray.single().jsonObject.string("id")!!
+        assertThat(oaId1).isNotEqualTo(oaId2)
+
+        val reusedLegacyReq = GeminiProtocol.request(
+            LlmConfig(baseUrl = "https://generativelanguage.googleapis.com/v1beta", model = "gemini-4-helium", dialect = LlmDialect.GEMINI),
+            listOf(
+                wireMessage("user", "画两页漫画"),
+                buildJsonObject {
+                    put("role", "assistant"); put("content", JsonNull)
+                    put("tool_calls", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "gemini_call_0"); put("type", "function")
+                            put("function", buildJsonObject { put("name", "get_capabilities"); put("arguments", "{}") })
+                        })
+                    })
+                },
+                wireMessage("tool", """{"image_provider":"novelai"}""", "gemini_call_0"),
+                buildJsonObject {
+                    put("role", "assistant"); put("content", JsonNull)
+                    put("tool_calls", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "gemini_call_0"); put("type", "function")
+                            put("function", buildJsonObject { put("name", "generate_comic_pages"); put("arguments", "{}") })
+                        })
+                    })
+                },
+                wireMessage("tool", """{"status":"succeeded"}""", "gemini_call_0"),
+            ),
+            ImageChatTools.schema,
+        )
+        val reusedContents = reusedLegacyReq["contents"]!!.jsonArray
+        assertThat(reusedContents[2].jsonObject["parts"]!!.jsonArray.single().jsonObject["functionResponse"]!!.jsonObject.string("name"))
+            .isEqualTo("get_capabilities")
+        assertThat(reusedContents[4].jsonObject["parts"]!!.jsonArray.single().jsonObject["functionResponse"]!!.jsonObject.string("name"))
+            .isEqualTo("generate_comic_pages")
+
+        val reusedInterrupted = ChatConversation(
+            id = "reused-id-conv",
+            updatedAt = 1L,
+            entries = listOf(
+                ChatEntry("u1", wireMessage("user", "画两页")),
+                ChatEntry("a1", buildJsonObject {
+                    put("role", "assistant"); put("content", JsonNull)
+                    put("tool_calls", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "call_0"); put("type", "function")
+                            put("function", buildJsonObject { put("name", "get_capabilities"); put("arguments", "{}") })
+                        })
+                    })
+                }),
+                ChatEntry("t1", wireMessage("tool", """{"ok":true}""", "call_0")),
+                ChatEntry("a2", buildJsonObject {
+                    put("role", "assistant"); put("content", JsonNull)
+                    put("tool_calls", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "call_0"); put("type", "function")
+                            put("function", buildJsonObject { put("name", "generate_image"); put("arguments", "{}") })
+                        })
+                    })
+                }),
+            ),
+        ).recoverInterruptedTools()
+        assertThat(reusedInterrupted.entries).hasSize(5)
+        assertThat(reusedInterrupted.entries.last().role).isEqualTo("tool")
+        assertThat(reusedInterrupted.entries.last().wire.string("tool_call_id")).isEqualTo("call_0")
+        assertThat(reusedInterrupted.recoverInterruptedTools()).isEqualTo(reusedInterrupted)
+
         // 四大主流家族（OpenAI / Gemini / DeepSeek / Kimi）思考强度协议映射与常见上下文推断
         val msgs = listOf(wireMessage("user", "test"))
         // 1) OpenAI：常规非推理模型（gpt-4.1 / gpt-4o）自动省略 reasoning_effort，GPT-5.4 支持 xhigh，附带 stream_options.include_usage

@@ -745,7 +745,6 @@ class ChatViewModel(
         val discoveredSearchUrls: MutableSet<String> = mutableSetOf(),
         val readUrls: MutableSet<String> = mutableSetOf(),
         val loadedSkillsInTurn: MutableSet<String> = mutableSetOf(),
-        val seen: MutableSet<String> = mutableSetOf(),
         val reviewSteps: MutableSet<Triple<String, String, String>> = mutableSetOf(),
     ) {
         fun clean(wire: JsonObject): JsonObject =
@@ -973,9 +972,8 @@ class ChatViewModel(
         } else null
         if (turn.labRequested || assistant.calls.any { it.name == "propose_artist_lab" })
             throw ChatFailure("抽卡需单独确认，不能混用普通生图")
-        turn.queuedPlan = resume || plan?.queued == true
-        if (turn.queuedPlan && turn.imageRequested) throw ChatFailure("长篇漫画请单独发起")
-        turn.imageRequested = true
+        val standaloneLongPlan = resume || (plan != null && plan.count > ImageChatTools.MAX_IMAGES)
+        if (standaloneLongPlan && turn.imageRequested) throw ChatFailure("长篇漫画请单独发起")
         var queue = when {
             resume -> {
                 if (!canDrawComic || secrets.any { it in call.arguments })
@@ -991,6 +989,13 @@ class ChatViewModel(
             else -> null
         }
         val initial = queue
+        if (initial != null && !standaloneLongPlan && (initial.total - initial.done) > batch.remaining) {
+            throw ChatFailure("本条消息剩余可生成 ${batch.remaining} 张，请调整计划或发送新消息")
+        }
+        val openAiBase = images.openAiParams()
+        if ((openAiBase != null) != isOpenAiProvider) throw ChatFailure("生图服务已变化，请重新确认")
+        if (standaloneLongPlan) turn.queuedPlan = true
+        turn.imageRequested = true
         val permission = permissions.generation.takeIf {
             it.allowsAuto(initial?.total ?: plan?.count ?: 1, initial != null || plan != null, repair != null)
         } ?: ChatToolPermission.ASK
@@ -1030,26 +1035,35 @@ class ChatViewModel(
             turn.chat = turn.chat.copy(entries = turn.chat.entries.map { e -> if (e.id == assistant.id) e.copy(images = e.images + image) else e })
             _state.update { it.copy(current = turn.chat) }
         }
-        val openAiBase = images.openAiParams()
-        if ((openAiBase != null) != isOpenAiProvider) throw ChatFailure("生图服务已变化，请重新确认")
         val availableRefs = turn.chat.availableReferenceImages().associate { it.refId to it.relativePath }
         val outcome = if (initial != null) {
             val agent = checkNotNull(comic)
             agent.validate(initial)
-            ComicQueue(images, permission).run(initial, confirmPlan, isActive, onProgress, onImage,
-                save = { checkpoint ->
-                    if (checkpoint.uncertain) agent.validate(checkpoint)
-                    queue = checkpoint
-                    turn.chat = turn.chat.copy(entries = turn.chat.entries.map { entry ->
-                        when {
-                            entry.id == assistant.id -> entry.copy(comicQueue = checkpoint,
-                                comicBookId = checkpoint.work.bookId.takeIf { checkpoint.attached > 0 })
-                            entry.comicQueue?.work?.bookId == checkpoint.work.bookId -> entry.copy(comicQueue = null)
-                            else -> entry
-                        }
-                    })
-                    persist()
-                }, attach = agent::attach)
+            var queueAttempts = 0
+            try {
+                ComicQueue(images, permission).run(initial, confirmPlan, isActive, onProgress, onImage,
+                    save = { checkpoint ->
+                        if (checkpoint.uncertain) agent.validate(checkpoint)
+                        queue = checkpoint
+                        turn.chat = turn.chat.copy(entries = turn.chat.entries.map { entry ->
+                            when {
+                                entry.id == assistant.id -> entry.copy(comicQueue = checkpoint,
+                                    comicBookId = checkpoint.work.bookId.takeIf { checkpoint.attached > 0 })
+                                entry.comicQueue?.work?.bookId == checkpoint.work.bookId -> entry.copy(comicQueue = null)
+                                else -> entry
+                            }
+                        })
+                        persist()
+                    },
+                    attach = agent::attach,
+                    onAttempted = { queueAttempts += it },
+                ).also { result ->
+                    if (!standaloneLongPlan) batch.recordExternal(queueAttempts, result.status != "succeeded")
+                }
+            } catch (e: ChatFailure) {
+                if (!standaloneLongPlan && queueAttempts > 0) batch.recordExternal(queueAttempts, failed = true)
+                throw e
+            }
         } else if (repair != null) {
             val params = images.prepare(listOf(repair.params)).single()
             val refs = images.prepareInpaint(repair.source, repair.region, params)
@@ -1234,8 +1248,9 @@ class ChatViewModel(
         turn: TurnState,
         assistant: ChatEntry,
         call: ToolCall,
+        batchSeen: MutableSet<String>,
     ): ToolCallOutput {
-        if (!rt.seen.add(call.id)) throw ChatFailure("重复的工具调用已跳过")
+        if (!batchSeen.add(call.id)) throw ChatFailure("重复的工具调用已跳过")
         return when (call.name) {
             AgentTools.LIST_COMICS, AgentTools.CREATE_OR_APPEND_COMIC -> {
                 val comic = rt.comic
@@ -1412,8 +1427,12 @@ class ChatViewModel(
     )
 
     /** Reserve all mutable turn state before any worker starts. Invalid calls consume no quota. */
-    private fun reserveResearchCall(rt: TurnRuntime, call: ToolCall): suspend () -> ToolCallOutput {
-        if (!rt.seen.add(call.id)) throw ChatFailure("重复的工具调用已跳过")
+    private fun reserveResearchCall(
+        rt: TurnRuntime,
+        call: ToolCall,
+        batchSeen: MutableSet<String>,
+    ): suspend () -> ToolCallOutput {
+        if (!batchSeen.add(call.id)) throw ChatFailure("重复的工具调用已跳过")
         if (call.name == "web_search") {
             val query = ChatSearchTool.query(call)
             if (rt.containsSecret(query)) throw ChatFailure("检索词不能包含 API Key")
@@ -1456,12 +1475,16 @@ class ChatViewModel(
             }
         }
 
-    private suspend fun executeResearchBatch(rt: TurnRuntime, calls: List<ToolCall>): List<ToolCallOutput> = coroutineScope {
+    private suspend fun executeResearchBatch(
+        rt: TurnRuntime,
+        calls: List<ToolCall>,
+        batchSeen: MutableSet<String>,
+    ): List<ToolCallOutput> = coroutineScope {
         val searching = calls.first().name == "web_search"
         val results = MutableList<ToolCallOutput?>(calls.size) { null }
         val work = calls.mapIndexedNotNull { index, call ->
             try {
-                index to reserveResearchCall(rt, call)
+                index to reserveResearchCall(rt, call, batchSeen)
             } catch (e: ChatFailure) {
                 results[index] = failedTool(e.userMessage)
                 null
@@ -1496,6 +1519,7 @@ class ChatViewModel(
 
     private suspend fun executeAssistantTools(rt: TurnRuntime, turn: TurnState, assistant: ChatEntry) {
         val calls = assistant.calls
+        val batchSeen = mutableSetOf<String>()
         var start = 0
         while (start < calls.size) {
             val first = calls[start]
@@ -1503,8 +1527,8 @@ class ChatViewModel(
             val research = first.name == "web_search" || first.name == ChatSearchTool.READ_WEBPAGE
             if (research) while (end < calls.size && calls[end].name == first.name) end++
             val outputs = try {
-                if (research) executeResearchBatch(rt, calls.subList(start, end))
-                else listOf(executeToolCall(rt, turn, assistant, first))
+                if (research) executeResearchBatch(rt, calls.subList(start, end), batchSeen)
+                else listOf(executeToolCall(rt, turn, assistant, first, batchSeen))
             } catch (e: ChatFailure) {
                 List(end - start) { failedTool(rt.redact(e.userMessage)) }
             } finally {

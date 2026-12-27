@@ -16,6 +16,7 @@ class ChatStreamAccumulator {
         val args: StringBuilder = StringBuilder(),
         var extraContent: JsonElement? = null,
     )
+    private val syntheticPrefix = "call_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}_"
     private val calls = sortedMapOf<Int, CallParts>()
     var finishReason: String? = null
         private set
@@ -64,7 +65,7 @@ class ChatStreamAccumulator {
         usageWire?.let { put(ChatUsageSnapshot.TRANSIENT_WIRE_KEY, it) }
         if (calls.isNotEmpty()) put("tool_calls", buildJsonArray {
             calls.forEach { (index, parts) ->
-                val callId = parts.id.toString().ifEmpty { "call_$index" }
+                val callId = parts.id.toString().ifEmpty { "$syntheticPrefix$index" }
                 add(buildJsonObject {
                     put("id", callId); put("type", "function")
                     put("function", buildJsonObject { put("name", parts.name.toString()); put("arguments", parts.args.toString()) })

@@ -37,7 +37,7 @@ internal object ComicTools {
     private val coordinate = field("number", "相对整页 0–1，左上为原点")
     private val generationFields = ImageChatTools.imageFields - "prompt"
     fun generate(mode: ComicMode, preferred: Layout = Layout.Free): JsonObject = ImageChatTools.function(GENERATE,
-        "付费生成 1–100 页。默认${mode.title}，整页默认 ${preferred.name.lowercase()}。拼页需固定版式。仅提交新增页。",
+        "付费生成 1–$MAX_PAGES 页可编辑漫画。多页时请把全部新增页一次放入 pages 数组提交，应用会按顺序连续生成并保存；默认${mode.title}，整页默认 ${preferred.name.lowercase()}，拼页需固定版式。",
         bookFields(true), listOf("pages"))
 
     val assemble get() = ImageChatTools.function(AgentTools.CREATE_OR_APPEND_COMIC,
@@ -52,6 +52,8 @@ internal object ComicTools {
         if (generate) put("provider", field("string", choices = listOf("novelai", "openai")))
         put("pages", buildJsonObject {
             put("type", "array"); put("minItems", 1); put("maxItems", MAX_PAGES)
+            put("description", if (generate) "按页顺序列出本次要生成的全部新增页（1–$MAX_PAGES 页，可一次传入多页连续生成）"
+                else "按页顺序列出要组页的全部页面（1–$MAX_PAGES 页）")
             put("items", record(if (generate) "scenes" else "ref_ids") {
                 put("layout", field("string", choices = Layout.entries.map { it.name.lowercase() }))
                 put("composition", field("string", "仅 free 使用"))

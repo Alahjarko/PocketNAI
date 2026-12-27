@@ -85,6 +85,7 @@ internal class ComicQueue(
         onImage: (ChatImage) -> Unit,
         save: suspend (ComicCheckpoint) -> Unit,
         attach: suspend (ComicCheckpoint) -> Unit,
+        onAttempted: (Int) -> Unit = {},
     ): ChatBatchResult {
         val account = images.authorizationKey()
         val work = initial.work
@@ -130,45 +131,49 @@ internal class ComicQueue(
             val start = state.done
             val batch = ChatImageBatch(images, pause)
             var markedForSend = false
-            val outcome = batch.executeItems(
-                chunk, if (full) ChatToolPermission.FULL else ChatToolPermission.ASK,
-                confirm = { part ->
-                    val index = start - initial.done + part.completed
-                    val quotes = part.items.map { it.quote }
-                    if (quotes == approved.drop(index).take(quotes.size).map { it.quote }) true
-                    else {
-                        val remaining = part.items + approved.drop(index + quotes.size).map {
-                            it.copy(quote = images.quoteItem(it))
+            val outcome = try {
+                batch.executeItems(
+                    chunk, if (full) ChatToolPermission.FULL else ChatToolPermission.ASK,
+                    confirm = { part ->
+                        val index = start - initial.done + part.completed
+                        val quotes = part.items.map { it.quote }
+                        if (quotes == approved.drop(index).take(quotes.size).map { it.quote }) true
+                        else {
+                            val remaining = part.items + approved.drop(index + quotes.size).map {
+                                it.copy(quote = images.quoteItem(it))
+                            }
+                            val accepted = confirm(ChatImagePlan(remaining, initial.done + index, changed = true))
+                            if (accepted) approved = approved.take(index) + remaining
+                            accepted
                         }
-                        val accepted = confirm(ChatImagePlan(remaining, initial.done + index, changed = true))
-                        if (accepted) approved = approved.take(index) + remaining
-                        accepted
-                    }
-                },
-                active = ::valid,
-                onProgress = { n, _, quote -> progress(start + n, initial.total, quote) },
-                onImage = { output += it; onImage(it) },
-                beforeRequest = {
-                    state = state.copy(uncertain = true)
-                    save(state)
-                    markedForSend = true
-                },
-                onRejected = {
-                    // Only roll back this attempt's marker, never a previous interrupted send.
-                    if (markedForSend) {
-                        state = state.copy(uncertain = false)
+                    },
+                    active = ::valid,
+                    onProgress = { n, _, quote -> progress(start + n, initial.total, quote) },
+                    onImage = { output += it; onImage(it) },
+                    beforeRequest = {
+                        state = state.copy(uncertain = true)
                         save(state)
-                    }
-                },
-                checkpoint = { received ->
-                    if (start + received.size > state.done) {
-                        markedForSend = false
-                        state = state.copy(paths = state.paths + received.last().relativePath, uncertain = false)
-                        save(state)
-                        publishPages()
-                    }
-                },
-            )
+                        markedForSend = true
+                    },
+                    onRejected = {
+                        // Only roll back this attempt's marker, never a previous interrupted send.
+                        if (markedForSend) {
+                            state = state.copy(uncertain = false)
+                            save(state)
+                        }
+                    },
+                    checkpoint = { received ->
+                        if (start + received.size > state.done) {
+                            markedForSend = false
+                            state = state.copy(paths = state.paths + received.last().relativePath, uncertain = false)
+                            save(state)
+                            publishPages()
+                        }
+                    },
+                )
+            } finally {
+                if (batch.attempted > 0) onAttempted(batch.attempted)
+            }
             if (outcome.status != "succeeded") return result(outcome.status, outcome.message)
         }
         check(state.done == state.total && state.attached == work.draft.pages.size)

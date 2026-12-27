@@ -1010,13 +1010,18 @@ private fun computeTimelineMetadata(entries: List<ChatEntry>): TimelineComputedM
     val lastAssistant = entries.lastOrNull { it.role == "assistant" }?.id
     val latestIds = listOfNotNull(lastUser, lastAssistant).toSet()
 
-    val callsById = mutableMapOf<String, ToolCall>()
-    entries.forEach { e -> e.calls.forEach { call -> callsById[call.id] = call } }
+    val activeCalls = mutableMapOf<String, ToolCall>()
+    val fallbackCalls = mutableMapOf<String, ToolCall>()
+    entries.forEach { e -> e.calls.forEach { call -> fallbackCalls.putIfAbsent(call.id, call) } }
 
     val toolSteps = mutableMapOf<String, ToolStepDescriptor>()
     entries.forEachIndexed { idx, entry ->
-        if (entry.role == "tool") {
-            val call = entry.wire.string("tool_call_id")?.let(callsById::get)
+        if (entry.role == "assistant" && entry.calls.isNotEmpty()) {
+            activeCalls.clear()
+            entry.calls.forEach { call -> activeCalls[call.id] = call }
+        } else if (entry.role == "tool") {
+            val callId = entry.wire.string("tool_call_id")
+            val call = callId?.let { activeCalls[it] ?: fallbackCalls[it] }
             val prevIsTool = entries.getOrNull(idx - 1)?.role == "tool"
             val nextIsTool = entries.getOrNull(idx + 1)?.role == "tool"
             describeToolStep(call, entry, prevIsTool, nextIsTool)?.let { toolSteps[entry.id] = it }
