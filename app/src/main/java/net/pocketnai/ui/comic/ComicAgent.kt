@@ -198,9 +198,9 @@ class ComicAgent internal constructor(
         val linked = ComicProjectTools.linked(chat, snapshot)
         val paused = pendingBooks(chat)
         val current = currentBook(chat)
-        val args = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
+        val rawArgs = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
         if (call.name == ComicProjectTools.LIST) {
-            if (args.isNotEmpty()) throw ChatFailure("查看作品无需参数")
+            if (rawArgs.isNotEmpty()) throw ChatFailure("查看作品无需参数")
             val data = withContext(Dispatchers.Default) {
                 val books = ComicProjectTools.describe(linked, current, paused, permissions, ::canUndoEdit)
                 val refs = chat.availableReferenceImages().filter { it.source == "generated" }.takeLast(ArtworkRequest.MAX)
@@ -209,6 +209,7 @@ class ComicAgent internal constructor(
             return ProjectResult(data.toString(), "本对话共 ${linked.size} 本漫画")
         }
         if (call.name != AgentTools.MUTATE_COMIC) throw ChatFailure("不支持该操作")
+        val args = ComicProjectTools.stripOptionalNulls(rawArgs)
         val action = args.string("action")
         val target = if ("book_id" in args) linked.singleOrNull { it.id == args.string("book_id") } else current
         val implicitPair = action == "merge" && "book_id" !in args && "source_book_id" !in args
@@ -294,7 +295,8 @@ class ComicAgent internal constructor(
         call: ToolCall, chat: ChatConversation, mode: ComicMode, layout: Layout, provider: String,
     ): Pair<ComicBook?, McpComicPlan> {
         ready()
-        val args = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
+        val rawArgs = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
+        val args = ComicTools.parse { McpComics.stripOptionalNulls(rawArgs) }
         val previous = when {
             "book_id" in args -> ComicProjectTools.linked(chat, shelf.value.orEmpty()).singleOrNull {
                 args["book_id"] == JsonPrimitive(it.id)

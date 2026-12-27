@@ -561,6 +561,35 @@ fun LocalMcpScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text("漫画与多图指引（无 12 页总上限）", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        "• 新建或续画漫画：用 generate_comic_pages，单次支持 1–100 页（不受 12 张上限限制）。\n" +
+                                            "• 修改/重画现有漫画：单次 generate_image 支持 1 张或 2–12 张，超过 12 页可换新 request_id 连续提交多批，或直接用 generate_comic_pages（1–100 页）生成替换图。\n" +
+                                            "• 批量换底图：先 list_comics 取最新 book_revision，再用 mutate_comic（action=replace_art, replacements）一次最多替换 64 页并保留全部气泡文字。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            MotionOutlinedButton(
+                                onClick = { copy("助手使用指引", MCP_ASSISTANT_GUIDE) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("mcp-copy-guide"),
+                            ) {
+                                Icon(Icons.Default.ContentCopy, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (copied == "助手使用指引") "已复制助手使用指引" else "复制助手使用指引（可贴入客户端系统提示）")
+                            }
                             TextButton(onClick = { reset = true }) { Text("重置连接令牌") }
                         }
                     }
@@ -583,6 +612,13 @@ fun LocalMcpScreen(
         )
     }
 }
+
+private const val MCP_ASSISTANT_GUIDE = """PocketNAI 本机 MCP 创作与改稿指引：
+1. 开始前先调用 get_capabilities（及涉及漫画时调用 list_comics）获取可用模型、参考图、共享书目与最新 book_revision。
+2. 漫画新建与续画没有 12 页上限：使用 generate_comic_pages，单次任务支持 1–100 页（可一次提交全部新增页，也可分批续画），请勿拆成 generate_image。
+3. 普通生图与重画：generate_image 单次支持 1 张（prompt）或 2–12 张（images）；若需重画超过 12 页，可更换新的 request_id 连续提交多批 generate_image，或直接用 generate_comic_pages（1–100 页）生成替换图，不受 12 张总上限限制。
+4. 修改现有漫画底图：收集新图 ref_id 后调用 mutate_comic（action=replace_art, book_id, book_revision, replacements），单次最多批量替换 64 页并保留全部原有气泡和对白；调整页序或插页/合并用 move / insert / merge，改字用 read_comic 取单页 revision 后调 letter_comic_page。
+5. 每次付费任务使用唯一 request_id，通过 get_image_task 轮询进度，超时切勿换新 request_id 重复提交；最终回复中原样保留 get_image_result 返回的 Markdown 图片链接。"""
 
 @Composable
 private fun SharedComicCard(

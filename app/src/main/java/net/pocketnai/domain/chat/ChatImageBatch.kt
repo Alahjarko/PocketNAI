@@ -80,9 +80,8 @@ class ChatImageBatch(private val images: ChatImageGenerator, private val pause: 
     private var blocked = false
     val remaining get() = if (blocked) 0 else ImageChatTools.MAX_IMAGES - attempted
 
-    internal fun recordExternal(attempts: Int, failed: Boolean) {
-        attempted += attempts.coerceAtLeast(0)
-        if (failed) blocked = true
+    internal fun block() {
+        blocked = true
     }
 
     suspend fun execute(

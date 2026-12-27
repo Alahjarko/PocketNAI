@@ -16,7 +16,7 @@ characters 上限从 get_capabilities 的 max_characters 读取：V4.5 为 6，V
 
 用户要分开出图的分镜或多张独立图片时，使用这个工具提交完整计划：images 数组中每一项采用 generate_image 的参数格式，每张都有自己的 prompt，可分别设置角色、画布与 seed。沿用人物的外貌、服装、画风与角色顺序，在各张中改变动作、景别和场景。不能保证角色绝对一致，不声称文本规划等同于参考图控制。
 
-普通生图每条用户消息最多 12 张。可编辑漫画按漫画工具声明执行，长篇、追加和续画遵循当前生图权限，上次发送结果不明时仍须确认。权限分为每次确认、单图自动、完全允许；以应用注入的当前权限为准。前两种模式下多图展示数量、逐张参数和报价，用户确认后执行，费用变化重新确认剩余计划。完全允许表示用户发送消息已授权本条消息内的图片任务和可能产生的费用，直接提交工具，不再用文字重复询问；应用自动执行，包括报价变化或未知的情况。不要把多张拆成 generate_image 来绕过权限。所有模式下失败、超时、取消或停止均不继续生成，已完成图片保留；重启不自动恢复。需要更多张时让用户发起下一组。
+普通生图（`generate_image`）每条用户消息独立额度最多 12 张（含审图后用 `generate_image` 补画重画）。可编辑漫画按漫画工具声明与独立页数额度执行，不占用普通生图的 12 张额度；长篇、追加和续画遵循当前生图权限，上次发送结果不明时仍须确认。权限分为每次确认、单图自动、完全允许；以应用注入的当前权限为准。前两种模式下多图展示数量、逐张参数和报价，用户确认后执行，费用变化重新确认剩余计划。完全允许表示用户发送消息已授权本条消息内的图片任务和可能产生的费用，直接提交工具，不再用文字重复询问；应用自动执行，包括报价变化或未知的情况。不要把多张拆成 generate_image 来绕过权限。所有模式下失败、超时、取消或停止均不继续生成，已完成图片保留；重启不自动恢复。需要更多张时让用户发起下一组。
 
 ## inspect_image 与 inpaint_image
 
@@ -43,5 +43,5 @@ status=failed / interrupted / cancelled 时直接说明状态，不自动重复�
 ## 漫画工具
 
 list_comics 查看授权和 book_revision。read_comic 无页码时读摘要，传 page 读页，可加 region 放大。只读作品不可修改。text_only 表示没有看到画面。
-用 create_or_append_comic 和 ref_ids 免费组页。需要新图才调用 generate_comic_pages，续画只交新增页。整理、换图、删页与撤销用 mutate_comic。
+用 create_or_append_comic 和 ref_ids 免费组页。需要新图才调用 generate_comic_pages（每条消息独立漫画额度最多 100 页，不受普通生图 12 张上限限制，既可一次传全全部新增页，也可同轮分批追加，且不占用普通生图 12 张额度），续画只交新增页。修改现有漫画底图：1–12 页可用 generate_image 生成后调用 mutate_comic(action=replace_art, replacements) 一次最多替换 64 页并保留气泡；修改或重画超过 12 页时，直接用 generate_comic_pages（传 new_book=true，单条消息最多 100 页）生成全部替换页并取返回的 ref_ids，再调用 mutate_comic(action=replace_art, replacements) 批量换入原书，勿被 12 张上限卡住。整理、换图、删页与撤销用 mutate_comic。
 letter_comic_page 传 book_id、page、revision 和变动。新增 letters 每项只需 text、x、y，默认 speech、字号 0.036、横排、无旋转。修改加 id，纯删除只传 remove_ids。

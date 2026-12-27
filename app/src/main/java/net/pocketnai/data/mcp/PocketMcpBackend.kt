@@ -61,9 +61,13 @@ class PocketMcpBackend(private val container: AppContainer) : McpImageBackend {
                 put("sizes", JsonArray(OpenAiImageParams.SIZE_PRESETS.filter { it != "auto" }.map(::JsonPrimitive)))
                 put("qualities", JsonArray(OpenAiImageParams.QUALITIES.map(::JsonPrimitive))) })
         })
-        put("mode", "generate_image (prompt or images, 2–12 per batch, see automatic_tools). Current draft references are never attached.")
+        put("mode", "generate_image supports 1 prompt or 2–12 images per job (submit additional sequential jobs with new request_id for >12 redraws). generate_comic_pages supports 1–100 pages in a single job (NOT capped at 12). Current draft references are never attached.")
+        put("generate_image_max_per_batch", ImageChatTools.MAX_IMAGES)
+        put("comic_max_pages_per_job", ComicTools.MAX_PAGES)
+        put("replace_art_max_pages_per_call", net.pocketnai.domain.chat.ArtworkRequest.MAX)
+        put("comic_workflow", "Create or append comics with generate_comic_pages (1–100 pages per job, NOT limited to 12). To modify/redraw existing comic pages without losing bubbles: generate replacement images with generate_image (2–12 per job, repeat with new request_id if >12 pages) or generate_comic_pages (1–100 pages), then bulk-swap up to 64 pages in one mutate_comic(action=replace_art, replacements=[{page, ref_id}, ...]) call using the latest book_revision from list_comics.")
         put("references", "Use ref_id from available_images (user-selected gallery images, in selection order) or get_image_result. NovelAI: img2img_ref and up to 6 precise_refs (V5 strength 0–5, V4.5 0–1) OR up to 4 vibe_refs (V4.5). OpenAI: up to 16 reference_refs.")
-        put("workflow", "generate_image once -> get_image_task -> get_image_result; confirmation in PocketNAI unless explicitly allowed for this connection")
+        put("workflow", "generate_image or generate_comic_pages once per request_id -> get_image_task -> get_image_result (or read_comic / mutate_comic); confirmation in PocketNAI unless explicitly allowed for this connection")
         put("result", "MCP image plus image_url and markdown for a large picture in the final reply. Copy the returned markdown exactly. Preview up to 1536px; full original remains in PocketNAI gallery.")
     }
     private fun secrets() = listOfNotNull(container.credentialStore.load()?.token, container.openAiImageSettings.apiKey()).filter { it.isNotBlank() }

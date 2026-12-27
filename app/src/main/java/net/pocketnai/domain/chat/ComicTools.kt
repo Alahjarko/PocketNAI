@@ -37,7 +37,7 @@ internal object ComicTools {
     private val coordinate = field("number", "相对整页 0–1，左上为原点")
     private val generationFields = ImageChatTools.imageFields - "prompt"
     fun generate(mode: ComicMode, preferred: Layout = Layout.Free): JsonObject = ImageChatTools.function(GENERATE,
-        "付费生成 1–$MAX_PAGES 页可编辑漫画。多页时请把全部新增页一次放入 pages 数组提交，应用会按顺序连续生成并保存；默认${mode.title}，整页默认 ${preferred.name.lowercase()}，拼页需固定版式。",
+        "付费生成 1–$MAX_PAGES 页可编辑漫画（每条消息独立漫画额度 $MAX_PAGES 页，不受普通生图 12 张上限限制，也不占用审图后用 generate_image 重画的 12 张额度）。可一次传入全部新增页由应用自动分批，也可同轮分批追加；默认${mode.title}，整页默认 ${preferred.name.lowercase()}，拼页需固定版式。",
         bookFields(true), listOf("pages"))
 
     val assemble get() = ImageChatTools.function(AgentTools.CREATE_OR_APPEND_COMIC,

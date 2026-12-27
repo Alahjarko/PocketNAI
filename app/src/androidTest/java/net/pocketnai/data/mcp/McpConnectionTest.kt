@@ -72,7 +72,11 @@ class McpConnectionTest {
         check(manager.state.value.keepRunningOnScreenOff)
         compose.onNodeWithTag("mcp-keep-screen-off-switch").performClick()
         check(!manager.state.value.keepRunningOnScreenOff)
+        compose.onNodeWithTag("local-mcp-page").performScrollToNode(hasTestTag("mcp-copy-guide"))
+        compose.onNodeWithTag("mcp-copy-guide").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("已复制助手使用指引").assertIsDisplayed()
 
+        compose.onNodeWithTag("local-mcp-page").performScrollToNode(hasTestTag("local-mcp-toggle"))
         val toggle = compose.onNodeWithTag("local-mcp-toggle")
         try {
             toggle.performScrollTo().performClick()

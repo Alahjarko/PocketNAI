@@ -47,7 +47,8 @@ internal data class McpShelf(
     val configuredCount: Int get() = if (books.isNotEmpty()) books.size else previous.grants.size
 
     fun resolve(args: JsonObject): McpComicSession? {
-        val id = if ("book_id" in args) args.string("book_id")
+        val rawBookId = args["book_id"]?.takeUnless { it is JsonNull }
+        val id = if (rawBookId != null) (rawBookId as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: throw McpToolFailure("请指定已共享的 book_id") else current ?: return null
         return books[id] ?: throw McpToolFailure("该漫画未共享，请在本机助手连接中恢复或选择原书，不要新建")
     }

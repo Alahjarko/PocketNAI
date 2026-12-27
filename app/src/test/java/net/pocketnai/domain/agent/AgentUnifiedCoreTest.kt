@@ -208,4 +208,93 @@ class AgentUnifiedCoreTest {
         assertThat(restored.updated).isEqualTo(book)
         rejected { arrange(""""action":"merge","source_book_id":"b","source_revision":"stale"""") }
     }
+
+    @Test fun optionalNullFieldsAreToleratedAcrossNonGeminiModels() {
+        val singleRows = AgentTools.imageRows(obj("""{"prompt":"sky","seed":null,"width":null,"precise_refs":null}"""))
+        assertThat(singleRows).hasSize(1)
+        assertThat(singleRows.single().keys).containsExactly("prompt")
+        val parsedSingle = ImageChatTools.parseWithReferences(
+            ToolCall("c1", AgentTools.GENERATE_IMAGE, singleRows.single().toString()),
+            net.pocketnai.domain.model.GenerationParams.defaultsFor(
+                net.pocketnai.domain.model.ModelCatalog.profileOf(net.pocketnai.domain.model.ImageModel.V5_FULL)
+            ),
+            emptyMap(),
+        )
+        assertThat(parsedSingle.params.prompt).isEqualTo("sky")
+
+        val multiRows = AgentTools.imageRows(obj(
+            """{"width":832,"seed":null,"images":[{"prompt":"a","width":null,"seed":null},{"prompt":"b","width":1024,"characters":null}]}"""
+        ))
+        assertThat(multiRows).hasSize(2)
+        assertThat(multiRows[0]["width"]!!.jsonPrimitive.int).isEqualTo(832)
+        assertThat(multiRows[0].containsKey("seed")).isFalse()
+        assertThat(multiRows[1]["width"]!!.jsonPrimitive.int).isEqualTo(1024)
+        assertThat(multiRows[1].containsKey("characters")).isFalse()
+        rejected { AgentTools.imageRows(obj("""{"prompt":null}""")) }
+        rejected { AgentTools.imageRows(obj("""{"images":[{"prompt":"a","bad_key":null},{"prompt":"b"}]}""")) }
+
+        val read = ComicRead.parse(obj("""{"book_id":"a","page":2,"region":null,"first_page":null,"scope":null}"""))
+        assertThat(read.bookId).isEqualTo("a")
+        assertThat(read.page).isEqualTo(2)
+        assertThat(read.region).isNull()
+        rejected { ComicRead.parse(obj("""{"book_id":"a","unknown":null}""")) }
+
+        val comicPlan = McpComics.parse(
+            AgentTools.GENERATE_COMIC_PAGES,
+            obj("""{"book_id":null,"new_book":null,"title":"夜航","style":"ink","provider":null,"pages":[{"layout":null,"composition":null,"scenes":["moon"],"seed":null,"letters":null,"avoid":null}]}"""),
+            previous = null,
+        )
+        assertThat(comicPlan.draft.title).isEqualTo("夜航")
+        assertThat(comicPlan.prompts).hasSize(1)
+        rejected {
+            McpComics.parse(
+                AgentTools.GENERATE_COMIC_PAGES,
+                obj("""{"title":"夜航","bad_key":null,"pages":[{"scenes":["moon"]}]}"""),
+                previous = null,
+            )
+        }
+        rejected {
+            McpComics.parse(
+                AgentTools.GENERATE_COMIC_PAGES,
+                obj("""{"title":"夜航","pages":[{"scenes":null}]}"""),
+                previous = null,
+            )
+        }
+
+        val sampleBook = ComicBook("测试", "b1", pages = listOf(ComicPage(fullArt = "a.png"), ComicPage(fullArt = "b.png")))
+        val bulkSwaps = ArtworkRequest.parse(obj(
+            """{"action":"replace_art","book_id":"b1","book_revision":"${sampleBook.orderRevision()}","page":null,"revision":null,"replacements":[{"page":1,"ref_id":"ref_1","panel":null}]}"""
+        ))
+        assertThat(bulkSwaps).containsExactly(ArtworkRequest(1, "ref_1", null))
+        val singleSwap = ComicMutation.parse(obj(
+            """{"action":"replace_art","book_id":"b1","book_revision":"${sampleBook.orderRevision()}","page":1,"revision":"r1","ref_id":"ref_2","panel":null,"replacements":null}"""
+        ), sampleBook)
+        assertThat(singleSwap.ref).isEqualTo("ref_2")
+        val moved = ComicProjectTools.plan(obj(
+            """{"action":"move","book_id":"b1","book_revision":"${sampleBook.orderRevision()}","first_page":1,"last_page":null,"to_page":2,"replacements":null}"""
+        ), listOf(sampleBook), sampleBook, emptySet())
+        assertThat(moved.updated.pages.first().fullArt).isEqualTo("b.png")
+        rejected {
+            ArtworkRequest.parse(obj(
+                """{"action":"replace_art","book_id":"b1","book_revision":"${sampleBook.orderRevision()}","bad_key":null,"replacements":[{"page":1,"ref_id":"ref_1"}]}"""
+            ))
+        }
+    }
+
+    @Test fun mcpInitializeInstructionsAndSchemasExplainComicAndRedrawLimits() = kotlinx.coroutines.test.runTest {
+        val protocol = McpProtocol(object : McpProtocol.McpTools {
+            override suspend fun call(name: String, arguments: JsonObject): JsonObject = error("unused")
+        }, "1.6.4")
+        val reply = protocol.handle("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}""", "2025-11-25")
+        assertThat(reply.status).isEqualTo(200)
+        val instructions = Json.parseToJsonElement(reply.body!!).jsonObject
+            .getValue("result").jsonObject.string("instructions").orEmpty()
+        assertThat(instructions).contains("1–100 pages")
+        assertThat(instructions).contains("no 12-page total limit")
+        assertThat(instructions).contains("64 pages")
+        val tools = McpProtocol.schema.map { it.jsonObject }.associateBy { it.string("name") }
+        assertThat(tools.getValue(AgentTools.GENERATE_COMIC_PAGES).string("description")).contains("NOT capped at 12")
+        assertThat(tools.getValue(AgentTools.GENERATE_IMAGE).string("description")).contains("sequential jobs")
+        assertThat(tools.getValue(AgentTools.MUTATE_COMIC).string("description")).contains("64 pages")
+    }
 }

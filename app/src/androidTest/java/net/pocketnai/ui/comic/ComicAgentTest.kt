@@ -1285,4 +1285,132 @@ class ComicAgentTest {
             assertThat(store.books.value!!.single().pages).hasSize(3)
         } finally { fixture.close() }
     }
+
+    @Test fun twelvePageNewComicAllowsSameTurnAppendPastTwelveAndRedraws() {
+        val fixture = ChatAgentAcceptance(context, file, comic = ::agent)
+        val vm = fixture.viewModel
+        try {
+            compose.waitUntil(8000) { vm.state.value.current != null }
+            compose.runOnUiThread {
+                check(vm.savePreferences(vm.config.value.copy(toolPermission = ChatToolPermission.FULL)))
+            }
+            val singlePage = """{"layout":null,"composition":null,"scenes":["page art"],"negative_prompt":"blur","seed":null}"""
+            var round = 0
+            fixture.onReply = { messages, _ ->
+                fun call(name: String, args: String) = buildJsonObject {
+                    put("role", "assistant")
+                    put("tool_calls", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "ds_call_$round"); put("type", "function")
+                            put("function", buildJsonObject { put("name", name); put("arguments", args) })
+                        })
+                    })
+                }
+                fun lastToolJson() = Json.parseToJsonElement(
+                    messages.last { it.string("role") == "tool" }.string("content")!!
+                ).jsonObject
+                when (round++) {
+                    0 -> call(AgentTools.GET_CAPABILITIES, "{}")
+                    1 -> {
+                        val caps = lastToolJson()
+                        check(caps["remaining_comic_pages"]?.jsonPrimitive?.int == 100) { "caps=$caps" }
+                        check(caps["remaining_images"]?.jsonPrimitive?.int == 12) { "caps=$caps" }
+                        check(caps["comic_quota_independent"]?.jsonPrimitive?.boolean == true) { "caps=$caps" }
+                        check(!caps.containsKey("comic_batch_images")) { "misleading key still present: $caps" }
+                        call(
+                            ComicTools.GENERATE,
+                            """{"book_id":null,"new_book":true,"title":"十二页新书","style":"ink","pages":[${List(12) { singlePage }.joinToString()}]}""",
+                        )
+                    }
+                    2 -> {
+                        val res = lastToolJson()
+                        check(res.string("status") == "succeeded") { "12p failed: $res" }
+                        check(res["pages"]?.jsonPrimitive?.int == 12) { "12p pages: $res" }
+                        check(res["remaining_images"]?.jsonPrimitive?.int == 12) { "12p drained ordinary quota: $res" }
+                        check(res["remaining_comic_pages"]?.jsonPrimitive?.int == 88) { "12p comic quota: $res" }
+                        call(
+                            ComicTools.GENERATE,
+                            """{"pages":[${List(2) { singlePage }.joinToString()}]}""",
+                        )
+                    }
+                    3 -> {
+                        val res = lastToolJson()
+                        check(res.string("status") == "succeeded") { "append past 12 failed: $res" }
+                        check(res["pages"]?.jsonPrimitive?.int == 14 && res["first_page"]?.jsonPrimitive?.int == 13) { "append res: $res" }
+                        check(res["remaining_images"]?.jsonPrimitive?.int == 12) { "append drained ordinary quota: $res" }
+                        check(res["remaining_comic_pages"]?.jsonPrimitive?.int == 86) { "append comic quota: $res" }
+                        call(
+                            AgentTools.GENERATE_IMAGE,
+                            """{"negative_prompt":"blur","images":[{"prompt":"redraw page 3","seed":null},{"prompt":"redraw page 4","width":null}]}""",
+                        )
+                    }
+                    4 -> {
+                        val res = lastToolJson()
+                        check(res.string("status") == "succeeded" && res["completed"]?.jsonPrimitive?.int == 2) { "redraw failed: $res" }
+                        check(res["remaining_images"]?.jsonPrimitive?.int == 10) { "redraw remaining_images: $res" }
+                        check(res["remaining_comic_pages"]?.jsonPrimitive?.int == 86) { "redraw comic quota: $res" }
+                        call(AgentTools.GET_CAPABILITIES, "{}")
+                    }
+                    5 -> {
+                        val caps = lastToolJson()
+                        check(caps["remaining_images"]?.jsonPrimitive?.int == 10) { "post caps: $caps" }
+                        check(caps["remaining_comic_pages"]?.jsonPrimitive?.int == 86) { "post caps: $caps" }
+                        wireMessage("assistant", "14页漫画与2张重画已全部在同一轮完成。")
+                    }
+                    6 -> call(
+                        ComicTools.GENERATE,
+                        """{"new_book":true,"title":"十三页长篇","style":"ink","pages":[${List(13) { singlePage }.joinToString()}]}""",
+                    )
+                    7 -> {
+                        val res = lastToolJson()
+                        check(res.string("status") == "succeeded" && res["pages"]?.jsonPrimitive?.int == 13) { "13p failed: $res" }
+                        check(res["remaining_images"]?.jsonPrimitive?.int == 12) { "13p drained ordinary: $res" }
+                        check(res["remaining_comic_pages"]?.jsonPrimitive?.int == 87) { "13p comic quota: $res" }
+                        call(AgentTools.GENERATE_IMAGE, """{"prompt":"redraw page 1","seed":null}""")
+                    }
+                    8 -> {
+                        val res = lastToolJson()
+                        check(res.string("status") == "succeeded" && res["completed"]?.jsonPrimitive?.int == 1) { "13p redraw failed: $res" }
+                        check(res["remaining_images"]?.jsonPrimitive?.int == 11) { "13p redraw remaining: $res" }
+                        wireMessage("assistant", "13页长篇与同轮重画完成。")
+                    }
+                    9 -> call(
+                        ComicTools.GENERATE,
+                        """{"pages":[$singlePage]}""",
+                    )
+                    10 -> call(AgentTools.GENERATE_IMAGE, """{"prompt":"should be blocked after cancel"}""")
+                    else -> {
+                        val res = lastToolJson()
+                        check(res.string("status") == "failed") { "ordinary draw after cancelled comic must fail: $res" }
+                        wireMessage("assistant", "已停止。")
+                    }
+                }
+            }
+            compose.runOnUiThread { vm.send("画十二页新书、再追两页、再重画两页") }
+            compose.waitUntil(60000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            assertThat(round).isEqualTo(6)
+            assertThat(fixture.generated).isEqualTo(16)
+            assertThat(store.books.value!!.single().pages).hasSize(14)
+
+            compose.runOnUiThread { vm.send("另开一本十三页长篇并同轮重画一页") }
+            compose.waitUntil(60000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            assertThat(round).isEqualTo(9)
+            assertThat(fixture.generated).isEqualTo(30)
+            assertThat(store.books.value!!).hasSize(2)
+            assertThat(store.books.value!!.first { it.title == "十三页长篇" }.pages).hasSize(13)
+
+            compose.runOnUiThread {
+                check(vm.savePreferences(vm.config.value.copy(toolPermission = ChatToolPermission.ASK)))
+                vm.send("取消后不能继续补画")
+            }
+            compose.waitUntil(10000) { vm.state.value.pending != null || !vm.state.value.busy }
+            val pending = checkNotNull(vm.state.value.pending)
+            compose.runOnUiThread { vm.confirmImage(pending.callId, false) }
+            compose.waitUntil(15000) { !vm.state.value.busy }
+            assertThat(vm.state.value.error).isNull()
+            assertThat(fixture.generated).isEqualTo(30)
+        } finally { fixture.close() }
+    }
 }

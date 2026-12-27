@@ -337,15 +337,16 @@ class LocalMcpManager(
                 AgentTools.LIST_COMICS -> McpProtocol.text(comics.value.list())
                 AgentTools.MUTATE_COMIC -> preparing.withLock {
                     val shared = comics.value
+                    val cleanArgs = ComicProjectTools.stripOptionalNulls(arguments)
                     fun active(target: String, source: String?) = serial == connection && state.value.running &&
                         comics.value === shared && state.value.jobs.none {
                             it.live && it.bookId != null && (it.bookId == target || it.bookId == source)
                         }
-                    when (arguments.string("action")) {
-                        "replace_art", "switch_mode", "delete_page" -> if ("replacements" in arguments) {
-                            McpProtocol.text(shared.replaceArtwork(arguments, ::comicImages) { active(it, null) })
-                        } else shared.changePage(arguments, ::comicImages, { state.value.visionReviewEnabled }, ::active)
-                        else -> McpProtocol.text(comics.edit(arguments) {
+                    when (cleanArgs.string("action")) {
+                        "replace_art", "switch_mode", "delete_page" -> if ("replacements" in cleanArgs) {
+                            McpProtocol.text(shared.replaceArtwork(cleanArgs, ::comicImages) { active(it, null) })
+                        } else shared.changePage(cleanArgs, ::comicImages, { state.value.visionReviewEnabled }, ::active)
+                        else -> McpProtocol.text(comics.edit(cleanArgs) {
                             state.value.jobs.filter { it.live }.mapNotNull { it.bookId }.toSet()
                         })
                     }
@@ -544,12 +545,13 @@ class LocalMcpManager(
         if (args.toString().contains(connectionToken())) throw McpToolFailure("生成参数不能包含连接令牌")
         val mask = args["region"]?.let { ComicTools.parse { Json.decodeFromJsonElement<Area>(it) } }
         val write = comicTool?.let {
+            val comicArgs = net.pocketnai.domain.mcp.McpComics.stripOptionalNulls(args)
             val shelf = comics.value
-            val creating = (it == AgentTools.CREATE_OR_APPEND_COMIC && "book_id" !in args) || args["new_book"] == JsonPrimitive(true)
-            val parent = if (creating) null else shelf.resolve(args)
+            val creating = (it == AgentTools.CREATE_OR_APPEND_COMIC && "book_id" !in comicArgs) || comicArgs["new_book"] == JsonPrimitive(true)
+            val parent = if (creating) null else shelf.resolve(comicArgs)
             if (!creating && parent == null && shelf.previous.grants.isNotEmpty())
                 throw McpToolFailure("请恢复共享后继续原书，明确另开作品才传 new_book=true")
-            McpComicWrite.prepare(id, it, args, parent, ::newComicAgent, { key -> comics.value.books[key] },
+            McpComicWrite.prepare(id, it, comicArgs, parent, ::newComicAgent, { key -> comics.value.books[key] },
                 { _state.value.running && session == serial }, comics::share)
         }
         if (write != null && !write.plan.generate) return importPages(write, id, fingerprint)

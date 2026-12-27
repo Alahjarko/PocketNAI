@@ -28,9 +28,12 @@ object AgentTools {
     /** Only the transport may strip request_id and provider before validating the image envelope. */
     internal fun imageRows(args: JsonObject): List<JsonObject> {
         fun hasPrompt(row: JsonObject) = (row["prompt"] as? JsonPrimitive)?.let { it.isString && it.content.isNotBlank() } == true
+        val optionalFields = ImageChatTools.imageFields.keys - "prompt"
+        fun stripOptionalNulls(row: JsonObject) =
+            JsonObject(row.filterNot { (key, value) -> value is JsonNull && key in optionalFields })
         if ("images" !in args) {
             if (!hasPrompt(args)) throw ChatFailure("请提供有效的 prompt")
-            return listOf(args)
+            return listOf(stripOptionalNulls(args))
         }
         if ("prompt" in args) {
             val promptValue = args["prompt"]
@@ -48,7 +51,8 @@ object AgentTools {
             val row = it as? JsonObject ?: throw ChatFailure("批次每一项必须为对象")
             if (!hasPrompt(row) || row.keys.any { key -> key !in ImageChatTools.imageFields })
                 throw ChatFailure("批次每项需包含 prompt 和有效的图片参数")
-            if (effectiveDefaults.isEmpty()) row else JsonObject(effectiveDefaults + row)
+            val cleaned = stripOptionalNulls(row)
+            if (effectiveDefaults.isEmpty()) cleaned else JsonObject(effectiveDefaults + cleaned)
         }
     }
 }
@@ -57,16 +61,19 @@ internal data class ComicRead(
     val bookId: String?, val page: Int?, val firstPage: Int?, val region: Area?,
 ) {
     companion object {
+        private val readFields = setOf("book_id", "scope", "page", "first_page", "region")
+
         fun parse(args: JsonObject): ComicRead = ComicTools.parse {
-            require(args.keys.all { it in setOf("book_id", "scope", "page", "first_page", "region") })
-            fun number(key: String) = args[key]?.jsonPrimitive?.let { require(!it.isString && it.int > 0); it.int }
+            require(args.keys.all { it in readFields })
+            val clean = JsonObject(args.filterNot { (key, value) -> value is JsonNull && key in readFields })
+            fun number(key: String) = clean[key]?.jsonPrimitive?.let { require(!it.isString && it.int > 0); it.int }
             val page = number("page")
             val first = number("first_page")
-            val region = args["region"]?.let { Json.decodeFromJsonElement<Area>(it) }
-            val scope = args["scope"] ?: JsonPrimitive(if (page == null) "outline" else "page")
+            val region = clean["region"]?.let { Json.decodeFromJsonElement<Area>(it) }
+            val scope = clean["scope"] ?: JsonPrimitive(if (page == null) "outline" else "page")
             require(if (page == null) scope == JsonPrimitive("outline") && region == null
                 else scope == JsonPrimitive("page") && first == null)
-            ComicRead(if ("book_id" in args) with(ComicTools) { args.text("book_id", 80) } else null, page, first, region)
+            ComicRead(if ("book_id" in clean) with(ComicTools) { clean.text("book_id", 80) } else null, page, first, region)
         }
     }
 }

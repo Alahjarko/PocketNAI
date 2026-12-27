@@ -25,11 +25,33 @@ internal data class McpComicPlan(
 }
 
 internal object McpComics {
+    private val optionalTopKeys = setOf("book_id", "new_book", "title", "style", "mode", "reading_direction", "provider")
+    private val optionalPageKeys = setOf("layout", "composition", "right_to_left", "letters", "avoid") +
+        (ImageChatTools.imageFields.keys - "prompt")
+
+    internal fun stripOptionalNulls(args: JsonObject): JsonObject = buildJsonObject {
+        for ((key, value) in args) {
+            if (value is JsonNull && key in optionalTopKeys) continue
+            if (key == "pages" && value is JsonArray) {
+                put("pages", buildJsonArray {
+                    for (item in value) {
+                        if (item is JsonObject) {
+                            add(JsonObject(item.filterNot { (k, v) -> v is JsonNull && k in optionalPageKeys }))
+                        } else add(item)
+                    }
+                })
+            } else {
+                put(key, value)
+            }
+        }
+    }
+
     fun parse(
-        name: String, args: JsonObject, previous: ComicBook?,
+        name: String, rawArgs: JsonObject, previous: ComicBook?,
         defaultMode: ComicMode = ComicMode.Page, preferred: Layout = Layout.Free,
         defaultProvider: String = "novelai",
     ): McpComicPlan = ComicTools.parse {
+        val args = stripOptionalNulls(rawArgs)
         val generate = name == AgentTools.GENERATE_COMIC_PAGES
         require(generate || name == AgentTools.CREATE_OR_APPEND_COMIC)
         require(args.keys.all { it in setOf("book_id", "new_book", "title", "style", "mode", "reading_direction", "request_id", "pages") ||

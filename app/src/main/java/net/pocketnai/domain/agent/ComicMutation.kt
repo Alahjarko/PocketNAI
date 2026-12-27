@@ -31,7 +31,8 @@ internal class ComicMutation private constructor(
     }
 
     companion object {
-        fun parse(args: JsonObject, book: ComicBook): ComicMutation = ComicTools.parse {
+        fun parse(rawArgs: JsonObject, book: ComicBook): ComicMutation = ComicTools.parse {
+            val args = ComicProjectTools.stripOptionalNulls(rawArgs)
             fun JsonObject.number(key: String) = getValue(key).jsonPrimitive.let { require(!it.isString && it.int > 0); it.int }
             fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.let { require(it.isString && it.content.isNotBlank()); it.content }
             val action = args.text("action")

@@ -707,7 +707,8 @@ class ChatViewModel(
         var chat: ChatConversation,
         var labRequested: Boolean = false,
         var imageRequested: Boolean = false,
-        var queuedPlan: Boolean = false,
+        var generationBlocked: Boolean = false,
+        var comicPagesUsed: Int = 0,
         var repairs: Int = 0,
     )
 
@@ -795,7 +796,8 @@ class ChatViewModel(
         val skillPromptSection = ChatSkillTool.buildSystemSkillPrompt(enabledSkills, pinnedSkillBodies)
         val comicGuide = if (comic == null) "" else buildString {
             if (canDrawComic) {
-                append("用户要求制作可编辑漫画时，先参考 ${ComicTools.SKILL}，用 ${ComicTools.GENERATE} 一次规划最多 ${ComicTools.MAX_PAGES} 页。长篇按生图权限自动分批。默认向当前漫画追加，只传新增页。用户明确要求另开作品时传 new_book=true。用户要求恢复暂停计划时用 ${ComicTools.RESUME}，不重画已完成的页。")
+                append("用户要求制作可编辑漫画时，先参考 ${ComicTools.SKILL}，用 ${ComicTools.GENERATE} 规划并生成（单条消息漫画独立额度最多 ${ComicTools.MAX_PAGES} 页，不受普通生图 12 张上限限制；可一次传全全部新增页，也可同轮分批追加，且不占用审图后用 generate_image 补画重画的 12 张额度）。默认向当前漫画追加，只传新增页。用户明确要求另开作品时传 new_book=true。用户要求恢复暂停计划时用 ${ComicTools.RESUME}，不重画已完成的页。")
+                append("修改现有漫画底图时：1–12 页可直接用 generate_image 再用 mutate_comic(action=replace_art, replacements) 批量替换并保留气泡；修改或重画超过 12 页时不要被 generate_image 的 12 张上限卡住，直接用 ${ComicTools.GENERATE}（传 new_book=true，单条消息最多 ${ComicTools.MAX_PAGES} 页）一次生成全部替换图并取返回的 ref_ids，再调用 mutate_comic(action=replace_art, replacements) 一次最多替换原书 ${ArtworkRequest.MAX} 页且保留全部文字。")
                 append("当前偏好${mode.title}，${mode.instruction}。只讨论脚本时不要出图。")
             }
             if (canDrawComic && mode == ComicMode.Page) {
@@ -871,6 +873,7 @@ class ChatViewModel(
         mode: ComicMode,
         layout: Layout,
         remainingImages: Int,
+        remainingComicPages: Int,
         searchAvailable: Boolean,
     ): String {
         val openAi = images.openAiParams()
@@ -912,7 +915,8 @@ class ChatViewModel(
             })
             if (canDrawComic) {
                 put("comic_mode", mode.title); put("comic_max_pages", ComicTools.MAX_PAGES)
-                put("comic_batch_images", ImageChatTools.MAX_IMAGES)
+                put("remaining_comic_pages", remainingComicPages)
+                put("comic_quota_independent", true)
                 if (mode == ComicMode.Page) put("comic_layout", layout.name.lowercase())
             }
             put("max_images_per_message", ImageChatTools.MAX_IMAGES)
@@ -957,7 +961,7 @@ class ChatViewModel(
         background: net.pocketnai.domain.task.BackgroundTasks.Task,
         persist: suspend () -> Unit,
     ): ToolCallOutput {
-        if (turn.queuedPlan) throw ChatFailure("长篇漫画需要单独执行，本轮不再生图")
+        if (turn.generationBlocked) throw ChatFailure("本轮已有生图任务失败、取消或暂停，请发送新消息继续")
         val repair = if (call.name == ReviewTools.INPAINT) {
             if (reviewer == null || isOpenAiProvider || images.openAiParams() != null)
                 throw ChatFailure("局部重绘需要 NovelAI")
@@ -972,8 +976,12 @@ class ChatViewModel(
         } else null
         if (turn.labRequested || assistant.calls.any { it.name == "propose_artist_lab" })
             throw ChatFailure("抽卡需单独确认，不能混用普通生图")
-        val standaloneLongPlan = resume || (plan != null && plan.count > ImageChatTools.MAX_IMAGES)
-        if (standaloneLongPlan && turn.imageRequested) throw ChatFailure("长篇漫画请单独发起")
+        if (plan != null) {
+            val remainingComicPages = (ComicTools.MAX_PAGES - turn.comicPagesUsed).coerceAtLeast(0)
+            if (plan.draft.pages.size > remainingComicPages) {
+                throw ChatFailure("本条消息漫画剩余可生成 $remainingComicPages 页，请调整计划或发送新消息")
+            }
+        }
         var queue = when {
             resume -> {
                 if (!canDrawComic || secrets.any { it in call.arguments })
@@ -989,15 +997,16 @@ class ChatViewModel(
             else -> null
         }
         val initial = queue
-        if (initial != null && !standaloneLongPlan && (initial.total - initial.done) > batch.remaining) {
-            throw ChatFailure("本条消息剩余可生成 ${batch.remaining} 张，请调整计划或发送新消息")
-        }
         val openAiBase = images.openAiParams()
         if ((openAiBase != null) != isOpenAiProvider) throw ChatFailure("生图服务已变化，请重新确认")
-        if (standaloneLongPlan) turn.queuedPlan = true
+        val alreadyRequested = turn.imageRequested
         turn.imageRequested = true
         val permission = permissions.generation.takeIf {
-            it.allowsAuto(initial?.total ?: plan?.count ?: 1, initial != null || plan != null, repair != null)
+            it.allowsAuto(
+                imageCount = initial?.total ?: plan?.count ?: if (alreadyRequested) 2 else 1,
+                isComic = initial != null || plan != null,
+                isInpaint = repair != null,
+            )
         } ?: ChatToolPermission.ASK
         val comicTitle = initial?.let {
             val first = it.work.originalPages.size + 1
@@ -1036,6 +1045,9 @@ class ChatViewModel(
             _state.update { it.copy(current = turn.chat) }
         }
         val availableRefs = turn.chat.availableReferenceImages().associate { it.refId to it.relativePath }
+        // New comic books (1–12 pages) use a dedicated batch so they consume the 100-page comic
+        // allowance instead of exhausting the 12-image ordinary/redraw allowance in the same turn.
+        val activeBatch = if (plan != null && initial == null) ChatImageBatch(images) else batch
         val outcome = if (initial != null) {
             val agent = checkNotNull(comic)
             agent.validate(initial)
@@ -1057,11 +1069,12 @@ class ChatViewModel(
                     },
                     attach = agent::attach,
                     onAttempted = { queueAttempts += it },
-                ).also { result ->
-                    if (!standaloneLongPlan) batch.recordExternal(queueAttempts, result.status != "succeeded")
-                }
+                )
             } catch (e: ChatFailure) {
-                if (!standaloneLongPlan && queueAttempts > 0) batch.recordExternal(queueAttempts, failed = true)
+                if (queueAttempts > 0) {
+                    turn.generationBlocked = true
+                    batch.block()
+                }
                 throw e
             }
         } else if (repair != null) {
@@ -1077,7 +1090,7 @@ class ChatViewModel(
             val parsed = ImageChatTools.parseOpenAiPlanWithReferences(plan?.batch ?: call,
                 if (plan == null) openAiBase else openAiBase.copy(outputFormat = "png"), availableRefs)
             val refsPerItem = parsed.map { item -> images.prepareReferences(item.references, null) }
-            batch.executeOpenAi(
+            activeBatch.executeOpenAi(
                 params = parsed.map { it.params },
                 placeholder = images.currentParams(),
                 permission = permission,
@@ -1094,7 +1107,7 @@ class ChatViewModel(
             val refsPerItem = parsed.mapIndexed { idx, item ->
                 images.prepareReferences(item.references, params[idx].model)
             }
-            batch.execute(
+            activeBatch.execute(
                 params = params,
                 permission = permission,
                 confirm = confirmPlan,
@@ -1104,6 +1117,18 @@ class ChatViewModel(
                 checkpoint = { persist() },
                 referencesPerItem = refsPerItem,
             )
+        }
+        if (outcome.status != "succeeded") {
+            turn.generationBlocked = true
+            batch.block()
+        }
+        if (plan != null) {
+            val addedPages = if (initial != null) (queue?.attached ?: 0)
+            else if (outcome.status == "succeeded") plan.draft.pages.size else 0
+            turn.comicPagesUsed += addedPages
+        } else if (resume) {
+            val resumedPages = ((queue?.attached ?: 0) - (initial?.attached ?: 0)).coerceAtLeast(0)
+            turn.comicPagesUsed += resumedPages
         }
         resultImages = outcome.images
         var notice: String? = outcome.message
@@ -1155,6 +1180,10 @@ class ChatViewModel(
             val generatedRefIds = outcome.images.mapNotNull { available[it.relativePath]?.refId }
             if (generatedRefIds.isNotEmpty()) {
                 put("ref_ids", JsonArray(generatedRefIds.map(::JsonPrimitive)))
+            }
+            put("remaining_images", if (turn.generationBlocked) 0 else batch.remaining)
+            if (canDrawComic) {
+                put("remaining_comic_pages", if (turn.generationBlocked) 0 else (ComicTools.MAX_PAGES - turn.comicPagesUsed).coerceAtLeast(0))
             }
         }.toString()
         return ToolCallOutput(resultJson, comicId, resultImages, notice)
@@ -1276,7 +1305,8 @@ class ChatViewModel(
             AgentTools.READ_COMIC, AgentTools.LETTER_COMIC_PAGE, AgentTools.MUTATE_COMIC -> {
                 val comic = rt.comic
                 if (comic == null || rt.secrets.any { it in call.arguments }) throw ChatFailure("漫画操作不可用")
-                val args = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
+                val rawArgs = ComicTools.parse { Json.parseToJsonElement(call.arguments).jsonObject }
+                val args = if (call.name == AgentTools.MUTATE_COMIC) ComicProjectTools.stripOptionalNulls(rawArgs) else rawArgs
                 val pageChange = args.string("action") == "switch_mode" ||
                     (args.string("action") == "replace_art" && "replacements" !in args)
                 if (call.name == AgentTools.MUTATE_COMIC && !pageChange) {
@@ -1339,7 +1369,10 @@ class ChatViewModel(
             AgentTools.GET_CAPABILITIES -> ToolCallOutput(
                 result = buildCapabilitiesResult(
                     turn.chat, rt.comic, rt.toolSchema, rt.permissions, rt.canDrawComic,
-                    rt.mode, rt.layout, rt.batch.remaining, rt.searchAvailable,
+                    rt.mode, rt.layout,
+                    if (turn.generationBlocked) 0 else rt.batch.remaining,
+                    if (turn.generationBlocked) 0 else (ComicTools.MAX_PAGES - turn.comicPagesUsed).coerceAtLeast(0),
+                    rt.searchAvailable,
                 ),
                 notice = "已读取当前画板与参考图状态",
             )

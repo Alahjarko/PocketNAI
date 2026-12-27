@@ -18,14 +18,16 @@ internal fun ComicBook.orderRevision(): String {
 internal data class ArtworkRequest(val page: Int, val ref: String, val panel: Int?) {
     companion object {
         const val MAX = 64
-        fun parse(args: JsonObject): List<ArtworkRequest> {
+        fun parse(rawArgs: JsonObject): List<ArtworkRequest> {
+            val args = ComicProjectTools.stripOptionalNulls(rawArgs)
             if (args.keys != setOf("action", "book_id", "book_revision", "replacements") ||
                 args.string("action") != "replace_art") throw ChatFailure("换图需提供 book_id、book_revision 和 replacements")
             val rows = args["replacements"] as? JsonArray
             if (rows == null || rows.size !in 1..MAX) throw ChatFailure("replacements 须为 1–$MAX 项")
             val swaps = rows.map { row ->
-                val item = row as? JsonObject ?: throw ChatFailure("每项需提供 page 和 ref_id")
-                if (item.keys.any { it !in setOf("page", "panel", "ref_id") }) throw ChatFailure("不支持的换图参数")
+                val rawItem = row as? JsonObject ?: throw ChatFailure("每项需提供 page 和 ref_id")
+                if (rawItem.keys.any { it !in setOf("page", "panel", "ref_id") }) throw ChatFailure("不支持的换图参数")
+                val item = JsonObject(rawItem.filterNot { (k, v) -> k == "panel" && v is JsonNull })
                 fun number(key: String) = (item[key] as? JsonPrimitive)?.takeUnless { it.isString }
                     ?.intOrNull?.takeIf { it > 0 } ?: throw ChatFailure("请提供从 1 开始的整数 $key")
                 val ref = (item["ref_id"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }

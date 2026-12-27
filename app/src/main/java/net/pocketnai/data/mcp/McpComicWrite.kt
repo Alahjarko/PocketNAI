@@ -59,9 +59,10 @@ internal class McpComicWrite private constructor(
 
     companion object {
         suspend fun prepare(
-            jobId: String, name: String, args: JsonObject, shared: McpComicSession?, newAgent: () -> ComicAgent,
+            jobId: String, name: String, rawArgs: JsonObject, shared: McpComicSession?, newAgent: () -> ComicAgent,
             current: (String) -> McpComicSession?, connected: () -> Boolean, share: (McpComicSession) -> Unit,
         ): McpComicWrite {
+            val args = McpComics.stripOptionalNulls(rawArgs)
             val create = (name == AgentTools.CREATE_OR_APPEND_COMIC && "book_id" !in args) || args["new_book"] == JsonPrimitive(true)
             if (("new_book" in args && args["new_book"] !in listOf(JsonPrimitive(true), JsonPrimitive(false))) ||
                 (create && "book_id" in args)) throw McpToolFailure("请明确新建或续画")

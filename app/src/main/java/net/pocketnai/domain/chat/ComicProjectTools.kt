@@ -10,7 +10,7 @@ internal object ComicProjectTools {
     val list = ImageChatTools.function(LIST, "漫画、权限、book_revision 与图片编号。", buildJsonObject {}, emptyList())
 
     val mutate = ImageChatTools.function(AgentTools.MUTATE_COMIC,
-        "按用户要求修改漫画。先 list_comics 取 book_revision。批量换图传 replacements，单页换图需 revision。页码从 1 开始。",
+        "按用户要求修改漫画。先 list_comics 取 book_revision。批量换图传 replacements（一次最多 64 页，保留全部气泡文字），单页换图需 revision。页码从 1 开始。",
         buildJsonObject {
             fun field(type: String, note: String = "") = buildJsonObject {
                 put("type", type)
@@ -85,7 +85,16 @@ internal object ComicProjectTools {
         })
     }
 
-    fun plan(args: JsonObject, books: List<ComicBook>, current: ComicBook?, paused: Set<String>, picked: List<String> = emptyList()): Change {
+    private val optionalMutateKeys = setOf(
+        "book_id", "page", "revision", "book_revision", "source_revision", "ref_id", "panel",
+        "mode", "source", "replacement", "replacements", "source_book_id", "first_page", "last_page", "to_page",
+    )
+
+    internal fun stripOptionalNulls(args: JsonObject): JsonObject =
+        JsonObject(args.filterNot { (key, value) -> value is JsonNull && key in optionalMutateKeys })
+
+    fun plan(rawArgs: JsonObject, books: List<ComicBook>, current: ComicBook?, paused: Set<String>, picked: List<String> = emptyList()): Change {
+        val args = stripOptionalNulls(rawArgs)
         fun book(key: String): ComicBook {
             val id = args[key]?.jsonPrimitive?.takeIf { it.isString }?.content
             return books.singleOrNull { it.id == id } ?: throw ChatFailure("请使用本对话中有效的漫画编号")

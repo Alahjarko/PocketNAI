@@ -26,14 +26,15 @@ PocketNAI 是一款 Android 绘图客户端，支持 NovelAI 和 OpenAI 生图�
 
 启动前或连接中都能选择最多 16 张参考图、指定默认漫画、调整每本作品的只读或编辑权限。停止后客户端无法访问，当前进程会保留草稿供下次启动。重置连接会清空共享选择并更换令牌。默认锁屏暂停，开启锁屏保持后仍可手动停止，空闲 20 分钟会自动关闭连接。
 
-用 `get_capabilities` 查看服务、参考图和授权。单图用 `generate_image` 传 `prompt`，批量传 2–12 项 `images`。单图自动仅适用于普通单图。完全自动也允许批量和漫画生成。`inpaint_image` 每次都要确认。已在等候确认的任务不会因权限提升而自动执行。生图使用稳定的 `request_id`，通过 `get_image_task` 查询、`get_image_result` 取图、`cancel_image_task` 停止尚未发送的请求。
+用 `get_capabilities` 查看服务、参考图、额度指引和授权。单图用 `generate_image` 传 `prompt`，批量传 2–12 项 `images`（MCP 无 12 张总上限：需要重画超过 12 页时，可更换新的 `request_id` 连续提交多批 `generate_image`，或直接用 `generate_comic_pages` 一次生成 1–100 页）。单图自动仅适用于普通单图。完全自动也允许批量和漫画生成。`inpaint_image` 每次都要确认。已在等候确认的任务不会因权限提升而自动执行。生图使用稳定的 `request_id`，通过 `get_image_task` 查询、`get_image_result` 取图、`cancel_image_task` 停止尚未发送的请求。
 
-漫画和绘伴使用相同工具。关闭看图后不能调用 `inspect_image`，漫画只返回文字和版本。查看画廊参考图还需单独允许。
+漫画和绘伴使用相同工具。关闭看图后不能调用 `inspect_image`，漫画只返回文字和版本。查看画廊参考图还需单独允许。若外部客户端忽略 MCP `initialize.instructions`，可在「本机助手连接」页面点击「复制助手使用指引」粘贴到客户端的系统提示词中。
 
-- `create_or_append_comic` 用已有图片组页。只传标题和请求编号可建空书，传 `book_id` 可追加页面。`generate_comic_pages` 使用 NovelAI 或 OpenAI 付费生成新页。
+- `create_or_append_comic` 用已有图片组页。只传标题和请求编号可建空书，传 `book_id` 可追加页面。
+- `generate_comic_pages` 使用 NovelAI 或 OpenAI 付费生成新页，**单次任务支持 1–100 页（不受 12 张批量上限限制）**；适合新建漫画、续画长篇或一次性生成超过 12 页的替换画稿。在内置绘伴中，漫画页同样拥有每条消息独立 100 页额度，不挤占普通生图/重画的 12 张额度。
 - `list_comics` 列出作品和 `book_revision`。`read_comic` 默认读末四页摘要，传 `page` 读单页和 `revision`，加 `region` 放大局部。
 - `letter_comic_page` 用最新的单页版本排字。新增文字只需 `text`、`x`、`y`，修改加 `id`，删除用 `remove_ids`。
-- `mutate_comic` 传 `book_id`、`book_revision` 和 `action`。`replace_art` 可用 `replacements` 一次替换最多 64 处底图，保留文字。单页替换另传页码和单页版本，选择 `ref_id` 换底图、`replacement` 重组页面或 `source` 复制已共享的页面。
+- `mutate_comic` 传 `book_id`、`book_revision` 和 `action`。修改/重画现有漫画底图时，`replace_art` 可用 `replacements` **一次批量替换最多 64 页底图并保留全部气泡文字**（无需逐页读图）。单页替换另传页码和单页版本，选择 `ref_id` 换底图、`replacement` 重组页面或 `source` 复制已共享的页面。
 - `switch_mode` 切换整页与拼页并保留两套底图。`delete_page` 至少保留一页。`move` 移页，`insert` 和 `merge` 复制来源书的页面，需传 `source_book_id` 和 `source_revision`。`undo` 撤销上一次可恢复的编辑或整理。
 
 ## 收藏提示词
